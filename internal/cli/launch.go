@@ -73,6 +73,9 @@ func (a *app) launch(args []string) error {
 
 	tm.ConfigFile = p.TmuxConf
 	tm.Env = serverEnv(a.environ(), cfg.Env.Passthrough, a.getenv, p.Socket)
+	if err := exportPluginDirs(ctx, tm, a.installPlugin(p, exe, cfg.Env.Passthrough)); err != nil {
+		fmt.Fprintf(a.stderr, "adhoc: warning: %v\n", err)
+	}
 
 	if tm.HasServer(ctx) && a.insideServer(ctx, tm) {
 		// Running inside one of our own panes: nesting would be confusing.
@@ -202,7 +205,7 @@ func (a *app) ensureServer(ctx context.Context, tm *tmux.Client, exe string) err
 		// The server survived without our session (exit-empty off).
 		w, h := terminalSize()
 		if _, err := tm.Run(ctx, "new-session", "-d", "-s", tmux.DefaultSession, "-n", tmux.MainWindowName,
-			"-c", tmux.FormatLiteral(cwd), "-x", fmt.Sprint(w), "-y", fmt.Sprint(h), sidebarCmd); err != nil {
+			"-c", tmux.ArgLiteral(cwd), "-x", fmt.Sprint(w), "-y", fmt.Sprint(h), sidebarCmd); err != nil {
 			return err
 		}
 		if err := tagSidebar(ctx, tm); err != nil {

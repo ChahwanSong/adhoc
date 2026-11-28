@@ -82,6 +82,7 @@ type Harness struct {
 
 	launchEnv []string
 	keepTMUX  bool
+	claudeBin string // ADHOC_CLAUDE (default: the fakeclaude build)
 }
 
 // Option customises New.
@@ -91,6 +92,14 @@ type Option func(*Harness)
 func WithLaunchEnv(kv ...string) Option {
 	return func(h *Harness) { h.launchEnv = append(h.launchEnv, kv...) }
 }
+
+// WithClaude runs sessions with bin instead of the plain fakeclaude build
+// (e.g. a wrapper script adding fakeclaude flags). It is called with
+// claude's launch arguments.
+func WithClaude(bin string) Option { return func(h *Harness) { h.claudeBin = bin } }
+
+// FakeBin is the fakeclaude binary built by Build, for wrapper scripts.
+func FakeBin() string { return fakeBin }
 
 // KeepTMUX leaves the outer server's $TMUX/$TMUX_PANE in the launcher's
 // environment, as when adhoc is started from inside another tmux.
@@ -123,6 +132,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 		FakeLog:     filepath.Join(root, "fakeclaude.log"),
 		Socket:      "adhoc-e2e-" + id,
 		OuterSocket: "adhoc-e2e-" + id + "-outer",
+		claudeBin:   fakeBin,
 	}
 	for _, o := range opts {
 		o(h)
@@ -179,7 +189,7 @@ func (h *Harness) Env() []string {
 		"LANG=C.UTF-8",
 		"ADHOC_HOME=" + h.AdhocHome,
 		"ADHOC_SOCKET=" + h.Socket,
-		"ADHOC_CLAUDE=" + fakeBin,
+		"ADHOC_CLAUDE=" + h.claudeBin,
 		"ADHOC_CLAUDE_HOME=" + h.ClaudeHome,
 		"FAKECLAUDE_LOG=" + h.FakeLog,
 	}
@@ -506,6 +516,50 @@ func (h *Harness) cleanup() {
 			killServer(h.t, c)
 		}
 	}
+	// Killing the servers hangs up every fakeclaude, which runs its
+	// SessionEnd hook (`adhoc hook`) on the way out; with the daemon gone
+	// the hook writes the spool. Wait for them, or the temp dir removal
+	// races with those writes ("directory not empty").
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		left := h.ourProcs()
+		if len(left) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			h.t.Logf("processes still running after cleanup: %v", left)
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// ourProcs lists the pids of running processes started from the binaries
+// Build made (adhoc, fakeclaude) or from the plugin's adhoc symlink
+// (hooks). Tests run one at a time, so these belong to the current test.
+func (h *Harness) ourProcs() []int {
+	hookBin := filepath.Join(h.AdhocHome, "data", "plugin", "bin", "adhoc")
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var pids []int
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		cmdline, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
+		if err != nil {
+			continue
+		}
+		argv0, _, _ := strings.Cut(string(cmdline), "\x00")
+		if argv0 == adhocBin || argv0 == fakeBin || argv0 == hookBin {
+			// Zombies have an empty cmdline, so they never match.
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }
 
 // killServer stops a harness server and removes its socket file, which
@@ -524,3 +578,115 @@ func killServer(t *testing.T, c *tmux.Client) {
 		_ = os.Remove(sock)
 	}
 }
+
+// sessionPaneID returns the pane of session id, failing the test if there
+// is none.
+func (h *Harness) sessionPaneID(id string) string {
+	h.t.Helper()
+	p, ok := h.SessionPane(id)
+	if !ok {
+		h.t.Fatalf("no pane for session %s", id)
+	}
+	return p.ID
+}
+
+// SessionKeys sends tmux key names straight to session id's pane on the
+// inner server (shown or hidden), whatever has the user's focus.
+func (h *Harness) SessionKeys(id string, keys ...string) {
+	h.t.Helper()
+	pane := h.sessionPaneID(id)
+	ctx, cancel := h.ctx()
+	defer cancel()
+	if _, err := h.Inner.Run(ctx, append([]string{"send-keys", "-t", pane}, keys...)...); err != nil {
+		h.t.Fatalf("send-keys to %s %q: %v", id, keys, err)
+	}
+}
+
+// SessionLine types text literally into session id's pane and presses
+// Enter.
+func (h *Harness) SessionLine(id, text string) {
+	h.t.Helper()
+	pane := h.sessionPaneID(id)
+	ctx, cancel := h.ctx()
+	defer cancel()
+	if _, err := h.Inner.Run(ctx, "send-keys", "-t", pane, "-l", text); err != nil {
+		h.t.Fatalf("send-keys -l to %s %q: %v", id, text, err)
+	}
+	if _, err := h.Inner.Run(ctx, "send-keys", "-t", pane, "Enter"); err != nil {
+		h.t.Fatalf("send-keys Enter to %s: %v", id, err)
+	}
+}
+
+// PaneScreen captures an inner pane.
+func (h *Harness) PaneScreen(pane string) string {
+	ctx, cancel := h.ctx()
+	defer cancel()
+	s, err := h.Inner.CapturePane(ctx, pane, false)
+	if err != nil {
+		return "capture failed: " + err.Error()
+	}
+	return s
+}
+
+// SidebarScreen is the sidebar pane alone, without the session output
+// next to it.
+func (h *Harness) SidebarScreen() string {
+	h.t.Helper()
+	sb, ok := h.RolePane(tmux.RoleSidebar)
+	if !ok {
+		h.t.Fatal("no sidebar pane")
+	}
+	return h.PaneScreen(sb.ID)
+}
+
+// WaitSidebar waits until cond holds for the sidebar pane's text and
+// returns that text.
+func (h *Harness) WaitSidebar(what string, d time.Duration, cond func(string) bool) string {
+	h.t.Helper()
+	var s string
+	deadline := time.Now().Add(d)
+	for {
+		s = h.SidebarScreen()
+		if cond(s) {
+			return s
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("timed out after %s waiting for %s in the sidebar\nsidebar:\n%s", d, what, s)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// WaitSession polls the snapshot until pred holds for session id and
+// returns that session's view.
+func (h *Harness) WaitSession(id string, d time.Duration, pred func(rpc.SessionView) bool) rpc.SessionView {
+	h.t.Helper()
+	s := h.WaitState(func(s rpc.Snapshot) bool {
+		v, ok := Session(s, id)
+		return ok && pred(v)
+	}, d)
+	v, _ := Session(s, id)
+	return v
+}
+
+// Event is one line of `adhoc events --plain`.
+type Event struct{ Kind, Detail string }
+
+// Events lists the recorded events of session id, oldest first.
+func (h *Harness) Events(id string) []Event {
+	h.t.Helper()
+	out := h.MustCLI("events", id, "--plain", "--limit", "500")
+	var evs []Event
+	for _, line := range strings.Split(out, "\n") {
+		// "2006-01-02 15:04:05.000  Kind  detail"
+		f := strings.Fields(line)
+		if len(f) < 3 {
+			continue
+		}
+		evs = append(evs, Event{Kind: f[2], Detail: strings.Join(f[3:], " ")})
+	}
+	return evs
+}
+
+// SpoolFile is the hook spool (paths.Paths.SpoolFile under ADHOC_HOME).
+func (h *Harness) SpoolFile() string { return filepath.Join(h.AdhocHome, "state", "spool.jsonl") }

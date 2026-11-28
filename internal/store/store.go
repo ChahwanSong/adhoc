@@ -96,6 +96,15 @@ var migrations = []string{
 		k TEXT PRIMARY KEY,
 		v TEXT NOT NULL
 	);`,
+	// v0.2: per-session event log (hook events, state changes).
+	`CREATE TABLE events (
+		id         INTEGER PRIMARY KEY,
+		session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+		ts         INTEGER NOT NULL, -- Unix ms
+		kind       TEXT NOT NULL,
+		detail     TEXT NOT NULL DEFAULT ''
+	);
+	CREATE INDEX events_session_ts ON events (session_id, ts, id);`,
 }
 
 // sessionCols is the column order shared by insert, update and scan.
@@ -125,8 +134,11 @@ func Open(path string) (*Store, error) {
 	// A file: URI keeps '?' or '#' in the path from being read as a query.
 	// _txlock=immediate makes transactions take the write lock up front, so two
 	// processes migrating at once wait on busy_timeout instead of deadlocking.
+	// synchronous(NORMAL) is safe with WAL (a power cut can lose only the
+	// last commits, never corrupt the file) and drops the per-commit fsync
+	// that made every hook event cost ~16 ms under the daemon lock.
 	dsn := (&url.URL{Scheme: "file", Path: abs}).String() +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate"
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: open %s: %w", abs, err)

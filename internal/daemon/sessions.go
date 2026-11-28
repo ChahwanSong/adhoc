@@ -101,18 +101,37 @@ func (d *Daemon) save(ctx context.Context, s *session) {
 }
 
 type persisted struct {
-	info                     status.Info
-	pane, window, transcript string
-	pid                      int
+	info                             status.Info
+	pane, window, transcript, claude string
+	pid                              int
 }
 
 func snapshotOf(s *session) persisted {
-	return persisted{s.info, s.rec.PaneID, s.rec.WindowID, s.rec.TranscriptPath, s.rec.ClaudePID}
+	return persisted{s.info, s.rec.PaneID, s.rec.WindowID, s.rec.TranscriptPath, s.rec.ClaudeSessionID, s.rec.ClaudePID}
+}
+
+// storedEqual reports whether p and q produce the same session row, i.e.
+// whether save would write anything new. Only State, Detail, Unread and
+// Since of status.Info are stored; Tool, Subagents, LastMessage and the
+// per-source times live in memory, so a hook that changes only those (most
+// PreToolUse/PostToolUse of a turn) costs no UpdateSession, which is an
+// fsync taken while d.mu is held.
+func (p persisted) storedEqual(q persisted) bool {
+	return p.info.State == q.info.State && p.info.Detail == q.info.Detail &&
+		p.info.Unread == q.info.Unread && p.info.Since.Equal(q.info.Since) &&
+		p.pane == q.pane && p.window == q.window &&
+		p.transcript == q.transcript && p.claude == q.claude && p.pid == q.pid
 }
 
 // observe folds the current panes (d.panes) and claude sessions files into
 // every session: pane death and disappearance, proc status, auto-seen for
 // the shown session, and respawn of dead sidebar/placeholder panes.
+//
+// A session whose hooks have been heard from (Info.HookAt set) merges its
+// sessions json with status.Merge, which lets a recent hook win and only
+// trusts an "idle" once it has stood for status.SourceGrace (the Esc-deny
+// fallback); a session without hooks (plugin not loaded) keeps the v0.1
+// reducer status.ApplyProc.
 func (d *Daemon) observe(ctx context.Context, procs []claude.ProcStatus) {
 	now := time.Now()
 	bySID := map[string]tmux.Pane{}
@@ -151,17 +170,20 @@ func (d *Daemon) observe(ctx context.Context, procs []claude.ProcStatus) {
 	nudge := false
 	for _, s := range d.sessions {
 		before := snapshotOf(s)
+		source := sourceProc
 		p, ok := bySID[s.rec.ID]
 		switch {
 		case !ok:
-			s.missing, s.dead = true, true
+			s.missing, s.dead, s.proc = true, true, nil
+			source = sourcePane
 			if s.info.State != status.Exited {
 				s.info = status.Info{State: status.Exited, Detail: detailNotRunning, Unread: s.info.Unread, Since: now}
 			} else {
 				s.info.Detail = detailNotRunning
 			}
 		case p.Dead:
-			s.missing, s.dead = false, true
+			s.missing, s.dead, s.proc = false, true, nil
+			source = sourcePane
 			d.adoptPane(s, p)
 			next := status.ApplyDeath(s.info, p.DeadStatus, p.DeadSignal, now)
 			if s.info.State != status.Exited || next.Detail != s.info.Detail {
@@ -176,23 +198,26 @@ func (d *Daemon) observe(ctx context.Context, procs []claude.ProcStatus) {
 				nudge = true
 			}
 		default:
-			s.missing, s.dead = false, false
-			d.adoptPane(s, p)
-			if s.info.State == status.Exited {
+			if (s.dead || s.missing) && s.info.State == status.Exited {
+				// The pane came back to life (respawned): a new launch.
 				s.info = status.Info{State: status.Starting, Since: now}
 			}
+			s.missing, s.dead, s.proc = false, false, nil
+			d.adoptPane(s, p)
 			if ps, ok := byPane[p.PID]; ok {
-				s.info = status.ApplyProc(s.info, ps, now)
+				s.proc = &ps
 				s.rec.ClaudePID = ps.PID
 			}
+			switch {
+			case s.info.HookAt.IsZero() && s.proc != nil:
+				s.info = status.ApplyProc(s.info, *s.proc, now)
+			case !s.info.HookAt.IsZero():
+				// Merge also with no file: it is idempotent then, and a
+				// fresh file needs a later pass once its "idle" settled.
+				s.info = status.Merge(s.info, s.info.HookAt, s.proc, nil, now)
+			}
 		}
-		if d.isShown(s) && s.info.State == status.Done {
-			// The user is looking at it: a finished turn needs no attention.
-			s.info = status.MarkSeen(s.info)
-		}
-		if snapshotOf(s) != before {
-			d.save(ctx, s)
-		}
+		d.commit(ctx, s, before, source)
 	}
 	if nudge {
 		if _, err := d.tm.Run(ctx, "run-shell", "-b", "true"); err != nil {
@@ -331,7 +356,14 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams) (rpc.NewResult
 	if err := d.st.CreateSession(ctx, rec); err != nil {
 		return rpc.NewResult{}, err
 	}
-	s := &session{rec: rec, info: status.Info{State: status.Starting, Since: rec.LastActiveAt}}
+	s := &session{rec: rec, info: status.Info{State: status.Starting, Since: rec.LastActiveAt}, trust: p.Trust}
+	if p.Trust {
+		// Persisted so a restarted daemon still answers this launch's
+		// dialog (spec §6.3; ~/.claude.json is never written).
+		if err := d.st.SetKV(ctx, kvTrustPrefix+id, "0"); err != nil {
+			d.log.Printf("record trust flag of %s: %v", short(id), err)
+		}
+	}
 	if err := d.launchWindow(ctx, s); err != nil {
 		if derr := d.st.DeleteSession(ctx, id); derr != nil {
 			d.log.Printf("drop failed session %s: %v", short(id), derr)
@@ -341,9 +373,9 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams) (rpc.NewResult
 	d.sessions = append(d.sessions, s)
 	d.sortSessions()
 	d.save(ctx, s)
-	d.log.Printf("session %s %q created in %s (profile %s, pane %s)", short(id), name, cwd, profName, rec.PaneID)
-	// Trust (spec §6.3) is answered on screen by the daemon from v0.2 on;
-	// in v0.1 claude shows its own dialog.
+	d.log.Printf("session %s %q created in %s (profile %s, pane %s, trust %v)", short(id), name, cwd, profName, rec.PaneID, p.Trust)
+	// With Trust the screen poller answers claude's trust dialog (Down,
+	// Enter) once per launch; without it the user answers it.
 	if err := d.show(ctx, s); err != nil {
 		d.log.Printf("show new session %s: %v", short(id), err)
 	}
@@ -428,7 +460,7 @@ func (d *Daemon) show(ctx context.Context, s *session) error {
 	if err := d.putInSlot(ctx, s.rec.PaneID, true); err != nil {
 		return err
 	}
-	if next := status.MarkSeen(s.info); next != s.info {
+	if next := status.MarkSeen(s.info); !next.Equal(s.info) {
 		s.info = next
 		d.save(ctx, s)
 	}
@@ -613,7 +645,7 @@ func (d *Daemon) resume(ctx context.Context, s *session) error {
 		}
 	case s.dead:
 		argv := claude.Command(d.launchSpec(s))
-		if _, err := d.tm.Run(ctx, "respawn-pane", "-k", "-t", s.rec.PaneID, "-c", tmux.FormatLiteral(s.rec.Cwd),
+		if _, err := d.tm.Run(ctx, "respawn-pane", "-k", "-t", s.rec.PaneID, "-c", tmux.ArgLiteral(s.rec.Cwd),
 			"-e", "ADHOC_SID="+s.rec.ID, claude.ShellQuote(argv)); err != nil {
 			return fmt.Errorf("respawn session: %w", err)
 		}
@@ -625,6 +657,7 @@ func (d *Daemon) resume(ctx context.Context, s *session) error {
 	s.rec.LaunchCount++
 	s.rec.DesiredState = store.DesiredRunning
 	s.rec.ClaudePID = 0
+	s.proc = nil
 	s.info = status.Info{State: status.Starting, Since: time.Now()}
 	d.save(ctx, s)
 	d.log.Printf("session %s resumed (launch %d, transcript %v)", short(s.rec.ID), s.rec.LaunchCount, s.rec.TranscriptPath != "")
@@ -688,9 +721,10 @@ func (d *Daemon) tmuxEvent(ctx context.Context, p rpc.TmuxEventParams) error {
 	}
 	for _, s := range d.sessions {
 		if s.rec.ID == pane.SID {
-			s.dead, s.missing = true, false
+			before := snapshotOf(s)
+			s.dead, s.missing, s.proc = true, false, nil
 			s.info = status.ApplyDeath(s.info, p.Status, p.Signal, time.Now())
-			d.save(ctx, s)
+			d.commit(ctx, s, before, sourcePane)
 			d.log.Printf("session %s exited: %s", short(s.rec.ID), s.info.Detail)
 		}
 	}

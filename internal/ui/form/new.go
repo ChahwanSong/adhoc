@@ -250,12 +250,18 @@ func (m *newModel) send(p rpc.NewParams) tea.Cmd {
 	return func() tea.Msg { return doneMsg{create(p)} }
 }
 
-// trustKey handles the untrusted-folder notice. In v0.1 adhoc does not
-// answer claude's trust dialog (that is v0.2), so the notice only explains
-// what to pick there.
+// trustKey handles the trust question (spec §6.3). "y" (or Enter, the
+// highlighted answer) creates the session with Trust, and the daemon then
+// accepts claude's trust dialog for it (Down, Enter, once per launch);
+// "n" creates it without, leaving the dialog to the user; Esc goes back.
+// ~/.claude.json is never written either way.
 func (m *newModel) trustKey(k tea.KeyPressMsg) tea.Cmd {
 	switch letter(k) {
-	case "enter":
+	case "y", "enter":
+		p := m.pending
+		p.Trust = true
+		return m.send(p)
+	case "n":
 		return m.send(m.pending)
 	case "esc":
 		m.step = stepForm
@@ -267,14 +273,15 @@ func (m *newModel) View() tea.View {
 	st := m.st
 	if m.step == stepTrust {
 		return screen([]string{
-			st.warning.Render("Claude will ask to trust this folder"),
+			st.warning.Render("Trust this folder?"),
 			"",
 			st.text.Render(tildePath(m.pending.Cwd, m.home)),
 			"",
-			st.muted.Render(`Its default answer, "No, exit", ends the session.`),
-			st.muted.Render(`Pick "Yes, I trust this folder" (↓ then Enter).`),
+			st.muted.Render("Claude does not trust it yet and will ask first."),
+			st.muted.Render(`y: adhoc answers "Yes, I trust this folder" for you.`),
+			st.muted.Render(`n: you answer Claude's prompt ("No, exit" ends it).`),
 			"",
-			st.hints("enter", "create", "esc", "back"),
+			st.hints("y", "trust", "n", "don't", "esc", "back"),
 		}, nil)
 	}
 

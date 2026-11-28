@@ -7,11 +7,13 @@
 // <title>, nav next|prev|jump <n>|attention, new --name N --cwd D
 // [--profile P] [--trust], show <id|name>, kill <id|name> [--yes],
 // resume [<id|name>] (no argument = shown session), rename <id|name> <new>,
-// focus sidebar|slot|toggle, list [--json], hook-tmux died <pane> <status>
-// <signal>, version, help; launcher flag --no-attach.
+// focus sidebar|slot|toggle, list [--json], events <id|name> [--limit N]
+// [--plain], notify test, hook-tmux died <pane> <status> <signal>, hook
+// <Event>, version, help; launcher flag --no-attach.
 //
 // Files: cli.go (router and shared helpers), launch.go (launcher),
-// commands.go (RPC subcommands, forms, UI processes), hook.go (tmux hooks).
+// commands.go (RPC subcommands, forms, UI processes), hook.go (tmux and
+// claude hooks, plugin install), events.go (events, notify test).
 package cli
 
 import (
@@ -144,6 +146,12 @@ func (a *app) run(args []string) error {
 		return a.cmdList(rest)
 	case "hook-tmux":
 		return a.cmdHookTmux(rest)
+	case "hook": // claude plugin hooks: no config, no SQLite, always exit 0
+		return a.cmdHook(rest)
+	case "events":
+		return a.cmdEvents(rest)
+	case "notify":
+		return a.cmdNotify(rest)
 	default:
 		return usagef("unknown command %q", cmd)
 	}
@@ -165,10 +173,14 @@ Usage:
   adhoc rename <id|name> <new name>   rename a session
   adhoc kill <id|name> [--yes]        stop a session (archived; conversation kept)
   adhoc focus sidebar|slot|toggle     move keyboard focus
+  adhoc events <id|name> [--limit N] [--plain]
+                                      recent session events (q quits the view)
+  adhoc notify test                   send a test notification ([notify] config)
   adhoc version                       print the version
 
-Internal (run by tmux): daemon, sidebar, placeholder, form new|rename|confirm,
-hook-tmux died <pane> <status> <signal>.
+Internal (run by tmux and claude): daemon, sidebar, placeholder,
+form new|rename|confirm, hook-tmux died <pane> <status> <signal>,
+hook <Event> (claude plugin hooks).
 
 Global keys (no prefix; Hangul 2-beolsik jamo work too):
   M-j/M-k next/prev   M-1..M-9 jump   M-u attention   M-s focus toggle

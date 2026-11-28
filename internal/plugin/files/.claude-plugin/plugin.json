@@ -1,0 +1,5 @@
+{
+  "name": "adhoc",
+  "version": "0.0.0",
+  "description": "adhoc session manager: reports Claude Code hook events to the adhoc daemon"
+}

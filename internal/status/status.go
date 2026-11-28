@@ -27,11 +27,64 @@ const (
 
 // Info is the derived status of one session. Since is the time State last
 // changed; it is left untouched when a reducer keeps the same State.
+//
+// Info holds a map, so compare values with Equal, not ==. Reducers treat
+// Subagents as immutable: a reducer that changes the set copies it first,
+// so Infos returned earlier never change underneath their holders.
 type Info struct {
 	State  State
 	Detail string
 	Unread bool
 	Since  time.Time
+
+	// Tool is the tool of the current or last tool call reported by hooks
+	// ("" when none).
+	Tool string
+	// Subagents are the running user-visible subagents keyed by agent id;
+	// nil or empty = none.
+	Subagents map[string]Subagent
+	// LastMessage is the last assistant message (Stop/StopFailure), at most
+	// hook.MaxLastMessage bytes.
+	LastMessage string
+
+	// Per-source observation times used by Merge to pick the newest source.
+	// The v0.1 reducers (ApplyProc, ApplyDeath, MarkSeen) keep them as is.
+	HookAt   time.Time // TS of the newest state-setting hook event folded in (ApplyHook)
+	ProcAt   time.Time // UpdatedAt of the sessions-json status Merge last used
+	ScreenAt time.Time // capture time of the screen match Merge last used
+}
+
+// Subagent is one running subagent (SubagentStart without a matching
+// SubagentStop).
+type Subagent struct {
+	ID      string    // agent_id
+	Type    string    // agent_type, e.g. "adhoc:researcher"
+	Started time.Time // TS of the SubagentStart event
+}
+
+// Equal reports whether a and b hold the same status. Times are compared
+// with time.Time.Equal; a nil and an empty Subagents map are equal.
+func (a Info) Equal(b Info) bool {
+	if a.State != b.State || a.Detail != b.Detail || a.Unread != b.Unread ||
+		a.Tool != b.Tool || a.LastMessage != b.LastMessage ||
+		!a.Since.Equal(b.Since) || !a.HookAt.Equal(b.HookAt) ||
+		!a.ProcAt.Equal(b.ProcAt) || !a.ScreenAt.Equal(b.ScreenAt) ||
+		len(a.Subagents) != len(b.Subagents) {
+		return false
+	}
+	for id, sa := range a.Subagents {
+		sb, ok := b.Subagents[id]
+		if !ok || sa.ID != sb.ID || sa.Type != sb.Type || !sa.Started.Equal(sb.Started) {
+			return false
+		}
+	}
+	return true
+}
+
+// Attention reports whether the session needs the user: NeedsInput, or a
+// Done turn not yet seen (the M-u / attention strip set, spec §6.8).
+func (a Info) Attention() bool {
+	return a.State == NeedsInput || (a.State == Done && a.Unread)
 }
 
 // ApplyProc folds a sessions-json observation into prev: "busy" -> Working;
@@ -95,11 +148,12 @@ func Counts(infos []Info) map[State]int {
 }
 
 // transition returns prev moved to state, resetting Since only when the
-// state actually changes.
+// state actually changes. Every other field of prev is kept.
 func transition(prev Info, state State, detail string, unread bool, now time.Time) Info {
-	since := prev.Since
+	next := prev
 	if prev.State != state {
-		since = now
+		next.Since = now
 	}
-	return Info{State: state, Detail: detail, Unread: unread, Since: since}
+	next.State, next.Detail, next.Unread = state, detail, unread
+	return next
 }

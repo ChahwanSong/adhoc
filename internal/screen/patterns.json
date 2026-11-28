@@ -1,0 +1,51 @@
+{
+  "_source": "Built from testdata/fixtures/status/screen_patterns.json, testdata/fixtures/status/state_*.json and testdata/fixtures/identity/screen-*.txt (Claude Code 2.1.332, tmux 3.4, capture-pane -p without -e).",
+  "_regions": {
+    "dialog": "Only when no input box is visible (a modal dialog replaces it): the last dialog_tail non-blank lines.",
+    "footer": "The lines below the input box. Without a recognisable input box: every line except prompt lines (a line starting with the prompt glyph at column 0).",
+    "above": "The last non-blank, non-rule line above the input box, i.e. the newest transcript line."
+  },
+  "_order": "Rules are tried in order and the first match wins, so dialogs come before busy and interrupted.",
+  "_structure": "require: every regex must match some line of the region too; exclude: no line may contain any phrase. The trust rule is structural (both option lines as whole lines and no permission question) because adhoc answers it: a permission dialog whose preview quotes the trust phrase must never match.",
+  "dialog_tail": 24,
+  "rules": [
+    {
+      "kind": "trust",
+      "region": "dialog",
+      "regex": ["^ *(?:❯ *)?(?:\\d+\\. *)?Yes, I trust this folder$"],
+      "require": ["^ *(?:❯ *)?(?:\\d+\\. *)?No, exit$"],
+      "exclude": ["Do you want to"]
+    },
+    {
+      "kind": "permission",
+      "region": "dialog",
+      "contains": ["Do you want to proceed?"]
+    },
+    {
+      "kind": "question",
+      "region": "dialog",
+      "contains": ["Enter to select · ↑/↓ to navigate"]
+    },
+    {
+      "kind": "dialog",
+      "region": "dialog",
+      "contains": ["Make auto mode your default permission mode?"],
+      "regex": ["^ +❯ \\S", "^❯ \\d+\\. \\S"]
+    },
+    {
+      "kind": "busy",
+      "region": "footer",
+      "contains": ["esc to interrupt"]
+    },
+    {
+      "kind": "busy",
+      "region": "above",
+      "regex": ["^[·✢✳✶✻✽*] \\S+… \\((?:\\d+m )?\\d+s · [↓↑] [\\d.,k]+ tokens\\)$", "^[·✢✳✶✻✽*] \\S+…$"]
+    },
+    {
+      "kind": "interrupted",
+      "region": "above",
+      "contains": ["Interrupted · What should Claude do instead?"]
+    }
+  ]
+}

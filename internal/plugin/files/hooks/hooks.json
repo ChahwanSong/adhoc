@@ -1,0 +1,47 @@
+{
+  "description": "adhoc: forward hook events to the adhoc daemon (adhoc hook <Event>)",
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "SessionStart"], "timeout": 5}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "UserPromptSubmit"], "timeout": 5}]}
+    ],
+    "PreToolUse": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PreToolUse"], "async": true, "timeout": 5}]}
+    ],
+    "PermissionRequest": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PermissionRequest"], "async": true, "timeout": 5}]}
+    ],
+    "PostToolUse": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PostToolUse"], "async": true, "timeout": 5}]}
+    ],
+    "PostToolUseFailure": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PostToolUseFailure"], "async": true, "timeout": 5}]}
+    ],
+    "Notification": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "Notification"], "async": true, "timeout": 5}]}
+    ],
+    "SubagentStart": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "SubagentStart"], "async": true, "timeout": 5}]}
+    ],
+    "SubagentStop": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "SubagentStop"], "async": true, "timeout": 5}]}
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "Stop"], "async": true, "timeout": 5}]}
+    ],
+    "StopFailure": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "StopFailure"], "async": true, "timeout": 5}]}
+    ],
+    "PreCompact": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PreCompact"], "async": true, "timeout": 5}]}
+    ],
+    "PostCompact": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PostCompact"], "async": true, "timeout": 5}]}
+    ],
+    "SessionEnd": [
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "SessionEnd"], "async": true, "timeout": 5}]}
+    ]
+  }
+}

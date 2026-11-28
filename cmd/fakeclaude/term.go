@@ -19,12 +19,17 @@ const (
 	evClear // Ctrl-C or Ctrl-U: discard the current input
 	evCtrlD
 	evLine // a whole line from a non-tty stdin
+	evKey  // a named key without a line-editing meaning (arrows, Escape, ...)
 )
 
+// inputEvent is one key (tty) or line (pipe). name is the key in tmux
+// send-keys spelling ("Down", "Enter", "Escape", "C-c", "a", ...); for
+// evLine it is the line itself.
 type inputEvent struct {
 	kind evKind
 	r    rune
 	line string
+	name string
 }
 
 // terminal is a minimal line editor and screen. On a tty it runs in raw
@@ -37,7 +42,8 @@ type terminal struct {
 	buf        []rune
 	lines      []string
 	printed    int
-	lastStatus string
+	headerDone bool
+	lastBlock  string
 	closed     bool
 }
 
@@ -65,57 +71,97 @@ func (t *terminal) start() <-chan inputEvent {
 		if !t.tty {
 			sc := bufio.NewScanner(os.Stdin)
 			for sc.Scan() {
-				ch <- inputEvent{kind: evLine, line: sc.Text()}
+				ch <- inputEvent{kind: evLine, line: sc.Text(), name: sc.Text()}
 			}
 			return
 		}
 		rd := bufio.NewReader(os.Stdin)
 		for {
-			r, _, err := rd.ReadRune()
+			ev, err := readKey(rd)
 			if err != nil {
 				return
 			}
-			switch {
-			case r == '\r' || r == '\n':
-				ch <- inputEvent{kind: evEnter}
-			case r == 0x7f || r == 0x08:
-				ch <- inputEvent{kind: evBackspace}
-			case r == 0x03 || r == 0x15:
-				ch <- inputEvent{kind: evClear}
-			case r == 0x04:
-				ch <- inputEvent{kind: evCtrlD}
-			case r == 0x1b:
-				skipEscape(rd)
-			case r >= 0x20 && r != utf8.RuneError:
-				ch <- inputEvent{kind: evRune, r: r}
+			if ev.name != "" {
+				ch <- ev
 			}
 		}
 	}()
 	return ch
 }
 
-// skipEscape drops an escape sequence (arrow keys, Alt+key, ...). A lone
+// readKey decodes one key from a raw-mode tty. Unprintable keys without a
+// name come back with an empty name and are dropped by the caller.
+func readKey(rd *bufio.Reader) (inputEvent, error) {
+	r, _, err := rd.ReadRune()
+	if err != nil {
+		return inputEvent{}, err
+	}
+	switch {
+	case r == '\r' || r == '\n':
+		return inputEvent{kind: evEnter, name: "Enter"}, nil
+	case r == 0x7f || r == 0x08:
+		return inputEvent{kind: evBackspace, name: "BSpace"}, nil
+	case r == 0x03:
+		return inputEvent{kind: evClear, name: "C-c"}, nil
+	case r == 0x15:
+		return inputEvent{kind: evClear, name: "C-u"}, nil
+	case r == 0x04:
+		return inputEvent{kind: evCtrlD, name: "C-d"}, nil
+	case r == 0x1b:
+		return inputEvent{kind: evKey, name: readEscape(rd)}, nil
+	case r >= 0x20 && r != utf8.RuneError:
+		return inputEvent{kind: evRune, r: r, name: string(r)}, nil
+	}
+	return inputEvent{}, nil
+}
+
+// readEscape names the key whose escape sequence started with ESC. A lone
 // ESC arrives with nothing buffered after it, because terminals and tmux
-// write whole sequences at once.
-func skipEscape(rd *bufio.Reader) {
+// write whole sequences at once. Arrow keys come as CSI (ESC [ A) or, in
+// application cursor mode, SS3 (ESC O A); other sequences are "Unknown".
+func readEscape(rd *bufio.Reader) string {
 	if rd.Buffered() == 0 {
-		return
+		return "Escape"
 	}
 	next, err := rd.ReadByte()
 	if err != nil {
-		return
+		return "Escape"
+	}
+	arrow := func(c byte) string {
+		switch c {
+		case 'A':
+			return "Up"
+		case 'B':
+			return "Down"
+		case 'C':
+			return "Right"
+		case 'D':
+			return "Left"
+		}
+		return "Unknown"
 	}
 	switch next {
+	case 0x1b: // Escape pressed twice, or Escape then a sequence
+		_ = rd.UnreadByte()
+		return "Escape"
 	case '[':
 		for {
 			c, err := rd.ReadByte()
-			if err != nil || (c >= 0x40 && c <= 0x7e) {
-				return
+			if err != nil {
+				return "Unknown"
+			}
+			if c >= 0x40 && c <= 0x7e {
+				return arrow(c)
 			}
 		}
 	case 'O':
-		_, _ = rd.ReadByte()
+		c, err := rd.ReadByte()
+		if err != nil {
+			return "Unknown"
+		}
+		return arrow(c)
 	}
+	return "M-" + string(rune(next))
 }
 
 // handle applies an input event to the line buffer and returns a completed
@@ -162,37 +208,42 @@ func header(s *session) string {
 	return fmt.Sprintf("fakeclaude %s %s", name, short)
 }
 
-// statusLine borrows real claude's wording so screen-pattern code can be
-// exercised against the fake.
-func statusLine(s *session) string {
-	switch {
-	case s.status == "busy":
-		return "✻ Working… (esc to interrupt)"
-	case s.status == "waiting" && s.waitingFor == "permission prompt":
-		return "Do you want to proceed? ❯ 1. Yes  3. No  (y/n)"
-	case s.status == "waiting":
-		return "waiting: " + s.waitingFor
-	default:
-		return "status: " + s.status
-	}
+// view is what the app wants on screen.
+type view struct {
+	header string
+	status []string // lines under the header (claude's spinner, dialogs)
+	// dialog, when non-nil, replaces the whole screen (the trust dialog
+	// comes before claude's normal UI).
+	dialog []string
 }
 
-func (t *terminal) render(s *session) {
+func (t *terminal) clearLines() {
+	t.lines, t.printed = nil, 0
+}
+
+func (t *terminal) render(v view) {
 	if t.closed {
 		return
 	}
+	block := v.status
+	if v.dialog != nil {
+		block = v.dialog
+	}
 	if !t.tty {
 		var b strings.Builder
-		if t.lastStatus == "" {
-			b.WriteString(header(s) + "\n")
+		if !t.headerDone && v.dialog == nil {
+			b.WriteString(v.header + "\n")
+			t.headerDone = true
 		}
 		for _, l := range t.lines[t.printed:] {
 			b.WriteString(l + "\n")
 		}
 		t.printed = len(t.lines)
-		if st := statusLine(s); st != t.lastStatus {
-			b.WriteString(st + "\n")
-			t.lastStatus = st
+		if key := strings.Join(block, "\n"); key != t.lastBlock {
+			for _, l := range block {
+				b.WriteString(l + "\n")
+			}
+			t.lastBlock = key
 		}
 		os.Stdout.WriteString(b.String())
 		return
@@ -203,10 +254,22 @@ func (t *terminal) render(s *session) {
 	}
 	var b strings.Builder
 	b.WriteString("\x1b[H\x1b[2J")
-	b.WriteString(clip(header(s), w) + "\r\n")
-	b.WriteString(clip(statusLine(s), w) + "\r\n")
+	if v.dialog != nil {
+		for i, l := range v.dialog {
+			if i > 0 {
+				b.WriteString("\r\n")
+			}
+			b.WriteString(clip(l, w))
+		}
+		os.Stdout.WriteString(b.String())
+		return
+	}
+	b.WriteString(clip(v.header, w) + "\r\n")
+	for _, l := range v.status {
+		b.WriteString(clip(l, w) + "\r\n")
+	}
 	b.WriteString(strings.Repeat("─", min(w, 60)) + "\r\n")
-	room := max(0, h-5)
+	room := max(0, h-4-len(v.status))
 	start := max(0, len(t.lines)-room)
 	for _, l := range t.lines[start:] {
 		b.WriteString(clip(l, w) + "\r\n")

@@ -35,6 +35,16 @@ func (s *session) ownTranscriptPath() string {
 	return filepath.Join(s.home, "projects", projectSlug(s.cwd), s.id+".jsonl")
 }
 
+// transcriptPath is the hook payload's transcript_path: the resumed file,
+// or this directory's path for the id even before the file exists (as in
+// claude).
+func (s *session) transcriptPath() string {
+	if s.transcript != "" {
+		return s.transcript
+	}
+	return s.ownTranscriptPath()
+}
+
 // findTranscript prefers this directory's project, then any project, like
 // the recovery rule in docs/research/spikes/identity.md.
 func (s *session) findTranscript() (string, bool) {
@@ -228,12 +238,14 @@ func selfProcStart() string {
 }
 
 // scrubbedEnv lists the parent-Claude variables adhoc must never pass to a
-// session pane (plan Global Constraints).
+// session pane (plan Global Constraints). CLAUDE_CODE_PLUGIN_DIRS is not
+// one of them: adhoc sets it on purpose to load its plugin (v0.2).
 func scrubbedEnv() []string {
 	var names []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch {
+		case k == envPluginDirs:
 		case k == "CLAUDECODE", strings.HasPrefix(k, "CLAUDE_CODE_"),
 			k == "CLAUDE_PID", k == "CLAUDE_JOB_DIR", k == "CLAUDE_EFFORT", k == "AI_AGENT":
 			names = append(names, k)
@@ -269,6 +281,40 @@ func logStart(args []string, cwd string) {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fakeclaude: log:", err)
+	}
+}
+
+// keyLogPath is $FAKECLAUDE_KEYLOG, else $FAKECLAUDE_LOG + ".keys" (a
+// separate file, so harnesses that read every $FAKECLAUDE_LOG line as a
+// start record keep working), else "" (no key log).
+func keyLogPath() string {
+	if p := os.Getenv("FAKECLAUDE_KEYLOG"); p != "" {
+		return p
+	}
+	if p := os.Getenv("FAKECLAUDE_LOG"); p != "" {
+		return p + ".keys"
+	}
+	return ""
+}
+
+// logKey appends {"pid":N,"adhocSid":"...","mode":"trust","key":"Down"} to
+// the key log. Keys use tmux send-keys names ("Down", "Enter", "Escape").
+func logKey(mode, key string) {
+	path := keyLogPath()
+	if path == "" {
+		return
+	}
+	line, err := json.Marshal(struct {
+		PID      int    `json:"pid"`
+		AdhocSid string `json:"adhocSid"`
+		Mode     string `json:"mode"`
+		Key      string `json:"key"`
+	}{os.Getpid(), os.Getenv("ADHOC_SID"), mode, key})
+	if err == nil {
+		err = appendLine(path, line, 0o755)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fakeclaude: key log:", err)
 	}
 }
 

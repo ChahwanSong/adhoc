@@ -14,31 +14,49 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
+	"github.com/ChahwanSong/adhoc/internal/tmux"
 )
 
-// popupSpec is one tmux display-popup running `adhoc form ...`.
+// popupSpec is one tmux display-popup running adhoc subcommands.
 type popupSpec struct {
-	title  string
+	title  string     // a tmux format: escape user text with tmux.FormatLiteral
 	width  int        // preferred size in cells, clamped to the client
 	height int        //
 	steps  [][]string // adhoc invocations (args after the binary) joined with &&
+	// hold keeps the popup open after the command exits (no -E), for
+	// commands that print and exit; Esc or C-c closes it.
+	hold bool
 }
 
 func popupNew() popupSpec {
-	return popupSpec{" new session ", 64, 13, [][]string{{"form", "new"}}}
+	return popupSpec{title: " new session ", width: 64, height: 13, steps: [][]string{{"form", "new"}}}
 }
 
 func popupRename(v rpc.SessionView) popupSpec {
-	return popupSpec{" rename ", 56, 9, [][]string{{"form", "rename", v.ID}}}
+	return popupSpec{title: " rename ", width: 56, height: 9, steps: [][]string{{"form", "rename", v.ID}}}
 }
 
 // popupKill asks first; `form confirm` exits non-zero on "no", so the kill
 // only runs after a yes.
 func popupKill(v rpc.SessionView) popupSpec {
-	return popupSpec{" kill session ", 52, 8, [][]string{
+	return popupSpec{title: " kill session ", width: 52, height: 8, steps: [][]string{
 		{"form", "confirm", "Kill " + v.Name + "?"},
 		{"kill", v.ID, "--yes"},
 	}}
+}
+
+// popupEvents shows the session's recent events (`adhoc events <id>`),
+// newest at the bottom. On the popup's terminal the command is a
+// refreshing, scrollable view that exits on q or Esc, which closes the
+// popup (-E). The id (not the name) selects the session.
+func popupEvents(v rpc.SessionView) popupSpec {
+	title := " events " + truncate(cleanLine(v.Name), 32, "…") + " "
+	return popupSpec{
+		title:  tmux.FormatLiteral(title),
+		width:  100,
+		height: 30,
+		steps:  [][]string{{"events", v.ID}},
+	}
 }
 
 // popupEnv opens popups on adhoc's tmux server.
@@ -93,11 +111,18 @@ func (e popupEnv) argv(s popupSpec, cw, ch int) []string {
 	for i, st := range s.steps {
 		steps[i] = shellQuote(append([]string{e.bin}, st...))
 	}
-	argv := []string{"tmux", "-L", e.socket, "display-popup", "-E", "-w", w, "-h", h, "-T", s.title}
+	argv := []string{"tmux", "-L", e.socket, "display-popup"}
+	if !s.hold {
+		argv = append(argv, "-E")
+	}
+	argv = append(argv, "-w", w, "-h", h, "-T", s.title)
 	if e.pane != "" {
 		argv = append(argv, "-t", e.pane)
 	}
-	return append(argv, strings.Join(steps, " && "))
+	// tmux format-expands the popup's shell command, so a '#' in a session
+	// name ("#(cmd)") or the binary path would run commands or be mangled.
+	// ArgLiteral escapes it so expansion yields the command exactly.
+	return append(argv, tmux.ArgLiteral(strings.Join(steps, " && ")))
 }
 
 // startDetached starts argv without waiting: display-popup blocks until the

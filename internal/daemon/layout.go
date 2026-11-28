@@ -245,6 +245,10 @@ func (d *Daemon) ensureLayout(ctx context.Context) error {
 	}
 	cmds = append(cmds,
 		[]string{"resize-pane", "-t", sb.ID, "-x", strconv.Itoa(d.cfg.UI.SidebarWidth)},
+		// The slot's top border shows the shown session's @adhoc_label
+		// (spec §6.9). Only on the main window: globally it would also take
+		// a row from every hidden single-pane session window.
+		[]string{"set-option", "-w", "-t", mainW, "pane-border-status", "top"},
 		setGlobalCmd(tmux.OptMainWindow, mainW),
 		setGlobalCmd(tmux.OptSidebar, sb.ID),
 		setGlobalCmd(tmux.OptPlaceholder, phID),

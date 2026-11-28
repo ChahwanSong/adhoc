@@ -1,10 +1,11 @@
 // Command fakeclaude is a test double for the claude CLI used by daemon and
-// e2e tests (plan Task 9).
+// e2e tests (plan v0.1 Task 9, v0.2 Task 6).
 //
 // It accepts claude's launch flags (--session-id, --resume/-r, -n/--name,
-// --model, --permission-mode, --strict-mcp-config, --mcp-config, a
-// positional prompt, "--"); unknown flags are ignored. Files live under
-// $ADHOC_CLAUDE_HOME (default $HOME/.claude-fake, never ~/.claude):
+// --model, --permission-mode, --strict-mcp-config, --mcp-config,
+// --plugin-dir, a positional prompt, "--"); unknown flags are ignored.
+// Files live under $ADHOC_CLAUDE_HOME (default $HOME/.claude-fake, never
+// ~/.claude):
 //
 //   - sessions/<pid>.json in claude's format (status idle|busy|waiting,
 //     waitingFor, procStart = /proc/self/stat field 22), removed on exit;
@@ -16,31 +17,90 @@
 //	{"argv":[args without program name],"pid":N,"cwd":"...","hasClaudeEnv":bool,
 //	 "claudeEnv":[leaked var names],"adhocSid":"$ADHOC_SID"}
 //
-// hasClaudeEnv reports CLAUDECODE, CLAUDE_CODE_* or another var adhoc must
-// scrub (CLAUDE_PID, CLAUDE_JOB_DIR, CLAUDE_EFFORT, AI_AGENT).
+// hasClaudeEnv reports CLAUDECODE, CLAUDE_CODE_* (except
+// CLAUDE_CODE_PLUGIN_DIRS, which adhoc sets on purpose) or another var adhoc
+// must scrub (CLAUDE_PID, CLAUDE_JOB_DIR, CLAUDE_EFFORT, AI_AGENT).
 //
 // Startup errors mirror claude: an existing transcript for --session-id in
 // this directory prints "Error: Session ID U is already in use." and a
 // missing one for --resume prints "No conversation found with session ID:
 // U", both with exit 1.
 //
+// # Hooks
+//
+// Plugins come from --plugin-dir and $CLAUDE_CODE_PLUGIN_DIRS
+// (colon-separated absolute paths). Each plugin's hooks/hooks.json command
+// hooks run like in claude: exec form (command + args, no shell) or shell
+// form (command only, via /bin/sh -c), ${CLAUDE_PLUGIN_ROOT} and
+// ${CLAUDE_PROJECT_DIR} expanded, matchers applied, the payload as JSON on
+// stdin (shaped like testdata/fixtures/plugin/hook-stdin.redacted.jsonl:
+// session_id, transcript_path, cwd, hook_event_name, prompt_id,
+// permission_mode plus the event's fields), env CLAUDE_PLUGIN_ROOT,
+// CLAUDE_PROJECT_DIR, CLAUDE_PID, CLAUDE_CODE_SESSION_ID and CLAUDECODE=1
+// on top of fakeclaude's own, stdout/stderr discarded. The hook's parent is
+// fakeclaude, so its ppid is the claude pid. Sync hooks are awaited (up to
+// their timeout, default 10 s); "async": true hooks are not. SessionStart
+// (startup|resume) fires once the session is up and SessionEnd on exit:
+// prompt_input_exit for /exit and Ctrl-D, other for stdin EOF, "/fake exit
+// 0" and fatal signals, none for "/fake exit N" with N != 0 (a crash). Exit
+// waits up to 1.5 s for running hooks.
+//
+// # Screen and input
+//
 // The UI uses the alternate screen with a header "fakeclaude <name>
-// <uuid8>", a status line and a "❯ " prompt. Input comes from the tty in raw
-// mode, or line by line when stdin is not a terminal. Input commands:
+// <uuid8>", status lines and a "❯ " prompt. Input comes from the tty in raw
+// mode, or line by line when stdin is not a terminal. Every turn fires
+// UserPromptSubmit and ends with Stop (last_assistant_message,
+// background_tasks). Input commands:
 //
-//	/fake busy N   busy for N seconds (fractions allowed)
-//	/fake perm     waiting for "permission prompt" until "y" (or "n")
-//	/fake ask      waiting for "input needed" until any line
-//	/fake exit N   exit with status N
-//	/exit          exit 0 and print the resume hint
-//	other text     a prompt: busy 1s, then idle
+//	/fake busy N              busy for N seconds (fractions allowed)
+//	/fake tool [Name] [N] [fail]
+//	                          PreToolUse(Name, default Bash), N s (default 1),
+//	                          PostToolUse (or PostToolUseFailure with "fail")
+//	/fake perm [Name] [N]     PreToolUse + PermissionRequest, sessions file
+//	                          waiting "permission prompt", the permission
+//	                          dialog on screen, Notification(permission_prompt)
+//	                          after 6 s ($FAKECLAUDE_PERM_NOTIFY_SECS, <= 0 off).
+//	                          "y" approves: busy, PostToolUse after N s
+//	                          (default 1), Stop. "n" or Esc denies like
+//	                          claude's Esc: NO hook, sessions file idle, screen
+//	                          "Interrupted · What should Claude do instead?"
+//	/fake ask                 PreToolUse(AskUserQuestion), waiting "input needed"
+//	                          until any line (then PostToolUse, a reply, Stop)
+//	/fake subagents [n] [N]   n (default 2) background agents: PreToolUse(Agent),
+//	                          SubagentStart, PostToolUse(Agent) each, Stop with
+//	                          background_tasks=n; after N s (default 2)
+//	                          SubagentStop each, then an automatic turn: one
+//	                          "<task-notification>" UserPromptSubmit per agent,
+//	                          Stop, SubagentStop with agent_type ""
+//	/fake fail [error]        a turn ending in StopFailure (default api_error)
+//	/fake clear, /clear       SessionEnd(clear), new session id, SessionStart(clear)
+//	/fake compact [N], /compact
+//	                          PreCompact, N s busy, SessionStart(compact), PostCompact
+//	/fake exit N              exit with status N
+//	/exit                     exit 0 and print the resume hint
+//	other text                a prompt: busy 1s, then idle
 //
-// Lines typed while busy are queued. The positional prompt is the first
-// input. SIGHUP exits 129 (SIGTERM 143, SIGINT 130) after removing the
-// sessions file; stdin EOF exits 0 once idle.
+// Esc also interrupts a busy turn (no Stop). Lines typed while busy are
+// queued. The positional prompt is the first input. SIGHUP exits 129
+// (SIGTERM 143, SIGINT 130) after removing the sessions file; stdin EOF
+// exits 0 once idle.
+//
+// # Trust dialog
+//
+// --fake-trust-dialog shows claude's workspace trust dialog ("Quick safety
+// check", "❯ No, exit" / "Yes, I trust this folder") before anything else,
+// with no sessions file and no hooks. Down/Up move the selection, Enter
+// confirms: "Yes" starts the session normally; "No" (the default), Esc or
+// Ctrl-C exit 1. Every key received meanwhile is appended to
+// $FAKECLAUDE_KEYLOG (default $FAKECLAUDE_LOG + ".keys") as
+// {"pid":N,"adhocSid":"...","mode":"trust","key":"Down"}, with tmux key
+// names. Through a pipe, the lines "Down", "Up", "Enter" (or empty) and
+// "Esc" stand for those keys.
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -63,6 +123,12 @@ type options struct {
 	mcpConfig []string
 	strictMCP bool
 	prompt    string
+	// pluginDirs are --plugin-dir values; hooks also come from
+	// $CLAUDE_CODE_PLUGIN_DIRS.
+	pluginDirs []string
+	// trustDialog (--fake-trust-dialog) shows the workspace trust dialog
+	// before the session starts.
+	trustDialog bool
 }
 
 // valueFlags take one argument; --mcp-config and --add-dir are variadic
@@ -123,11 +189,16 @@ func parseArgs(args []string) (options, error) {
 			o.permMode = vals[0]
 		case "--mcp-config":
 			o.mcpConfig = append(o.mcpConfig, vals...)
+		case "--plugin-dir":
+			o.pluginDirs = append(o.pluginDirs, vals[0])
 		}
 	}
 	for _, a := range args {
-		if a == "--strict-mcp-config" {
+		switch a {
+		case "--strict-mcp-config":
 			o.strictMCP = true
+		case "--fake-trust-dialog":
+			o.trustDialog = true
 		}
 		if a == "--" {
 			break
@@ -166,6 +237,7 @@ func run(args []string) int {
 	}
 
 	s := &session{home: home, cwd: cwd, name: opts.name, id: opts.sessionID, started: time.Now()}
+	source := "startup"
 	switch {
 	case opts.resume:
 		path, ok := s.findTranscript()
@@ -174,6 +246,7 @@ func run(args []string) int {
 			return 1
 		}
 		s.transcript = path
+		source = "resume"
 		if s.name == "" {
 			s.name = lastCustomTitle(path)
 		}
@@ -191,9 +264,12 @@ func run(args []string) int {
 	signal.Notify(sigs, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT, syscall.SIGWINCH)
 	s.procStart = selfProcStart()
 	s.status = "idle"
-	if err := s.writeSessionFile(); err != nil {
-		fmt.Fprintln(os.Stderr, "fakeclaude:", err)
-		return 1
+	// Like claude, there is no sessions file while the trust dialog is up.
+	if !opts.trustDialog {
+		if err := s.writeSessionFile(); err != nil {
+			fmt.Fprintln(os.Stderr, "fakeclaude:", err)
+			return 1
+		}
 	}
 
 	ui, err := newTerminal()
@@ -202,11 +278,36 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "fakeclaude:", err)
 		return 1
 	}
-	a := &app{s: s, ui: ui, sigs: sigs}
+	hooks, hookErrs := loadHooks(pluginDirs(opts.pluginDirs, os.Getenv(envPluginDirs), cwd))
+	a := &app{
+		s: s, ui: ui, sigs: sigs,
+		hooks:     newHookRunner(hooks, cwd, os.Environ()),
+		model:     cmp.Or(opts.model, "claude-fake"),
+		permMode:  cmp.Or(opts.permMode, "default"),
+		permDelay: permNotifyDelay(),
+	}
+	for _, err := range hookErrs {
+		ui.echo("  hook config error: " + err.Error())
+	}
 	if strings.TrimSpace(opts.prompt) != "" {
 		a.queue = append(a.queue, opts.prompt)
 	}
+	if opts.trustDialog {
+		a.trust = &trustDialog{source: source}
+	} else {
+		a.startSession(source)
+	}
 	return a.loop()
+}
+
+// permNotifyDelay is how long a permission prompt waits before the
+// Notification(permission_prompt) hook (6 s in claude). The environment
+// variable FAKECLAUDE_PERM_NOTIFY_SECS overrides it; 0 or less disables it.
+func permNotifyDelay() time.Duration {
+	if v, err := strconv.ParseFloat(os.Getenv("FAKECLAUDE_PERM_NOTIFY_SECS"), 64); err == nil {
+		return time.Duration(v * float64(time.Second))
+	}
+	return 6 * time.Second
 }
 
 // fakeHome resolves $ADHOC_CLAUDE_HOME or $HOME/.claude-fake and refuses
@@ -228,186 +329,4 @@ func fakeHome() (string, error) {
 		return "", fmt.Errorf("refusing to use the real claude home %s", home)
 	}
 	return home, nil
-}
-
-// app is the single-threaded event loop: input, busy timer and signals.
-type app struct {
-	s      *session
-	ui     *terminal
-	sigs   chan os.Signal
-	queue  []string
-	busy   *time.Timer
-	reply  string // assistant text written when the busy turn ends
-	eof    bool
-	hint   bool   // print the resume hint on exit (/exit, Ctrl-D)
-	waitOn string // "perm" or "ask" while status is waiting
-}
-
-func (a *app) loop() int {
-	events := a.ui.start()
-	for {
-		if code, done := a.drain(); done {
-			return a.exit(code, a.hint)
-		}
-		if a.eof && a.s.status != "busy" {
-			return a.exit(0, false)
-		}
-		a.ui.render(a.s)
-		var timerC <-chan time.Time
-		if a.busy != nil {
-			timerC = a.busy.C
-		}
-		select {
-		case ev, ok := <-events:
-			if !ok {
-				if a.ui.tty {
-					return a.die(129) // the tty is gone: a hangup, whether or not SIGHUP won the race
-				}
-				a.eof = true
-				continue
-			}
-			if line, submitted := a.ui.handle(ev); submitted {
-				a.submit(line)
-			} else if ev.kind == evCtrlD && a.ui.empty() {
-				return a.exit(0, true)
-			}
-		case <-timerC:
-			a.busy = nil
-			a.finishTurn()
-		case sig := <-a.sigs:
-			switch sig {
-			case syscall.SIGWINCH:
-			case syscall.SIGHUP:
-				return a.die(129)
-			case syscall.SIGTERM:
-				return a.die(143)
-			case syscall.SIGINT:
-				return a.die(130)
-			}
-		}
-	}
-}
-
-// submit handles a completed input line.
-func (a *app) submit(line string) {
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return
-	}
-	a.ui.echo("❯ " + line)
-	if a.s.status != "waiting" {
-		a.queue = append(a.queue, line)
-		return
-	}
-	switch a.waitOn {
-	case "perm":
-		switch strings.ToLower(line) {
-		case "y", "yes", "1":
-			a.ui.echo("  approved")
-		case "n", "no", "3":
-			a.ui.echo("  denied")
-		default:
-			a.ui.echo("  answer y or n")
-			return
-		}
-		a.waitOn = ""
-		a.s.setStatus("idle", "")
-	case "ask":
-		a.waitOn = ""
-		a.s.appendUser(line)
-		a.startBusy(time.Second, "fake reply to the answer")
-	}
-}
-
-// drain runs queued lines while idle. It returns (code, true) when a line
-// asks to exit.
-func (a *app) drain() (int, bool) {
-	for len(a.queue) > 0 && a.s.status == "idle" {
-		line := a.queue[0]
-		a.queue = a.queue[1:]
-		if code, exit := a.exec(line); exit {
-			return code, true
-		}
-	}
-	return 0, false
-}
-
-func (a *app) exec(line string) (int, bool) {
-	fields := strings.Fields(line)
-	switch {
-	case line == "/exit":
-		a.hint = true
-		return 0, true
-	case len(fields) > 0 && fields[0] == "/fake":
-		return a.fake(fields[1:])
-	case strings.HasPrefix(line, "/"):
-		a.ui.echo("  unknown command: " + fields[0])
-	default:
-		a.s.appendUser(line)
-		a.startBusy(time.Second, "fake reply: "+line)
-	}
-	return 0, false
-}
-
-func (a *app) fake(args []string) (int, bool) {
-	cmd := ""
-	if len(args) > 0 {
-		cmd = args[0]
-	}
-	num := func(def float64) float64 {
-		if len(args) > 1 {
-			if v, err := strconv.ParseFloat(args[1], 64); err == nil && v >= 0 {
-				return v
-			}
-		}
-		return def
-	}
-	switch cmd {
-	case "busy":
-		a.s.appendUser("/fake " + strings.Join(args, " "))
-		a.startBusy(time.Duration(num(1)*float64(time.Second)), "fake busy done")
-	case "perm":
-		a.s.appendUser("/fake perm")
-		a.waitOn = "perm"
-		a.s.setStatus("waiting", "permission prompt")
-	case "ask":
-		a.s.appendUser("/fake ask")
-		a.waitOn = "ask"
-		a.s.setStatus("waiting", "input needed")
-	case "exit":
-		return int(num(0)), true
-	default:
-		a.ui.echo("  unknown fake command: " + strings.Join(args, " "))
-	}
-	return 0, false
-}
-
-func (a *app) startBusy(d time.Duration, reply string) {
-	a.reply = reply
-	a.s.setStatus("busy", "")
-	a.busy = time.NewTimer(d)
-}
-
-func (a *app) finishTurn() {
-	a.s.appendAssistant(a.reply)
-	a.ui.echo("● " + a.reply)
-	a.s.setStatus("idle", "")
-}
-
-// exit is a normal exit: leave the alternate screen, then optionally print
-// claude's resume hint so it stays visible in a remain-on-exit pane.
-func (a *app) exit(code int, hint bool) int {
-	a.s.removeSessionFile()
-	a.ui.close()
-	if hint {
-		fmt.Printf("Resume this session with:\nclaude --resume %s\n", a.s.id)
-	}
-	return code
-}
-
-// die handles a fatal signal; the terminal may already be gone.
-func (a *app) die(code int) int {
-	a.s.removeSessionFile()
-	a.ui.restore()
-	return code
 }

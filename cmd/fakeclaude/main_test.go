@@ -23,6 +23,10 @@ import (
 var binPath string
 
 func TestMain(m *testing.M) {
+	// Hook commands in test plugins run this test binary as a recorder.
+	if out := os.Getenv(recorderEnv); out != "" {
+		os.Exit(recordHook(out))
+	}
 	dir, err := os.MkdirTemp("", "fakeclaude-bin-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

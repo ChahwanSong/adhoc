@@ -41,6 +41,11 @@ const (
 	MethodUIFocus          = "ui.focus"          // params: FocusParams
 	MethodTmuxEvent        = "tmux.event"        // params: TmuxEventParams
 	MethodDaemonShutdown   = "daemon.shutdown"   // no params
+	// MethodHookIngest carries one Claude Code hook event from `adhoc hook`.
+	// params: a hook.Event as JSON (rpc does not import package hook, which
+	// depends on rpc); result: null. Unmapped events are dropped silently.
+	MethodHookIngest    = "hook.ingest"
+	MethodSessionEvents = "session.events" // params: EventsParams; result: EventsResult
 )
 
 // Push.Event values.
@@ -98,6 +103,34 @@ type SessionView struct {
 	Dead    bool      `json:"dead"`  // pane is dead (remain-on-exit) or missing
 	Index   int       `json:"index"` // 1-based position in Sessions (M-1..M-9 target)
 	Since   time.Time `json:"since"` // when State last changed
+
+	// v0.2 fields. They are omitted when empty, so v0.1 peers decode
+	// snapshots unchanged and their zero values mean "unknown / none".
+	Tool        string `json:"tool,omitempty"`        // tool of the current/last tool call (status.Info.Tool)
+	Subagents   int    `json:"subagents,omitempty"`   // running subagents (len(status.Info.Subagents))
+	LastMessage string `json:"lastMessage,omitempty"` // last assistant message (status.Info.LastMessage)
+	Attention   bool   `json:"attention,omitempty"`   // needs the user (status.Info.Attention)
+}
+
+// EventsParams are the session.events parameters (ID resolved as
+// IDParams). Limit <= 0 means the daemon default (50).
+type EventsParams struct {
+	ID    string `json:"id"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+// EventsResult is the session.events result: the newest Limit events of
+// the session, oldest first.
+type EventsResult struct {
+	Events []EventView `json:"events"`
+}
+
+// EventView is one recorded session event (a hook event or a daemon-side
+// observation such as a state change).
+type EventView struct {
+	TS     time.Time `json:"ts"`
+	Kind   string    `json:"kind"`   // e.g. hook event name "PermissionRequest"
+	Detail string    `json:"detail"` // short human-readable detail, may be ""
 }
 
 // PingResult is the daemon.ping result.

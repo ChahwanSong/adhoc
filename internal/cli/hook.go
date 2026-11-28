@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ChahwanSong/adhoc/internal/claude"
+	"github.com/ChahwanSong/adhoc/internal/hook"
 	"github.com/ChahwanSong/adhoc/internal/paths"
+	"github.com/ChahwanSong/adhoc/internal/plugin"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/tmux"
 )
@@ -97,4 +100,73 @@ func respawnDaemonPane(p paths.Paths, pane string) (bool, error) {
 		return false, fmt.Errorf("respawn daemon pane %s: %w", pane, err)
 	}
 	return true, nil
+}
+
+// cmdHook handles `hook <Event>`, run by claude for every hook the
+// embedded plugin registers. It must stay cheap: no config, no SQLite, and
+// it never fails (hook.Run always returns 0). A terminal stdin (someone
+// typing the command by hand) is treated as an empty payload instead of
+// blocking.
+func (a *app) cmdHook(args []string) error {
+	stdin := a.stdin
+	if a.interactive {
+		stdin = strings.NewReader("")
+	}
+	if code := hook.Run(args, stdin, a.stdout, a.getenv); code != 0 {
+		return exitError(code)
+	}
+	return nil
+}
+
+// installPlugin installs the embedded claude plugin for exe and returns the
+// value for CLAUDE_CODE_PLUGIN_DIRS: the plugin directory, followed by any
+// directories the user passed through themselves. It returns "" (with a
+// warning) when the install fails; sessions then run without hooks and
+// status falls back to the sessions json and screen sources.
+func (a *app) installPlugin(p paths.Paths, exe string, passthrough []string) string {
+	dir, err := plugin.Install(p.DataDir, exe, a.version)
+	if err != nil {
+		fmt.Fprintf(a.stderr, "adhoc: warning: install claude plugin: %v (status hooks disabled)\n", err)
+		return ""
+	}
+	if strings.Contains(dir, ":") {
+		fmt.Fprintf(a.stderr, "adhoc: warning: plugin dir %q contains ':' and cannot be listed in %s (status hooks disabled)\n", dir, plugin.EnvPluginDirs)
+		return ""
+	}
+	dirs := []string{dir}
+	if slices.Contains(passthrough, plugin.EnvPluginDirs) {
+		for _, d := range strings.Split(a.getenv(plugin.EnvPluginDirs), ":") {
+			if d != "" && d != dir {
+				dirs = append(dirs, d)
+			}
+		}
+	}
+	return strings.Join(dirs, ":")
+}
+
+// exportPluginDirs puts CLAUDE_CODE_PLUGIN_DIRS=dirs into the environment
+// a new server starts with and, when the server already runs, into its
+// global environment, so every session spawned from now on loads the
+// plugin. set-environment does not format-expand its value.
+func exportPluginDirs(ctx context.Context, tm *tmux.Client, dirs string) error {
+	if dirs == "" {
+		return nil
+	}
+	kv := plugin.EnvPluginDirs + "=" + dirs
+	replaced := false
+	for i, e := range tm.Env {
+		if strings.HasPrefix(e, plugin.EnvPluginDirs+"=") {
+			tm.Env[i], replaced = kv, true
+		}
+	}
+	if !replaced {
+		tm.Env = append(tm.Env, kv)
+	}
+	if !tm.HasServer(ctx) {
+		return nil
+	}
+	if _, err := tm.Run(ctx, "set-environment", "-g", plugin.EnvPluginDirs, dirs); err != nil {
+		return fmt.Errorf("export %s: %w", plugin.EnvPluginDirs, err)
+	}
+	return nil
 }

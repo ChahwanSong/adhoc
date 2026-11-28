@@ -18,9 +18,10 @@
 ╰ M-n new  M-s focus ─────────╯└──────────────────────────────────────┘
 ```
 
-현재 버전은 **v0.1 (Core)** 입니다: 세션 생성·표시·전환·종료·재개·이름 변경, `~/.claude/sessions/<pid>.json`
-기반 상태 표시(작업 중/입력 필요/완료/종료), 한글 IME에서도 동작하는 전역 단축키.
-플러그인 hook 기반 상세 상태와 알림(v0.2), 재부팅 후 자동 복구(v0.3) 등은 이후 버전에서 추가됩니다.
+현재 버전은 **v0.2 (Status)** 입니다: 세션 생성·표시·전환·종료·재개·이름 변경, 한글 IME에서도 동작하는
+전역 단축키(v0.1)에 더해, 내장 claude 플러그인의 hook으로 계산하는 상세 상태(실행 중인 도구, 권한 요청,
+질문, 서브에이전트 수, 마지막 답변), 세션 이벤트 기록, 알림(tmux 메시지·벨·OSC 777·Windows 토스트)이
+추가되었습니다. 재부팅 후 자동 복구(v0.3) 등은 이후 버전에서 추가됩니다.
 
 ## 요구 사항
 
@@ -58,9 +59,11 @@ adhoc            # 서버가 없으면 만들고(사이드바 + 숨김 daemon) �
 ```
 
 1. `M-n`(Alt+n)으로 새 세션 폼을 엽니다. 이름, 디렉터리(`~` 사용 가능), 프로필을 고르고 Enter.
-   Claude가 아직 신뢰하지 않은 폴더면 폼이 미리 알려 줍니다. v0.1은 Claude의 신뢰 대화상자에 대신
-   답하지 않으므로, 세션이 뜨면 claude 화면에서 "Yes, I trust this folder"를 고르세요(↓ 후 Enter).
-   기본값 "No, exit"를 누르면 세션이 종료됩니다.
+   Claude가 아직 신뢰하지 않은 폴더면 폼이 "이 폴더를 신뢰할까요?"를 묻습니다. `y`(또는 Enter)를 고르면
+   adhoc이 claude의 신뢰 대화상자에 "Yes, I trust this folder"로 대신 답합니다(↓ 후 Enter, 실행마다 한 번).
+   `n`이면 세션이 뜬 뒤 직접 답하세요(기본값 "No, exit"는 세션을 종료합니다). `~/.claude.json`은 쓰지 않습니다.
+   자동 응답은 claude가 아직 시작되기 전(hook도 sessions 파일도 없을 때)에 보이는 신뢰 대화상자에만 하며,
+   다른 대화상자(권한 요청 등)에는 화면에 같은 문구가 보여도 절대 키를 보내지 않습니다.
 2. 세션이 오른쪽 슬롯에 나타납니다. 평소처럼 claude를 사용하세요.
 3. `M-n`으로 세션을 더 만들고 `M-j`/`M-k` 또는 `M-1`…`M-9`로 전환합니다.
 4. `M-q`로 detach해도 세션은 계속 돕니다. 다시 `adhoc`을 실행하면 그대로 돌아옵니다.
@@ -105,11 +108,53 @@ adhoc kill api-refactor --yes
 | `r` | 이름 변경 |
 | `x` | 종료 (확인 후) |
 | `R` | 재개 |
+| `l` (`ㅣ`) | 선택한 세션의 이벤트 기록 팝업 (`j`/`k` 스크롤, `g`/`G` 처음/끝, `q` 닫기) |
 | `q` / `Esc` | 세션(슬롯)으로 포커스 |
 
 사이드바 순서는 고정입니다(고정(pin) 세션 먼저, 그다음 생성 순서). 상태가 바뀌어도 순서가 바뀌지 않으므로
 `M-1`…`M-9`는 항상 같은 세션을 가리킵니다. 입력 필요/안 본 완료 세션은 목록 위 "주의 띠"에 칩으로 표시되고
 `M-u`로 순회합니다.
+
+## 상태와 알림
+
+adhoc은 세션마다 claude를 `CLAUDE_CODE_PLUGIN_DIRS=<데이터 디렉터리>/plugin`(기본
+`~/.local/share/adhoc/plugin`)으로 띄웁니다. 이 내장 플러그인 `adhoc`은 hook만 등록하며, 각 hook은
+`adhoc hook <이벤트>`를 실행해 이벤트를 daemon에 넘깁니다(실패하면 `~/.local/state/adhoc/spool.jsonl`에
+쌓았다가 daemon이 다시 뜰 때 시간 순서대로 반영; 최대 8 MB). 사용자가 설치한 플러그인과 설정의 hook은
+그대로 함께 동작합니다. 셸에서 직접 `CLAUDE_CODE_PLUGIN_DIRS`를 쓰고 있었다면 adhoc 세션에서는 adhoc의
+디렉터리로 바뀌므로, `[env] passthrough`에 `"CLAUDE_CODE_PLUGIN_DIRS"`를 넣으면 사용자의 디렉터리가
+뒤에 덧붙습니다.
+
+상태는 세 가지 출처를 최신 순으로 합칩니다: ① 플러그인 hook, ② `~/.claude/sessions/<pid>.json`,
+③ 화면 패턴(hook과 sessions 파일이 없을 때만, 예: 신뢰 대화상자). 세션 안에서 실행한 다른 claude(예:
+Bash 도구가 실행한 `claude -p`)의 hook은 pid로 걸러내므로 세션 상태나 재개할 대화가 바뀌지 않습니다.
+
+| 표시 | 의미 |
+|---|---|
+| 사이드바 둘째 줄 | 디렉터리 · 실행 중인 도구(`Bash`), `permission: <도구>`, `question`, `trust`, `background`(서브에이전트가 백그라운드에서 실행 중), `compacting` |
+| `↯n` | 실행 중인 서브에이전트 수 |
+| `── last message ──` | 선택한 세션의 마지막 답변(최대 6줄). 새 프롬프트를 보내면 지워집니다 |
+| 상태줄 오른쪽 | 색으로 구분한 개수: `⚡` 작업 중, `⚠` 입력 필요, `✓` 안 본 완료, `✗` 오류 |
+| 슬롯 위 테두리 | 표시 중인 세션의 `이름 · 상태[ · ↯n]` |
+
+알림은 다음 경우에 보냅니다: 입력 필요(권한 요청·질문·대화상자), 보이지 않는 세션의 완료, 오류
+(StopFailure), 비정상 종료(0이 아닌 exit 코드나 시그널). 같은 세션·같은 종류는 10초에 한 번만 보내고,
+완료 알림은 3초 기다렸다가(서브에이전트 결과를 받는 자동 턴이 이어지면 취소) 보냅니다. 표시 중인 세션의
+완료는 알리지 않습니다. tmux 메시지(화면 아래 한 줄, 4초)는 항상 나오고, 나머지는 `[notify]`로 켭니다:
+
+| 키 | 동작 | 필요한 터미널 설정 |
+|---|---|---|
+| `bell` (기본 켬) | 연결된 각 클라이언트 tty에 BEL | Windows Terminal: 프로필 `"bellStyle": "taskbar"`(작업 표시줄 깜박임) 또는 `"audible"` |
+| `osc777` | OSC 777 + OSC 9 데스크톱 알림 | Windows Terminal: 프로필 `"allowOSC777": true` |
+| `windows_toast` | WSL에서 `powershell.exe`로 Windows 토스트 | PowerShell이 ConstrainedLanguage 모드면 자동으로 꺼짐 |
+
+- `adhoc notify test`로 현재 설정의 테스트 알림을 보낼 수 있습니다.
+- daemon은 `[notify]`를 시작할 때만 읽습니다. 바꾼 뒤에는
+  `tmux -L adhoc respawn-pane -k -t adhoc:adhocd`로 daemon을 다시 띄우세요(세션은 영향 없음).
+- BEL·OSC는 tmux를 거치지 않고 클라이언트 tty에 직접 씁니다. 터미널 출력이 몰릴 때 아주 드물게 tmux의
+  출력 중간에 끼어 화면 일부가 깨질 수 있으며(다음 다시 그리기에 복구), 신경 쓰이면 `bell = false`로 끄세요.
+- `adhoc events <id|name>`(또는 사이드바 `l`)은 세션별 최근 이벤트(hook, 상태 변화, 신뢰 응답,
+  `/clear`로 바뀐 대화 id)를 보여 줍니다. claude 내부 에이전트의 SubagentStart/Stop은 기록하지 않습니다.
 
 ## 설정
 
@@ -140,7 +185,7 @@ theme = "tokyonight"      # tokyonight | light | contrast
 sidebar_width = 34        # 20 미만은 20으로 맞춤
 icons = "unicode"         # unicode | ascii
 
-[notify]                  # v0.2 알림용 — v0.1에서는 아직 사용하지 않음
+[notify]                  # 알림 (위 "상태와 알림" 참고; daemon 시작 시 읽음)
 bell = true
 osc777 = false
 windows_toast = false
@@ -163,8 +208,9 @@ passthrough = ["CORP_*"]  # 세션 환경에 추가로 넘길 변수 (끝에 * �
 | `ADHOC_CONFIG` | 설정 파일 경로 |
 | `ADHOC_CLAUDE_HOME` | `~/.claude` 대신 읽을 디렉터리 (테스트용) |
 
-경로: 상태 DB `~/.local/state/adhoc/adhoc.db`, 로그 `~/.local/state/adhoc/logs/`, 생성된 tmux 설정
-`~/.local/share/adhoc/tmux.conf`, 제어 소켓 `$XDG_RUNTIME_DIR/adhoc/ctl.sock`.
+경로: 상태 DB `~/.local/state/adhoc/adhoc.db`, 로그 `~/.local/state/adhoc/logs/`, hook 스풀
+`~/.local/state/adhoc/spool.jsonl`, 생성된 tmux 설정 `~/.local/share/adhoc/tmux.conf`, 내장 플러그인
+`~/.local/share/adhoc/plugin/`, 제어 소켓 `$XDG_RUNTIME_DIR/adhoc/ctl.sock`.
 
 adhoc은 `~/.claude/settings.json`, `~/.claude.json` 등 Claude 설정을 **절대 수정하지 않고**, claude에
 slash 명령을 대신 입력하지 않으며, 기본 tmux 서버나 Claude 백그라운드 daemon을 건드리지 않습니다.
@@ -189,8 +235,8 @@ slash 명령을 대신 입력하지 않으며, 기본 tmux 서버나 Claude 백�
   같은 UUID로 `claude --resume`합니다.
 - v0.3에서 재실행 시 자동 복구가 추가됩니다: 중단된 세션을 같은 UUID로 `--resume`하고 "계속" 프롬프트를
   넣어 하던 작업을 이어가며, 세션 시작 간격(`stagger_restore_seconds`)을 둡니다.
-- 상태 표시는 v0.1에서 `~/.claude/sessions/<pid>.json`만 사용합니다. 신뢰(trust) 대화상자에서 멈춘 세션은
-  이 파일이 생기지 않아 `starting`으로 보일 수 있습니다.
+- 상태는 내장 claude 플러그인의 hook, `~/.claude/sessions/<pid>.json`, 화면 패턴을 합쳐 계산합니다.
+  신뢰(trust) 대화상자에서 멈춘 세션은 화면에서 감지되어 `needs_input (trust)`로 보입니다.
 
 ## 명령 요약
 
@@ -202,10 +248,13 @@ adhoc show|kill|rename <id|name> ...   (kill --yes 는 확인 생략)
 adhoc resume [<id|name>]         인자가 없으면 표시 중인 세션
 adhoc nav next|prev|jump <n>|attention
 adhoc focus sidebar|slot|toggle
+adhoc events <id|name> [--limit N] [--plain]   세션 이벤트 기록 (터미널에서는 q로 닫는 보기)
+adhoc notify test                [notify] 설정으로 테스트 알림 보내기
 adhoc version | help
 ```
 
-`daemon`, `sidebar`, `placeholder`, `form`, `hook-tmux`는 adhoc 내부용 서브커맨드입니다.
+`daemon`, `sidebar`, `placeholder`, `form`, `hook`(claude 플러그인 hook), `hook-tmux`는 adhoc 내부용
+서브커맨드입니다.
 
 ## 개발
 
@@ -222,11 +271,14 @@ scripts/release.sh v0.1.0  # dist/ 에 릴리스 tarball 2개 + checksums.txt
 - 테스트는 모두 `adhoc-test-*`, `adhoc-e2e-*`, `adhoc-smoke-*` 소켓을 쓰며, 사용 중인 `adhoc` 소켓이나
   기본 tmux 서버를 건드리지 않습니다.
 - `cmd/fakeclaude`는 claude 플래그·sessions 파일·transcript를 흉내 내는 테스트 대역입니다.
-- `smoke-real.sh`는 격리된 `ADHOC_HOME`과 `--model haiku` 프로필로 세션 하나를 만들고 짧은 프롬프트를
-  보낸 뒤 working → done/idle 전이를 확인합니다. 신뢰 대화상자에는 답하지 않으므로 대상 디렉터리
-  (기본: 저장소 루트)를 claude에서 미리 신뢰해 두어야 합니다.
+- `smoke-real.sh`는 격리된 `ADHOC_HOME`과 `--model haiku` 프로필로 세션 하나를 만들고 ① 짧은 프롬프트를
+  보내 working → done/idle 전이를, ② `touch smoke-perm.txt`를 시켜 needs_input(권한 요청) → 승인 →
+  done/idle 전이와 파일 생성을 확인한 뒤, 플러그인 hook 이벤트가 daemon에 도착했는지 검사합니다.
+  신뢰 대화상자에는 답하지 않으므로 대상 디렉터리(`SMOKE_CWD`, 기본: 저장소 루트)를 claude에서 미리
+  신뢰해 두어야 합니다(git 저장소가 아닌, 신뢰된 디렉터리 아래의 폴더도 됩니다).
 - 설계: [`docs/superpowers/specs/2026-11-28-adhoc-design.md`](docs/superpowers/specs/2026-11-28-adhoc-design.md),
   v0.1 계획: [`docs/superpowers/plans/2026-11-29-v0.1-core.md`](docs/superpowers/plans/2026-11-29-v0.1-core.md),
+  v0.2 계획: [`docs/superpowers/plans/2026-11-29-v0.2-status.md`](docs/superpowers/plans/2026-11-29-v0.2-status.md),
   실측 자료: `docs/research/spikes/`.
 
 ---
@@ -236,9 +288,10 @@ scripts/release.sh v0.1.0  # dist/ 에 릴리스 tarball 2개 + checksums.txt
 **adhoc** is a tmux-based TUI for running many interactive Claude Code sessions from one terminal. Running
 `adhoc` starts (or attaches to) a private tmux server (`tmux -L adhoc`) with a fixed-width session sidebar
 on the left and the selected session on the right. Sessions live in that server, so closing the terminal
-does not stop them; run `adhoc` again to reattach. v0.1 covers creating, showing, switching, killing,
-resuming and renaming sessions, basic live status from `~/.claude/sessions/<pid>.json`, and global
-Alt-key bindings that also work in Korean IME mode.
+does not stop them; run `adhoc` again to reattach. v0.1 covered creating, showing, switching, killing,
+resuming and renaming sessions and global Alt-key bindings that also work in Korean IME mode. v0.2 adds
+detailed status from an embedded claude plugin's hooks (running tool, permission prompts, questions,
+subagent count `↯n`, last answer), a per-session event log and notifications.
 
 - **Requirements:** Ubuntu 24.04 (native or WSL2), tmux 3.4+ (`sudo apt-get install -y tmux`), the
   `claude` CLI. On WSL2 add `[general]` / `instanceIdleTimeout=-1` to `%UserProfile%\.wslconfig` and run
@@ -247,17 +300,32 @@ Alt-key bindings that also work in Korean IME mode.
   (verifies sha256, installs to `~/.local/bin`; `ADHOC_VERSION`, `ADHOC_INSTALL_DIR` override).
 - **Keys:** `M-j`/`M-k` next/prev, `M-1..9` jump, `M-u` next session needing attention, `M-s` focus
   toggle, `M-n` new, `M-r` resume, `M-z` zoom, `M-q` detach, each also bound to its Hangul 2-beolsik
-  jamo. Sidebar: `j/k` move, `Enter` show, `n` new, `r` rename, `x` kill, `R` resume, `q`/`Esc` back.
+  jamo. Sidebar: `j/k` move, `Enter` show, `n` new, `r` rename, `x` kill, `R` resume, `l` events popup,
+  `q`/`Esc` back.
 - **Config:** `~/.config/adhoc/config.toml` with `[claude]`, `[profiles.<name>]` (model, permission_mode,
-  mcp, orchestrate), `[ui]`, `[notify]` (read from v0.2 on), `[env] passthrough`. Session panes get an allowlisted
+  mcp, orchestrate), `[ui]`, `[notify]`, `[env] passthrough`. Session panes get an allowlisted
   environment; `CLAUDECODE`, `CLAUDE_CODE_*` and `TMUX` are stripped.
+- **Status and notifications:** sessions run with `CLAUDE_CODE_PLUGIN_DIRS=<data dir>/plugin` (the user's
+  own value is appended only if `CLAUDE_CODE_PLUGIN_DIRS` is in `env.passthrough`); its hooks run
+  `adhoc hook <Event>`, which forwards to the daemon or spools to `~/.local/state/adhoc/spool.jsonl`.
+  Hooks, the sessions json and screen patterns are merged by recency; hooks of a claude started inside a
+  session (e.g. `claude -p` from the Bash tool) are dropped by pid. A tmux message always shows on
+  needs_input, done of a hidden session (after a 3 s grace that automatic subagent turns cancel), error
+  and crash, debounced 10 s per session and kind. `[notify]` adds `bell` (BEL to client ttys; Windows
+  Terminal `"bellStyle": "taskbar"`), `osc777` (OSC 777 + OSC 9; WT `"allowOSC777": true`) and
+  `windows_toast` (WSL `powershell.exe`, off under ConstrainedLanguage). BEL/OSC are written straight to
+  the client ttys and can, rarely, garble a redraw. The daemon reads `[notify]` at start only:
+  `tmux -L adhoc respawn-pane -k -t adhoc:adhocd` restarts it. `adhoc notify test` sends a test
+  notification; `adhoc events <id|name>` shows the event log.
 - **Safety:** adhoc never writes Claude's settings (`~/.claude`, `~/.claude.json`), never types slash
   commands, and never touches the default tmux server or the Claude background daemon.
 - **Restore limits:** a reboot or WSL shutdown ends every process. v0.1 does not auto-restore: sessions
   show as `exited (not running)`; `M-j`/`M-k` skip them and showing one only prints a hint. Restart one
   explicitly with `Enter`/`R` in the sidebar or `adhoc resume <id|name>` (`--resume <uuid>` when a
-  transcript exists). In v0.1 adhoc does not answer claude's trust dialog: pick "Yes, I trust this folder".
+  transcript exists). For an untrusted folder the new-session form asks whether to trust it; on yes adhoc
+  answers claude's trust dialog (Down, Enter, once per launch), otherwise pick "Yes, I trust this folder".
   Automatic resume with a "continue" prompt arrives in v0.3. A claude that exits while its pane is alive
   is resumed in place with `M-r`.
 - **Development:** `make build`, `make test`, `make lint`, `make e2e` (nested-tmux harness with a fake
-  claude), `scripts/smoke-real.sh` (real claude, haiku), `scripts/release.sh vX.Y.Z`.
+  claude), `scripts/smoke-real.sh` (real claude, haiku: a plain turn and an approved permission prompt),
+  `scripts/release.sh vX.Y.Z`.

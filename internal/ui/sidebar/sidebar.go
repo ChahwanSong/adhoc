@@ -293,6 +293,10 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		if v, ok := m.selected(); ok {
 			return m.call(rpc.MethodSessionResume, rpc.IDParams{ID: v.ID})
 		}
+	case "l": // also ㅣ (keyName maps Hangul jamo)
+		if v, ok := m.selected(); ok {
+			return m.pop.open(popupEvents(v))
+		}
 	}
 	return nil
 }

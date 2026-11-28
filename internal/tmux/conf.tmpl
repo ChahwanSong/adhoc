@@ -39,7 +39,15 @@ set -g status-style 'bg=default,fg={{.C.Fg}}'
 set -g status-left-length 60
 set -g status-left '#[fg={{.C.Accent}},bold,reverse]▌adhoc▐#[default] #[fg={{.C.Fg}},bold]#{=/40/…:@adhoc_title}#[default] '
 set -g status-right-length 80
-set -g status-right '#{@adhoc_status} #[fg={{.C.Muted}}]│ %H:%M '
+# The daemon writes plain counters to #{@adhoc_status} ("⚡3 ⚠1 ✓2 ✗1", or
+# "*3 !1 v2 x1" with ascii icons). Each nested s/// below matches one
+# state's chip, colours it and appends its label, giving
+# "⚡3 working ⚠1 needs ✓2 done ✗1 error" (spec §6.9). The value only
+# ever holds icon+number chips and no inserted style or label matches
+# another pattern, so no word boundary is needed (and tmux 3.4 regsub
+# copies a backreference to an empty group, e.g. "(^| )", as a literal
+# digit). "#," is a literal comma inside a format argument.
+set -g status-right '#{s/(✗|x)([0-9]+)/#[fg={{.C.Error}}#,bold]\1\2 error#[default]/:#{s/(✓|v)([0-9]+)/#[fg={{.C.Done}}]\1\2 done#[default]/:#{s/(⚠|!)([0-9]+)/#[fg={{.C.NeedsInput}}#,bold]\1\2 needs#[default]/:#{s/(⚡|\*)([0-9]+)/#[fg={{.C.Working}}]\1\2 working#[default]/:@adhoc_status}}}} #[fg={{.C.Muted}}]│ %H:%M '
 # Session windows are an implementation detail: hide the window list.
 set -g window-status-format ''
 set -g window-status-current-format ''
@@ -52,11 +60,14 @@ set -g clock-mode-colour '{{.C.Accent}}'
 # --- theme: pane borders ----------------------------------------------------
 # pane-border-status stays off globally: in tmux 3.4 it also takes a line
 # from single-pane (hidden session) windows, so slot-sized windows would be
-# one row short. The daemon may enable it on the main window only.
+# one row short. The daemon enables it (top) on the main window only, where
+# the slot's border shows the shown session's #{@adhoc_label} ("name ·
+# state · ↯n", set per session pane by the daemon) or, without one,
+# #{@adhoc_title}; with neither (no session shown) nothing is drawn.
 set -g pane-border-lines heavy
 set -g pane-border-style 'fg={{.C.Muted}}'
 set -g pane-active-border-style 'fg={{.C.Accent}}'
-set -g pane-border-format '#{?#{==:#{@adhoc_role},sidebar},,#[fg={{.C.Accent}}]#[bold] #{@adhoc_title} }'
+set -g pane-border-format '#{?#{==:#{@adhoc_role},sidebar},,#{?#{@adhoc_label},#[fg={{.C.Accent}}]#[bold] #{@adhoc_label} ,#{?#{@adhoc_title},#[fg={{.C.Accent}}]#[bold] #{@adhoc_title} ,}}}'
 
 # --- theme: popups and menus ------------------------------------------------
 set -g popup-border-lines rounded

@@ -130,30 +130,43 @@ func TestNewFormFlow(t *testing.T) {
 		t.Errorf("sent %+v, want %+v", sent[0], want)
 	}
 
-	// Untrusted dir: a notice explains claude's own dialog (v0.1 does not
-	// answer it, so the form promises nothing and sends Trust=false).
-	m = newNew(NewDefaults{Cwd: proj}, home)
-	m.create = func(p rpc.NewParams) error { sent = append(sent, p); return nil }
-	m.trusted = func(string) (bool, error) { return false, nil }
-	drive(t, m, "work", "enter")
-	if m.step != stepTrust || len(sent) != 1 {
-		t.Fatalf("untrusted dir should show the notice first (step %d, sent %d)", m.step, len(sent))
+	// Untrusted dir: the form asks; "y" sends Trust=true (the daemon then
+	// answers claude's trust dialog), "n" sends Trust=false.
+	untrusted := func() *newModel {
+		m := newNew(NewDefaults{Cwd: proj}, home)
+		m.create = func(p rpc.NewParams) error { sent = append(sent, p); return nil }
+		m.trusted = func(string) (bool, error) { return false, nil }
+		drive(t, m, "work", "enter")
+		return m
 	}
-	if v := m.View().Content; !strings.Contains(v, "Yes, I trust this folder") || strings.Contains(v, "accept that prompt for you") {
-		t.Errorf("trust notice not rendered as expected:\n%s", v)
+	m = untrusted()
+	if m.step != stepTrust || len(sent) != 1 {
+		t.Fatalf("untrusted dir should ask first (step %d, sent %d)", m.step, len(sent))
+	}
+	if v := m.View().Content; !strings.Contains(v, "Trust this folder?") || !strings.Contains(v, `adhoc answers "Yes, I trust this folder" for you`) {
+		t.Errorf("trust question not rendered as expected:\n%s", v)
 	}
 	if drive(t, m, "esc"); m.step != stepForm || len(sent) != 1 {
 		t.Fatalf("esc should go back to the form (step %d, sent %d)", m.step, len(sent))
 	}
 	drive(t, m, "enter")
-	if drive(t, m, "y") || len(sent) != 1 {
-		t.Fatal("'y' should not answer the notice")
+	if drive(t, m, "x") || len(sent) != 1 {
+		t.Fatal("an unrelated key answered the question")
 	}
-	if !drive(t, m, "enter") || len(sent) != 2 {
-		t.Fatal("enter on the notice did not send+quit")
+	if !drive(t, m, "y") || len(sent) != 2 {
+		t.Fatal("'y' did not send+quit")
 	}
-	if want := (rpc.NewParams{Name: "work", Cwd: proj}); sent[1] != want {
+	if want := (rpc.NewParams{Name: "work", Cwd: proj, Trust: true}); sent[1] != want {
 		t.Errorf("sent %+v, want %+v", sent[1], want)
+	}
+	if m = untrusted(); !drive(t, m, "ㅜ") || len(sent) != 3 { // Hangul n
+		t.Fatal("'n' did not send+quit")
+	}
+	if want := (rpc.NewParams{Name: "work", Cwd: proj}); sent[2] != want {
+		t.Errorf("sent %+v, want %+v", sent[2], want)
+	}
+	if m = untrusted(); !drive(t, m, "enter") || len(sent) != 4 || !sent[3].Trust {
+		t.Fatalf("enter should answer yes: %+v", sent)
 	}
 
 	// Daemon error keeps the form open with the message.

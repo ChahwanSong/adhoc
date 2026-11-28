@@ -48,6 +48,11 @@ const (
 	// generated status-left and pane-border-format. Set it globally; a pane
 	// value overrides it for that pane's border.
 	OptTitle = "@adhoc_title"
+	// OptLabel is a session pane's border label ("<name> · <state>[ ·
+	// ↯n]"), kept up to date by the daemon and shown by pane-border-format
+	// on the main window, so the slot's top border names the shown session
+	// and its state. Like OptTitle, '#' in it is doubled.
+	OptLabel = "@adhoc_label"
 )
 
 // Values of OptRole.
@@ -132,11 +137,45 @@ func (c *Client) Batch(ctx context.Context, cmds ...[]string) (string, error) {
 	return c.exec(ctx, nil, args)
 }
 
-// FormatLiteral escapes s for a tmux argument that tmux expands as a format,
-// such as the -c start directory of new-session, new-window and
-// respawn-pane: unescaped, "#S" or "#{...}" would be replaced and "#(...)"
-// would run a shell command.
+// FormatLiteral escapes s for tmux text that is format-expanded AND then
+// drawn (display-message text, popup -T titles, border labels): doubling every
+// '#' stops "#S", "#{...}" and "#(...)" from expanding, and the draw stage
+// shows "##[" as a literal "#[" instead of applying a style.
+//
+// For values that are expanded but never drawn (shell commands, -c start
+// directories) use ArgLiteral: tmux keeps a '#' run before '[' unchanged during
+// expansion, so FormatLiteral would turn "a#[b" into "a##[b" there.
 func FormatLiteral(s string) string { return strings.ReplaceAll(s, "#", "##") }
+
+// ArgLiteral escapes s for a tmux argument that tmux format-expands but does
+// not draw: the shell command of display-popup / new-window / respawn-pane and
+// the -c start directory. Expansion of the result yields s exactly, and no
+// "#(...)" in s is ever run (verified against tmux 3.4: "##" -> "#", while a
+// run of '#' followed by '[' is passed through unchanged).
+func ArgLiteral(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for i := 0; i < len(s); {
+		if s[i] != '#' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		j := i
+		for j < len(s) && s[j] == '#' {
+			j++
+		}
+		run := s[i:j]
+		if j < len(s) && s[j] == '[' {
+			b.WriteString(run) // "#[", "##[", … survive expansion as-is
+		} else {
+			b.WriteString(run)
+			b.WriteString(run) // each '#' doubled -> collapses back to one
+		}
+		i = j
+	}
+	return b.String()
+}
 
 // escapeArg protects a trailing ';' from tmux's argument parser, which
 // treats "foo;" as "foo" followed by a separator but "foo\;" as "foo;".
@@ -284,7 +323,7 @@ func (c *Client) StartServer(ctx context.Context, o ServerOpts) error {
 		args = append(args, "-n", o.Window)
 	}
 	if o.Cwd != "" {
-		args = append(args, "-c", FormatLiteral(o.Cwd))
+		args = append(args, "-c", ArgLiteral(o.Cwd))
 	}
 	if o.Width > 0 {
 		args = append(args, "-x", strconv.Itoa(o.Width))
@@ -469,7 +508,7 @@ func (c *Client) NewWindow(ctx context.Context, o WindowOpts) (paneID, windowID 
 		args = append(args, "-n", o.Name)
 	}
 	if o.Cwd != "" {
-		args = append(args, "-c", FormatLiteral(o.Cwd))
+		args = append(args, "-c", ArgLiteral(o.Cwd))
 	}
 	keys := make([]string, 0, len(o.Env))
 	for k := range o.Env {

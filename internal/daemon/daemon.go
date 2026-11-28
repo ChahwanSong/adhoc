@@ -6,12 +6,17 @@
 //
 // Files: daemon.go (New/Run, wiring, loops, rpc.Handler), layout.go (main
 // window build/repair, placeholder swap chain, resize sync), sessions.go
-// (session lifecycle operations).
+// (session lifecycle operations), hooks.go (hook.ingest, spool replay,
+// /clear re-key, event log), screen.go (screen fallback, trust
+// auto-answer), notify.go (commit of status changes, notifications, border
+// labels).
 //
 // Concurrency: d.mu serialises every tmux mutation and all in-memory state;
-// RPC handlers and the status loop hold it for the whole operation, so tmux
-// never sees interleaved swap chains. Subscribers are guarded by d.subMu,
-// which is always taken after d.mu.
+// RPC handlers, the status loop, the hook ingest worker and the screen
+// poller hold it for the whole operation, so tmux never sees interleaved
+// swap chains. hook.ingest itself only queues the event, and notifications
+// are delivered by their own goroutine outside d.mu. Subscribers are
+// guarded by d.subMu, which is always taken after d.mu.
 package daemon
 
 import (
@@ -33,6 +38,8 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/claude"
 	"github.com/ChahwanSong/adhoc/internal/config"
+	"github.com/ChahwanSong/adhoc/internal/hook"
+	"github.com/ChahwanSong/adhoc/internal/notify"
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/status"
@@ -68,7 +75,22 @@ type Daemon struct {
 	log       *log.Logger
 	logFile   io.Closer
 
-	kick chan struct{} // cap 1: run the status loop now
+	kick     chan struct{}   // cap 1: run the status loop now
+	ingest   chan hook.Event // hook.ingest -> ingestLoop
+	notes    chan note       // commit -> notifyLoop
+	notifier *notify.Notifier
+
+	// ingestMu guards ingestClosed; enqueueHook holds it shared while it
+	// sends, so closeIngest (exclusive) knows no send is in flight when it
+	// spools what is left. ingestStop is closed when ingestLoop exits.
+	ingestMu     sync.RWMutex
+	ingestClosed bool
+	ingestStop   chan struct{}
+
+	// Notification delays (deferNote): a "done" waits doneGrace so the
+	// automatic turns that follow subagents can cancel it; a needs_input
+	// waits needsInputGrace for the async hook naming the tool.
+	doneGrace, needsInputGrace time.Duration
 
 	mu       sync.Mutex
 	started  bool
@@ -84,6 +106,18 @@ type Daemon struct {
 	resizes  []time.Time         // recent resize batches (loop guard)
 	globals  map[string]string   // last values written to tmux global options
 	lastErr  string              // last logged tick error (deduplicated)
+	labels   map[string]string   // pane id -> last @adhoc_label written
+
+	unmatched   int  // hook events that matched no session (debug log)
+	foreign     int  // hook events of a claude running inside a session (dropped)
+	eventsAdded int  // event rows inserted (prune cadence)
+	serverPID   int  // tmux server pid (tmuxServerPID), 0 = not known yet
+	muteNotes   bool // drainSpool: replaying stale events, commit queues no notification
+
+	// Recently ingested hook events (duplicate): a set and its ring.
+	recent     map[hookKey]struct{}
+	recentRing []hookKey
+	recentPos  int
 
 	subMu      sync.Mutex
 	subs       map[int]chan rpc.Snapshot
@@ -98,6 +132,13 @@ type session struct {
 	info    status.Info
 	dead    bool // pane dead (remain-on-exit) or missing
 	missing bool // no pane carries this session's @adhoc_sid
+	// proc is the live sessions json of the pane's claude at the last tick
+	// (nil = none), the input status.Merge weighs hooks against.
+	proc *claude.ProcStatus
+	// trust: created with trust=true, so adhoc answers claude's trust
+	// dialog; trustLaunch is the launch (LaunchCount) last answered.
+	trust       bool
+	trustLaunch int
 }
 
 var _ rpc.Handler = (*Daemon)(nil)
@@ -126,6 +167,7 @@ func New(p paths.Paths, cfg config.Config, version string, adhocBin string) (*Da
 		return nil, err
 	}
 	logger, closer := openLog(p.LogDir)
+	tm := tmux.New(p.Socket)
 	return &Daemon{
 		p:         p,
 		cfg:       cfg,
@@ -133,16 +175,24 @@ func New(p paths.Paths, cfg config.Config, version string, adhocBin string) (*Da
 		adhocBin:  adhocBin,
 		claudeBin: p.ClaudeBinary(cfg.Claude.Binary),
 		st:        st,
-		tm:        tmux.New(p.Socket),
+		tm:        tm,
 		icons:     theme.IconSet(cfg.UI.Icons),
 		log:       logger,
 		logFile:   closer,
 		kick:      make(chan struct{}, 1),
-		focus:     rpc.FocusSidebar,
-		respawns:  map[string]*backoff{},
-		nudged:    map[string]bool{},
-		globals:   map[string]string{},
-		subs:      map[int]chan rpc.Snapshot{},
+		ingest:    make(chan hook.Event, ingestQueue),
+		notes:     make(chan note, noteQueue),
+
+		ingestStop:      make(chan struct{}),
+		doneGrace:       defaultDoneGrace,
+		needsInputGrace: defaultNeedsInputGrace,
+		notifier:        NewNotifier(cfg.Notify, tm),
+		labels:          map[string]string{},
+		focus:           rpc.FocusSidebar,
+		respawns:        map[string]*backoff{},
+		nudged:          map[string]bool{},
+		globals:         map[string]string{},
+		subs:            map[int]chan rpc.Snapshot{},
 	}, nil
 }
 
@@ -182,9 +232,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.log.Printf("daemon %s started (pid %d, socket %s)", d.version, os.Getpid(), d.p.Socket)
 
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); d.statusLoop(ctx) }()
-	go func() { defer wg.Done(); d.controlLoop(ctx, cancel) }()
+	wg.Go(func() { d.statusLoop(ctx) })
+	wg.Go(func() { d.controlLoop(ctx, cancel) })
+	wg.Go(func() { d.ingestLoop(ctx) })
+	wg.Go(func() { d.screenLoop(ctx) })
+	wg.Go(func() { d.notifyLoop(ctx) })
 
 	serveErr := rpc.Serve(ctx, d.p.CtlSocket, d)
 	if serveErr != nil {
@@ -203,13 +255,16 @@ func (d *Daemon) Run(ctx context.Context) error {
 	return nil
 }
 
-// startup loads the store, repairs the layout and reconciles every session
-// with the live panes (spec §5.1: the mapping is rebuilt from @adhoc_sid).
+// startup loads the store, repairs the layout, reconciles every session
+// with the live panes (spec §5.1: the mapping is rebuilt from @adhoc_sid)
+// and replays the hook spool (events `adhoc hook` could not deliver while
+// no daemon answered) in TS order.
 func (d *Daemon) startup(ctx context.Context) error {
 	recs, err := d.st.ListSessions(ctx, false)
 	if err != nil {
 		return err
 	}
+	d.installPlugin()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, rec := range recs {
@@ -225,7 +280,19 @@ func (d *Daemon) startup(ctx context.Context) error {
 		if info.Since.IsZero() {
 			info.Since = rec.UpdatedAt
 		}
-		d.sessions = append(d.sessions, &session{rec: rec, info: info})
+		if info.State == status.Working && (info.Detail == status.DetailBackground || info.Detail == status.DetailCompacting ||
+			info.Detail == status.DetailAutoCompacting) {
+			// Only hooks produce these; HookAt is not persisted, and without
+			// it the sessions json reducer would take the "idle" that
+			// accompanies background work for a finished turn.
+			info.HookAt = info.Since
+		}
+		// An exited session whose pane turns out alive was respawned while
+		// no daemon ran: observe restarts its status from Starting.
+		s := &session{rec: rec, info: info, dead: info.State == status.Exited}
+		d.loadTrust(ctx, s)
+		d.restoreHookInfo(ctx, s)
+		d.sessions = append(d.sessions, s)
 	}
 	d.sortSessions()
 	if err := d.ensureLayout(ctx); err != nil {
@@ -234,6 +301,8 @@ func (d *Daemon) startup(ctx context.Context) error {
 	procs, _ := claude.ReadSessionsDir(d.sessionsDir())
 	d.observe(ctx, procs)
 	d.syncSizes(ctx)
+	d.drainSpool(ctx)
+	d.pruneEvents(ctx)
 	d.ready = true
 	d.publishLocked(ctx)
 	return nil
@@ -317,6 +386,9 @@ func (d *Daemon) tick(ctx context.Context) {
 	}
 	d.observe(ctx, procs)
 	d.syncSizes(ctx)
+	// Events spooled while this daemon was briefly unreachable (startup
+	// before the socket listened, a hook that timed out under load).
+	d.drainSpool(ctx)
 	d.publishLocked(ctx)
 }
 
@@ -398,6 +470,10 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 		return rpc.PingResult{Version: d.version, PID: os.Getpid()}, nil
 	case rpc.MethodStateGet:
 		return d.snapshot(), nil
+	case rpc.MethodHookIngest:
+		return nil, d.enqueueHook(ctx, params)
+	case rpc.MethodSessionEvents:
+		return d.sessionEvents(ctx, params)
 	case rpc.MethodDaemonShutdown:
 		d.mu.Lock()
 		stop := d.stop
@@ -532,6 +608,7 @@ func (d *Daemon) snapshot() rpc.Snapshot {
 func (d *Daemon) publishLocked(ctx context.Context) {
 	snap := d.buildSnapshot()
 	d.syncGlobals(ctx, snap)
+	d.syncLabels(ctx)
 
 	d.subMu.Lock()
 	defer d.subMu.Unlock()
@@ -578,6 +655,11 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 			Dead:    s.dead,
 			Index:   i + 1,
 			Since:   s.info.Since,
+
+			Tool:        s.info.Tool,
+			Subagents:   len(s.info.Subagents),
+			LastMessage: s.info.LastMessage,
+			Attention:   s.info.Attention(),
 		})
 		infos = append(infos, s.info)
 	}

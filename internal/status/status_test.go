@@ -53,7 +53,7 @@ func TestApplyProcTransitions(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ps := claude.ProcStatus{Status: tc.status, WaitingFor: tc.waitingFor}
-			if got := ApplyProc(tc.prev, ps, t1); got != tc.want {
+			if got := ApplyProc(tc.prev, ps, t1); !got.Equal(tc.want) {
 				t.Fatalf("ApplyProc(%+v, %q) = %+v, want %+v", tc.prev, tc.status, got, tc.want)
 			}
 		})
@@ -78,7 +78,7 @@ func TestApplyDeath(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ApplyDeath(tc.prev, tc.status, tc.signal, t1); got != tc.want {
+			if got := ApplyDeath(tc.prev, tc.status, tc.signal, t1); !got.Equal(tc.want) {
 				t.Fatalf("ApplyDeath = %+v, want %+v", got, tc.want)
 			}
 		})
@@ -89,13 +89,13 @@ func TestDoneBecomesIdleOnSeen(t *testing.T) {
 	done := ApplyProc(Info{State: Working, Since: t0}, claude.ProcStatus{Status: "idle"}, t1)
 	got := MarkSeen(done)
 	want := Info{State: Idle, Since: t1}
-	if got != want {
+	if !got.Equal(want) {
 		t.Fatalf("MarkSeen(%+v) = %+v, want %+v", done, got, want)
 	}
 
 	needs := Info{State: NeedsInput, Detail: "permission prompt", Unread: true, Since: t0}
 	want = Info{State: NeedsInput, Detail: "permission prompt", Since: t0}
-	if got := MarkSeen(needs); got != want {
+	if got := MarkSeen(needs); !got.Equal(want) {
 		t.Fatalf("MarkSeen(%+v) = %+v, want %+v", needs, got, want)
 	}
 }

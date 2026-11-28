@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ChahwanSong/adhoc/internal/plugin"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/tmux"
 )
@@ -188,10 +190,11 @@ func TestResizeKeepsSidebarWidth(t *testing.T) {
 			sb, ok1 := h.RolePane(tmux.RoleSidebar)
 			slot, ok2 := h.SessionPane(id)
 			hid, ok3 := h.SessionPane(other)
-			// The inner status line takes one row.
+			// The inner status line takes one row and the main window's
+			// pane-border-status (the slot's session label) another.
 			return ok1 && ok2 && ok3 && sb.Width == sidebarWidth &&
-				slot.Width == slotW && slot.Height == ht-1 &&
-				hid.Width == slotW && hid.Height == ht-1
+				slot.Width == slotW && slot.Height == ht-2 &&
+				hid.Width == slotW && hid.Height == ht-2
 		})
 	}
 	// No resize storm: the inner server is idle once the layout settled.
@@ -256,12 +259,16 @@ func TestPaneEnvIsScrubbed(t *testing.T) {
 	}
 	for _, line := range strings.Split(env, "\n") {
 		name, _, _ := strings.Cut(line, "=")
+		if name == plugin.EnvPluginDirs {
+			continue // set by adhoc on purpose (v0.2 plugin), checked below
+		}
 		if name == "CLAUDECODE" || name == "AI_AGENT" || strings.HasPrefix(name, "CLAUDE_CODE_") ||
 			name == "TMUX" || name == "TMUX_PANE" {
 			t.Errorf("tmux server environment has %s", line)
 		}
 	}
-	for _, want := range []string{"ADHOC_SOCKET=" + h.Socket, "ADHOC_HOME=" + h.AdhocHome, "FAKECLAUDE_LOG=" + h.FakeLog} {
+	pluginDirs := plugin.EnvPluginDirs + "=" + filepath.Join(h.AdhocHome, "data", "plugin")
+	for _, want := range []string{"ADHOC_SOCKET=" + h.Socket, "ADHOC_HOME=" + h.AdhocHome, "FAKECLAUDE_LOG=" + h.FakeLog, pluginDirs} {
 		if !slices.Contains(strings.Split(env, "\n"), want) {
 			t.Errorf("tmux server environment lacks %s", want)
 		}

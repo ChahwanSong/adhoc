@@ -19,7 +19,9 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/claude"
 	"github.com/ChahwanSong/adhoc/internal/config"
+	"github.com/ChahwanSong/adhoc/internal/hook"
 	"github.com/ChahwanSong/adhoc/internal/paths"
+	"github.com/ChahwanSong/adhoc/internal/plugin"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/status"
 	"github.com/ChahwanSong/adhoc/internal/store"
@@ -77,6 +79,10 @@ func stubMain(args []string) int {
 		for {
 			time.Sleep(time.Hour) // until SIGHUP/SIGTERM from tmux or the test
 		}
+	case "hook":
+		// The plugin's bin/adhoc points at this binary (the daemon installs
+		// it with adhocBin = stubBin), so hooks reach the daemon as in prod.
+		return hook.Run(args[1:], os.Stdin, os.Stdout, os.Getenv)
 	case "hook-tmux":
 		if len(args) != 5 || args[1] != "died" {
 			return 2
@@ -111,6 +117,10 @@ type testEnv struct {
 	tm      *tmux.Client
 	cwd     string
 	logPath string
+	root    string // short temp dir holding everything
+	hooks   bool   // sessions load the adhoc plugin
+	// beforeRun, if set, adjusts each Daemon between New and Run.
+	beforeRun func(*Daemon)
 
 	d      *Daemon
 	cancel context.CancelFunc
@@ -126,7 +136,22 @@ func randHex(t *testing.T) string {
 	return hex.EncodeToString(b)
 }
 
-func newEnv(t *testing.T) *testEnv {
+// envOpt adjusts a testEnv before its tmux server starts.
+type envOpt func(e *testEnv, vars map[string]string)
+
+// withHooks makes every session load the adhoc plugin the daemon installs
+// (<DataDir>/plugin, CLAUDE_CODE_PLUGIN_DIRS in the server env like the
+// launcher sets it), so fakeclaude's hooks reach the daemon.
+func withHooks() envOpt {
+	return func(e *testEnv, vars map[string]string) { e.hooks = true }
+}
+
+// withClaude replaces the claude binary (ADHOC_CLAUDE).
+func withClaude(bin string) envOpt {
+	return func(e *testEnv, vars map[string]string) { vars["ADHOC_CLAUDE"] = bin }
+}
+
+func newEnv(t *testing.T, opts ...envOpt) *testEnv {
 	t.Helper()
 	root := testutil.ShortTempDir(t)
 	e := &testEnv{t: t, cfg: config.Default(), cwd: filepath.Join(root, "work"), logPath: filepath.Join(root, "fakeclaude.log")}
@@ -142,6 +167,10 @@ func newEnv(t *testing.T) *testEnv {
 		"ADHOC_SOCKET":      "adhoc-test-daemon-" + randHex(t),
 		"ADHOC_CLAUDE":      fakeBin,
 		"ADHOC_CLAUDE_HOME": filepath.Join(root, "claude"),
+	}
+	e.root = root
+	for _, o := range opts {
+		o(e, vars)
 	}
 	p, err := paths.Resolve(func(k string) string { return vars[k] })
 	if err != nil {
@@ -169,6 +198,9 @@ func newEnv(t *testing.T) *testEnv {
 	}
 	for k, v := range vars {
 		e.tm.Env = append(e.tm.Env, k+"="+v)
+	}
+	if e.hooks {
+		e.tm.Env = append(e.tm.Env, plugin.EnvPluginDirs+"="+p.PluginDir, "FAKECLAUDE_PERM_NOTIFY_SECS=0")
 	}
 	t.Cleanup(e.cleanup)
 	ctx := context.Background()
@@ -212,6 +244,9 @@ func (e *testEnv) startDaemon() {
 	d, err := New(e.p, e.cfg, "test", stubBin)
 	if err != nil {
 		e.t.Fatal(err)
+	}
+	if e.beforeRun != nil {
+		e.beforeRun(d)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e.d, e.cancel, e.done = d, cancel, make(chan error, 1)
@@ -429,6 +464,10 @@ func (e *testEnv) starts(id string) []logLine {
 	}
 	return out
 }
+
+// borderRows is the row the main window's pane-border-status (top, v0.2
+// slot label) takes from the slot.
+const borderRows = 1
 
 // checkSizes asserts the sidebar width and that every hidden session or
 // placeholder window has the slot's size.
@@ -905,7 +944,7 @@ func TestResizeSync(t *testing.T) {
 	}
 	for _, sz := range [][2]int{{150, 40}, {60, 15}, {200, 50}} {
 		resize(sz[0], sz[1])
-		e.checkSizes(sz[0]-35, sz[1])
+		e.checkSizes(sz[0]-35, sz[1]-borderRows)
 	}
 	// A slot narrower than 20 columns is not propagated.
 	resize(50, 20)
@@ -913,11 +952,11 @@ func TestResizeSync(t *testing.T) {
 		return e.role(tmux.RoleSidebar).Width == 34 && e.paneOf(b).Width == 15
 	})
 	time.Sleep(3 * tickInterval)
-	if p := e.paneOf(a); p.Width != 165 || p.Height != 50 {
+	if p := e.paneOf(a); p.Width != 165 || p.Height != 50-borderRows {
 		t.Errorf("hidden window resized to a degenerate slot: %dx%d", p.Width, p.Height)
 	}
 	resize(120, 30)
-	e.checkSizes(85, 30)
+	e.checkSizes(85, 30-borderRows)
 
 	// The sync settles: no further resize batches once sizes match.
 	e.d.mu.Lock()
@@ -938,7 +977,7 @@ func TestZoomKeepsHiddenSizes(t *testing.T) {
 	e := newEnv(t)
 	e.startDaemon()
 	a, b := e.newSession("a"), e.newSession("b")
-	e.checkSizes(165, 50)
+	e.checkSizes(165, 50-borderRows)
 	ctx := context.Background()
 	zoom := func() {
 		t.Helper()
@@ -954,7 +993,7 @@ func TestZoomKeepsHiddenSizes(t *testing.T) {
 	// Give the resize sync several passes to (wrongly) react.
 	deadline := time.Now().Add(4 * tickInterval)
 	for time.Now().Before(deadline) {
-		if p := e.paneOf(a); p.Width != 165 || p.Height != 50 {
+		if p := e.paneOf(a); p.Width != 165 || p.Height != 50-borderRows {
 			t.Fatalf("hidden window resized while zoomed: %dx%d", p.Width, p.Height)
 		}
 		if p := e.role(tmux.RolePlaceholder); p.Width != 165 {
@@ -965,12 +1004,12 @@ func TestZoomKeepsHiddenSizes(t *testing.T) {
 	e.d.mu.Lock()
 	w, h, ok := e.d.slotSize()
 	e.d.mu.Unlock()
-	if !ok || w != 165 || h != 50 {
-		t.Errorf("slotSize while zoomed = %dx%d %v, want 165x50", w, h, ok)
+	if !ok || w != 165 || h != 50-borderRows {
+		t.Errorf("slotSize while zoomed = %dx%d %v, want 165x%d", w, h, ok, 50-borderRows)
 	}
 	zoom()
 	waitFor(t, 3*time.Second, "slot unzoomed", func() bool { return !e.paneOf(b).Zoomed })
-	e.checkSizes(165, 50)
+	e.checkSizes(165, 50-borderRows)
 }
 
 // TestHashInCwd: a '#' in the session directory must not be expanded by

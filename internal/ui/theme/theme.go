@@ -109,7 +109,7 @@ func hex(col color.Color) string {
 
 // Icons are the status glyphs. Working holds spinner frames.
 //
-// Busy, Bar, Ellipsis, Dot and Border extend the plan's set with the UI
+// Busy, Bar, Ellipsis, Dot, Subagent and Border extend the plan's set with the UI
 // chrome glyphs, so that an ascii set renders a pure 7-bit sidebar.
 type Icons struct {
 	Working    []string
@@ -124,6 +124,7 @@ type Icons struct {
 	Bar      string          // selection bar ("▌")
 	Ellipsis string          // truncation marker ("…")
 	Dot      string          // separator between cwd and detail ("·")
+	Subagent string          // running-subagent count prefix ("↯3")
 	Border   lipgloss.Border // header box
 }
 
@@ -143,6 +144,7 @@ func IconSet(kind string) Icons {
 			Bar:        ">",
 			Ellipsis:   "~",
 			Dot:        "-",
+			Subagent:   "&",
 			Border:     lipgloss.ASCIIBorder(),
 		}
 	}
@@ -158,6 +160,7 @@ func IconSet(kind string) Icons {
 		Bar:        "▌",
 		Ellipsis:   "…",
 		Dot:        "·",
+		Subagent:   "↯",
 		Border:     lipgloss.RoundedBorder(),
 	}
 }

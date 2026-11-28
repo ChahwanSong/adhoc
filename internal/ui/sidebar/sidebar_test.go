@@ -3,6 +3,9 @@ package sidebar
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -380,5 +383,49 @@ func TestPopupArgv(t *testing.T) {
 	unknown := e.argv(popupNew(), 0, 0)
 	if unknown[6] != "60%" || unknown[8] != "50%" {
 		t.Errorf("unknown client size should use percentages: %q", unknown)
+	}
+}
+
+// TestPopupCommandSurvivesFormatExpansion pins the fix for tmux format
+// injection: a session named "#(touch …)" must reach the shell verbatim and
+// never be executed by tmux. It expands the popup command the same way
+// display-popup does (format expansion) on a private tmux server.
+func TestPopupCommandSurvivesFormatExpansion(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "PWN")
+	e := popupEnv{socket: "adhoc-test-popfmt", bin: "/opt/a#b/adhoc"}
+	v := rpc.SessionView{ID: "id-1", Name: "#(touch " + marker + ")#[fg=red]x"}
+	argv := e.argv(popupKill(v), 200, 50)
+	cmd := argv[len(argv)-1]
+	if !strings.Contains(cmd, "##(touch") {
+		t.Fatalf("popup command not escaped: %q", cmd)
+	}
+
+	sock := fmt.Sprintf("adhoc-test-popfmt-%d", os.Getpid())
+	tm := func(args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "tmux", append([]string{"-L", sock, "-f", "/dev/null"}, args...)...).Output()
+		return strings.TrimRight(string(out), "\n"), err
+	}
+	if _, err := tm("new-session", "-d", "-s", "p", "sleep 30"); err != nil {
+		t.Fatalf("start tmux: %v", err)
+	}
+	t.Cleanup(func() { _, _ = tm("kill-server") })
+	got, err := tm("display-message", "-p", cmd)
+	if err != nil {
+		t.Fatalf("expand: %v", err)
+	}
+	want := shellQuote([]string{e.bin, "form", "confirm", "Kill " + v.Name + "?"}) + " && " +
+		shellQuote([]string{e.bin, "kill", v.ID, "--yes"})
+	if got != want {
+		t.Errorf("expanded command =\n%q\nwant\n%q", got, want)
+	}
+	time.Sleep(300 * time.Millisecond) // #() jobs run asynchronously
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("tmux executed the #() in the session name")
 	}
 }

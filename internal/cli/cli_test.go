@@ -24,10 +24,11 @@ import (
 
 // fakeDaemon records every RPC and answers state.get with snap.
 type fakeDaemon struct {
-	mu    sync.Mutex
-	calls []string // "method params-json"
-	snap  rpc.Snapshot
-	fail  string // method that returns an error
+	mu     sync.Mutex
+	calls  []string // "method params-json"
+	snap   rpc.Snapshot
+	fail   string          // method that returns an error
+	events []rpc.EventView // session.events result
 }
 
 func (f *fakeDaemon) Handle(_ context.Context, method string, params json.RawMessage) (any, error) {
@@ -44,6 +45,8 @@ func (f *fakeDaemon) Handle(_ context.Context, method string, params json.RawMes
 		return rpc.NewResult{ID: "0123456789abcdef"}, nil
 	case rpc.MethodPing:
 		return rpc.PingResult{Version: "test", PID: 1}, nil
+	case rpc.MethodSessionEvents:
+		return rpc.EventsResult{Events: f.events}, nil
 	}
 	return nil, nil
 }
