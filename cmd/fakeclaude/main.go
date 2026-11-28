@@ -12,10 +12,13 @@
 //   - projects/<slug>/<uuid>.jsonl, created on the first prompt, with
 //     claude's slug rule for the directory name.
 //
+// "fakeclaude --version" (or -v) prints Version like "claude --version" and
+// exits 0 without logging a start (doctor's claude check runs it).
+//
 // Every start appends one JSON line to $FAKECLAUDE_LOG (if set):
 //
 //	{"argv":[args without program name],"pid":N,"cwd":"...","hasClaudeEnv":bool,
-//	 "claudeEnv":[leaked var names],"adhocSid":"$ADHOC_SID"}
+//	 "claudeEnv":[leaked var names],"adhocSid":"$ADHOC_SID","ts":unix nanos}
 //
 // hasClaudeEnv reports CLAUDECODE, CLAUDE_CODE_* (except
 // CLAUDE_CODE_PLUGIN_DIRS, which adhoc sets on purpose) or another var adhoc
@@ -217,7 +220,14 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+// Version is what --version prints, shaped like claude's output.
+const Version = "2.1.999 (fakeclaude)"
+
 func run(args []string) int {
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "-v") {
+		fmt.Println(Version)
+		return 0
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fakeclaude:", err)

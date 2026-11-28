@@ -275,7 +275,8 @@ func logStart(args []string, cwd string) {
 		HasClaudeEnv bool     `json:"hasClaudeEnv"`
 		ClaudeEnv    []string `json:"claudeEnv"`
 		AdhocSid     string   `json:"adhocSid"`
-	}{args, os.Getpid(), cwd, len(leaked) > 0, leaked, os.Getenv("ADHOC_SID")})
+		TS           int64    `json:"ts"`
+	}{args, os.Getpid(), cwd, len(leaked) > 0, leaked, os.Getenv("ADHOC_SID"), time.Now().UnixNano()})
 	if err == nil {
 		err = appendLine(path, line, 0o755)
 	}

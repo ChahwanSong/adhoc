@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -16,9 +17,23 @@ import (
 const MinSidebarWidth = 20
 
 // DefaultResumePrompt is sent as the positional prompt when an interrupted
-// session is resumed after a restart (spec §6.7).
-const DefaultResumePrompt = "시스템 재시작으로 프로세스가 중단됐습니다. 하던 작업과 git status/중간 산출물을 확인하고, " +
-	"중단된 단계를 검증한 뒤 이어서 진행하세요. 이미 완료된 단계는 반복하지 마세요."
+// session is resumed after a restart (spec §6.7; the wording is the v0.3
+// plan's Global Constraint, which also asks to verify that the interrupted
+// step actually completed).
+const DefaultResumePrompt = "시스템 재시작으로 이전 프로세스가 중단되었습니다. 중단 직전에 하던 작업과 git status, " +
+	"중간 산출물을 확인하고, 중단된 단계가 실제로 완료됐는지 검증한 뒤 이어서 진행하세요. 이미 완료된 단계는 반복하지 마세요."
+
+// Restore policies (claude.restore, spec §6.7): what the daemon does with
+// sessions that lost their process (reboot, WSL shutdown, tmux server death).
+const (
+	// RestoreActive relaunches interrupted sessions at once (with the resume
+	// prompt) and suspends the rest until they are first shown.
+	RestoreActive = "active"
+	// RestoreAll relaunches every session, staggered.
+	RestoreAll = "all"
+	// RestoreNone suspends every session; nothing starts until shown.
+	RestoreNone = "none"
+)
 
 // Config is the full adhoc configuration.
 type Config struct {
@@ -47,6 +62,9 @@ type ClaudeConfig struct {
 	DefaultProfile        string  `toml:"default_profile"`
 	ResumePrompt          string  `toml:"resume_prompt"`
 	StaggerRestoreSeconds float64 `toml:"stagger_restore_seconds"`
+	// Restore is the restore policy: RestoreActive (default), RestoreAll
+	// or RestoreNone. Unknown values fall back to RestoreActive.
+	Restore string `toml:"restore"`
 }
 
 // UIConfig configures the sidebar and tmux theme.
@@ -78,6 +96,7 @@ func Default() Config {
 			DefaultProfile:        "default",
 			ResumePrompt:          DefaultResumePrompt,
 			StaggerRestoreSeconds: 2,
+			Restore:               RestoreActive,
 		},
 		Profiles: map[string]Profile{
 			"default":      {MCP: "inherit"},
@@ -138,6 +157,12 @@ func (c *Config) normalize() {
 	}
 	if c.Claude.StaggerRestoreSeconds < 0 {
 		c.Claude.StaggerRestoreSeconds = 0
+	}
+	switch r := strings.ToLower(strings.TrimSpace(c.Claude.Restore)); r {
+	case RestoreActive, RestoreAll, RestoreNone:
+		c.Claude.Restore = r
+	default:
+		c.Claude.Restore = d.Claude.Restore
 	}
 	if c.UI.SidebarWidth < MinSidebarWidth {
 		c.UI.SidebarWidth = MinSidebarWidth

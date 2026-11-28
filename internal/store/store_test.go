@@ -233,6 +233,14 @@ func TestKV(t *testing.T) {
 			t.Fatalf("GetKV = %q, %v; want %q", got, err, v)
 		}
 	}
+	for range 2 { // deleting an absent key is not an error
+		if err := s.DeleteKV(ctx, "shown"); err != nil {
+			t.Fatalf("DeleteKV: %v", err)
+		}
+		if _, err := s.GetKV(ctx, "shown"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("GetKV after DeleteKV err = %v, want ErrNotFound", err)
+		}
+	}
 }
 
 func TestReopenKeepsData(t *testing.T) {

@@ -119,6 +119,7 @@ type Icons struct {
 	Idle       string
 	Exited     string
 	Starting   string
+	Suspended  string // restored without a process until shown ("⏸")
 
 	Busy     string          // working count in the header ("⚡")
 	Bar      string          // selection bar ("▌")
@@ -126,6 +127,10 @@ type Icons struct {
 	Dot      string          // separator between cwd and detail ("·")
 	Subagent string          // running-subagent count prefix ("↯3")
 	Border   lipgloss.Border // header box
+
+	// ASCII marks the 7-bit set, whose state glyphs are not self-explanatory:
+	// rows then spell out states the glyph alone would carry ("suspended").
+	ASCII bool
 }
 
 // IconSet returns "unicode" (default, also for unknown kinds) or "ascii"
@@ -140,12 +145,14 @@ func IconSet(kind string) Icons {
 			Idle:       "o",
 			Exited:     "-",
 			Starting:   ".",
+			Suspended:  "=",
 			Busy:       "*",
 			Bar:        ">",
 			Ellipsis:   "~",
 			Dot:        "-",
 			Subagent:   "&",
 			Border:     lipgloss.ASCIIBorder(),
+			ASCII:      true,
 		}
 	}
 	return Icons{
@@ -156,6 +163,7 @@ func IconSet(kind string) Icons {
 		Idle:       "○",
 		Exited:     "◌",
 		Starting:   "◐",
+		Suspended:  "⏸",
 		Busy:       "⚡",
 		Bar:        "▌",
 		Ellipsis:   "…",

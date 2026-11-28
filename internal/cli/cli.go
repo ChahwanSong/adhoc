@@ -8,12 +8,14 @@
 // [--profile P] [--trust], show <id|name>, kill <id|name> [--yes],
 // resume [<id|name>] (no argument = shown session), rename <id|name> <new>,
 // focus sidebar|slot|toggle, list [--json], events <id|name> [--limit N]
-// [--plain], notify test, hook-tmux died <pane> <status> <signal>, hook
-// <Event>, version, help; launcher flag --no-attach.
+// [--plain], notify test, doctor [--json] [--probe], setup-wsl [--dry-run]
+// [--yes] [--force], hook-tmux died <pane> <status> <signal>, hook <Event>, version,
+// help; launcher flag --no-attach.
 //
 // Files: cli.go (router and shared helpers), launch.go (launcher),
 // commands.go (RPC subcommands, forms, UI processes), hook.go (tmux and
-// claude hooks, plugin install), events.go (events, notify test).
+// claude hooks, plugin install), events.go (events, notify test),
+// doctor.go (doctor, setup-wsl).
 package cli
 
 import (
@@ -51,6 +53,8 @@ type app struct {
 	environ func() []string
 	// interactive reports whether stdin is a terminal (kill confirmation).
 	interactive bool
+	// doctorExec runs doctor's external commands; nil = doctor.OSExec.
+	doctorExec func(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
 // usageError is a command-line mistake; Main exits 2 for it.
@@ -152,6 +156,10 @@ func (a *app) run(args []string) error {
 		return a.cmdEvents(rest)
 	case "notify":
 		return a.cmdNotify(rest)
+	case "doctor":
+		return a.cmdDoctor(rest)
+	case "setup-wsl":
+		return a.cmdSetupWSL(rest)
 	default:
 		return usagef("unknown command %q", cmd)
 	}
@@ -169,13 +177,20 @@ Usage:
   adhoc show <id|name>                show a session in the slot
   adhoc nav next|prev|jump <n>|attention
                                       switch sessions (key bindings)
-  adhoc resume [<id|name>]            restart an exited session (default: shown)
+  adhoc resume [<id|name>]            start an exited or suspended session (default: shown)
   adhoc rename <id|name> <new name>   rename a session
   adhoc kill <id|name> [--yes]        stop a session (archived; conversation kept)
   adhoc focus sidebar|slot|toggle     move keyboard focus
   adhoc events <id|name> [--limit N] [--plain]
                                       recent session events (q quits the view)
   adhoc notify test                   send a test notification ([notify] config)
+  adhoc doctor [--json] [--probe]     check the environment (WSL, tmux, claude,
+                                      gateway env, ...); --probe sends one tiny
+                                      claude -p request
+  adhoc setup-wsl [--dry-run] [--yes] [--force]
+                                      keep WSL running after the terminal
+                                      closes (.wslconfig, with backup; --force
+                                      also replaces a read-only file)
   adhoc version                       print the version
 
 Internal (run by tmux and claude): daemon, sidebar, placeholder,

@@ -113,3 +113,22 @@ func TestCounts(t *testing.T) {
 		t.Fatalf("Counts(nil) = %v, want empty", got)
 	}
 }
+
+func TestAttention(t *testing.T) {
+	for _, c := range []struct {
+		info Info
+		want bool
+	}{
+		{Info{State: NeedsInput}, true},
+		{Info{State: Done, Unread: true}, true},
+		{Info{State: Done}, false},
+		{Info{State: Suspended, Unread: true}, true},
+		{Info{State: Suspended}, false},
+		{Info{State: Exited, Unread: true}, false},
+		{Info{State: Idle, Unread: true}, false},
+	} {
+		if got := c.info.Attention(); got != c.want {
+			t.Errorf("Attention(%s unread=%v) = %v, want %v", c.info.State, c.info.Unread, got, c.want)
+		}
+	}
+}

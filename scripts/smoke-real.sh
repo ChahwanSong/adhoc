@@ -21,13 +21,47 @@
 # does not look above a git root, so a repository or worktree under a
 # trusted parent still asks). smoke-perm.txt must not exist there.
 #
-# Usage: scripts/smoke-real.sh
+# With --recovery it runs the reboot-recovery scenario instead (plan v0.3
+# Task 4). claude is asked to run a 25 s sleep and then reply DONE. The
+# sleep is `python3 -c 'import time; time.sleep(25)'`, because claude's Bash
+# tool refuses a standalone `sleep N` (it suggests Monitor instead). The
+# session runs in permission mode SMOKE_RECOVERY_MODE (default
+# bypassPermissions): the resume prompt asks claude to check git status and
+# its intermediate output, and a permission prompt for those commands would
+# block the resumed turn. bypassPermissions needs claude's one-time bypass
+# warning accepted already (skipDangerousModePermissionPrompt); the script
+# never answers it. The sleep command is also pre-approved (--allowedTools)
+# for other modes. Once the Bash tool runs (the
+# PreToolUse hook) and a few seconds pass, the script kills ITS OWN tmux
+# server, so claude and the daemon die with it as on a reboot or a WSL
+# shutdown. It then runs `adhoc --no-attach` again and checks that the
+# daemon's restore relaunched the session in a new pane with
+# `--resume <uuid>` and the resume prompt as the last argument (read from the
+# claude process's /proc/<pid>/cmdline), that restore and launch events were
+# recorded, and that the resumed claude finishes a turn (working ->
+# done/idle) whose transcript mentions DONE or the interruption. The
+# transcript under ~/.claude is only read, never written.
+#
+# Usage: scripts/smoke-real.sh [--recovery]
 # Environment:
 #   ADHOC_BIN          adhoc binary (default: <repo>/bin/adhoc; run `make build`)
 #   SMOKE_CWD          session directory (default: the repository root; see above)
 #   SMOKE_TIMEOUT      seconds to wait for each reply (default: 120)
 #   SMOKE_KEEP=1       keep the temp ADHOC_HOME (logs, db) after the run
+#   SMOKE_RECOVERY_MODE  permission mode of the --recovery session
+#                      (default: bypassPermissions; see above)
 set -euo pipefail
+
+recovery=0
+for arg in "$@"; do
+	case $arg in
+	--recovery) recovery=1 ;;
+	*)
+		printf 'smoke: unknown argument %s (usage: scripts/smoke-real.sh [--recovery])\n' "$arg" >&2
+		exit 2
+		;;
+	esac
+done
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 adhoc=${ADHOC_BIN:-"$root/bin/adhoc"}
@@ -36,9 +70,15 @@ reply_timeout=${SMOKE_TIMEOUT:-120}
 name=smoke
 prompt="Reply with the single word OK"
 perm_name=smoke-perm.txt
+sleep_cmd="python3 -c 'import time; time.sleep(25)'" # --recovery
 perm_prompt="Use the Bash tool to run exactly this command in the current directory, then reply DONE: touch $perm_name"
 
 log() { printf 'smoke: %s\n' "$*"; }
+# clip TEXT prints TEXT on one line, cut to 200 characters (not bytes).
+clip() {
+	local LC_ALL=C.UTF-8 s=${1//$'\n'/ }
+	printf '%s' "${s:0:200}"
+}
 fail() {
 	printf 'smoke: FAIL: %s\n' "$*" >&2
 	if [[ -n ${pane:-} ]]; then
@@ -56,7 +96,7 @@ command -v timeout >/dev/null || fail "timeout (coreutils) is required"
 [[ -d $cwd ]] || fail "session directory $cwd does not exist"
 cwd=$(cd "$cwd" && pwd)
 perm_file="$cwd/$perm_name"
-[[ ! -e $perm_file ]] || fail "$perm_file already exists; remove it first (the permission scenario creates and deletes it)"
+((recovery)) || [[ ! -e $perm_file ]] || fail "$perm_file already exists; remove it first (the permission scenario creates and deletes it)"
 if command -v jq >/dev/null; then
 	json_tool=jq
 elif command -v python3 >/dev/null; then
@@ -74,12 +114,44 @@ perm_sent=0 # the permission prompt was sent, so $perm_file is ours
 # Every tmux call names our socket and is killed if the server hangs.
 tm() { timeout -s KILL 5 tmux -L "$socket" "$@"; }
 
+# claude_proc PANE prints the pid of the claude process in PANE: the pane's
+# process or, when a shell runs it, the first descendant whose command line
+# has --resume or --session-id.
+claude_proc() {
+	local queue next pid kids
+	queue=$(tm display-message -p -t "$1" '#{pane_pid}') || return 1
+	for _ in 1 2 3 4; do
+		next=""
+		for pid in $queue; do
+			if tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxE -- '--resume|--session-id'; then
+				printf '%s\n' "$pid"
+				return 0
+			fi
+			kids=$(cat /proc/"$pid"/task/*/children 2>/dev/null || true)
+			next="$next $kids"
+		done
+		queue=$next
+	done
+	return 1
+}
+
 cleanup() {
-	local rc=$? sock=""
+	local rc=$? sock="" pids="" p pid
 	if tm has-session 2>/dev/null; then
 		sock=$(tm display-message -p '#{socket_path}' 2>/dev/null || true)
+		for p in $(tm list-panes -a -F '#{pane_id}' 2>/dev/null || true); do
+			pid=$(claude_proc "$p" || true)
+			pids="$pids $pid"
+		done
 		tm kill-server 2>/dev/null || true
 	fi
+	# claude takes a moment to exit after the hangup (SessionEnd hooks).
+	for pid in $pids; do
+		for _ in $(seq 40); do
+			kill -0 "$pid" 2>/dev/null || break
+			sleep 0.25
+		done
+	done
 	# tmux 3.4 does not always unlink its socket on kill-server.
 	if [[ -n $sock && $sock == */"$socket" ]]; then
 		rm -f "$sock"
@@ -103,12 +175,20 @@ export ADHOC_HOME="$home" ADHOC_SOCKET="$socket"
 unset ADHOC_CONFIG ADHOC_CLAUDE ADHOC_CLAUDE_HOME TMUX TMUX_PANE
 
 mkdir -p "$home/config"
-cat >"$home/config/config.toml" <<'EOF'
+perm_mode=default
+if ((recovery)); then
+	perm_mode=${SMOKE_RECOVERY_MODE:-bypassPermissions}
+fi
+[[ $perm_mode =~ ^[A-Za-z]+$ ]] || fail "invalid SMOKE_RECOVERY_MODE '$perm_mode'"
+cat >"$home/config/config.toml" <<EOF
 [profiles.smoke]
 model = "haiku"
 mcp = "none"
-permission_mode = "default"
+permission_mode = "$perm_mode"
 EOF
+if ((recovery)); then
+	printf 'extra_args = ["--allowedTools", "Bash(%s)"]\n' "$sleep_cmd" >>"$home/config/config.toml"
+fi
 
 # session_field FIELD prints FIELD of the session named $name, or nothing.
 session_field() {
@@ -171,7 +251,7 @@ ready() {
 	local screen state
 	screen=$(tm capture-pane -p -t "$pane") || return 1
 	case $screen in
-	*"Enter to confirm"* | *"Yes, I trust this folder"*)
+	*"Enter to confirm"* | *"Yes, I trust this folder"* | *"Yes, I accept"*)
 		fail "claude shows a dialog (trust or settings). Trust $cwd in claude once by hand, or set SMOKE_CWD to a trusted directory (a git repository is not covered by a trusted parent); this script never answers dialogs." ;;
 	esac
 	if [[ $screen != "$last_screen" ]]; then
@@ -195,6 +275,115 @@ send_prompt() {
 	sleep 0.5
 	tm send-keys -t "$pane" Enter
 }
+
+# ---- recovery (--recovery) --------------------------------------------------
+if ((recovery)); then
+	resume_prefix="시스템 재시작으로" # start of config.DefaultResumePrompt
+	rec_prompt="Use the Bash tool to run exactly this command, and when it has finished reply with the single word DONE: $sleep_cmd"
+	old_pid=$(claude_proc "$pane") || fail "no claude process in pane $pane"
+	log "claude pid $old_pid; asking it to run a 25 s sleep"
+	send_prompt "$rec_prompt"
+
+	# The Bash tool is running: PreToolUse set the tool while working.
+	sleeping() {
+		local state
+		state=$(session_field state)
+		case $state in
+		working) [[ $(session_field tool) == Bash ]] && return 0 ;;
+		needs_input) fail "claude asks for permission ($(session_field detail)); --allowedTools did not cover its command" ;;
+		done | exited | error) fail "session ended up $state before running the sleep ($(session_field detail))" ;;
+		esac
+		return 1
+	}
+	wait_for "$reply_timeout" "the Bash tool to run" sleeping
+	sleep 3
+	[[ $(session_field state) == working ]] || fail "the turn ended before the simulated reboot ($(session_field state))"
+
+	# Simulated reboot: our tmux server dies with claude and the daemon.
+	log "killing tmux server $socket mid-turn (simulated reboot)"
+	sock=$(tm display-message -p '#{socket_path}' 2>/dev/null || true)
+	tm kill-server 2>/dev/null || true
+	server_gone() { ! tm has-session 2>/dev/null; }
+	wait_for 10 "tmux server $socket to exit" server_gone
+	if [[ -n $sock && $sock == */"$socket" ]]; then
+		rm -f "$sock" # tmux 3.4 does not always unlink it
+	fi
+	claude_gone() { ! kill -0 "$old_pid" 2>/dev/null; }
+	wait_for 15 "the old claude (pid $old_pid) to exit" claude_gone
+	pane=""
+
+	log "running adhoc --no-attach again"
+	timeout -s KILL 30 "$adhoc" --no-attach || fail "adhoc --no-attach (after the reboot) failed"
+	wait_for 30 "the restored pane with @adhoc_sid=$id" have_pane
+	new_pid=""
+	have_proc() { new_pid=$(claude_proc "$pane"); }
+	wait_for 15 "the restored claude process" have_proc
+	mapfile -t argv < <(tr '\0' '\n' <"/proc/$new_pid/cmdline")
+	log "restored claude pid $new_pid: ${argv[*]:0:4} ..."
+	resume_ok=0
+	for ((i = 0; i + 1 < ${#argv[@]}; i++)); do
+		[[ ${argv[i]} == --resume && ${argv[i + 1]} == "$id" ]] && resume_ok=1
+	done
+	((resume_ok)) || fail "restored claude argv lacks --resume $id: ${argv[*]}"
+	[[ ${argv[${#argv[@]} - 1]} == "$resume_prefix"* ]] ||
+		fail "restored claude's last argument is not the resume prompt: ${argv[${#argv[@]} - 1]}"
+	log "relaunched with --resume $id and the resume prompt"
+
+	saw_working=0
+	resumed() {
+		local state
+		state=$(session_field state)
+		case $state in
+		working) saw_working=1 ;;
+		done) return 0 ;;
+		idle) ((saw_working)) && return 0 ;;
+		needs_input) fail "the resumed session asks for input ($(session_field detail))" ;;
+		exited | error) fail "the resumed session ended up $state ($(session_field detail))" ;;
+		esac
+		return 1
+	}
+	wait_for $((reply_timeout + 30)) "the resumed turn (working -> done/idle)" resumed
+	log "resumed turn finished: $(clip "$(session_field lastMessage)")"
+
+	events=$(timeout -s KILL 10 "$adhoc" events "$id" --plain --limit 500 2>&1) || fail "adhoc events failed: $events"
+	for kind in restore launch; do
+		awk -v k="$kind" '$3 == k { found = 1 } END { exit !found }' <<<"$events" ||
+			fail "no $kind event recorded; adhoc events:
+$events"
+	done
+	grep -q 'with the resume prompt' <<<"$events" || fail "no 'launch ... with the resume prompt' event:
+$events"
+
+	# Read-only: claude's transcript of this session.
+	transcript=$(find "$HOME/.claude/projects" -maxdepth 2 -name "$id.jsonl" -print -quit 2>/dev/null || true)
+	[[ -n $transcript ]] || fail "no transcript $id.jsonl under ~/.claude/projects"
+	grep -qF "$resume_prefix" "$transcript" || fail "the resume prompt is not in $transcript"
+	# The assistant's text after the first record carrying the resume prompt.
+	after=$(awk -v p="$resume_prefix" 'seen { print } index($0, p) { seen = 1 }' "$transcript")
+	if [[ $json_tool == jq ]]; then
+		reply=$(jq -Rr 'fromjson? | select(.type == "assistant") | .message.content[]? | select(.type == "text") | .text' <<<"$after")
+	else
+		reply=$(python3 -c '
+import json, sys
+for line in sys.stdin:
+    try:
+        r = json.loads(line)
+    except ValueError:
+        continue
+    if r.get("type") != "assistant":
+        continue
+    for c in (r.get("message") or {}).get("content") or []:
+        if isinstance(c, dict) and c.get("type") == "text":
+            print(c.get("text", ""))
+' <<<"$after")
+	fi
+	[[ -n $reply ]] || fail "no assistant reply after the resume prompt in $transcript"
+	LC_ALL=C.UTF-8 grep -Eqi 'DONE|interrupt|중단|재시작|완료' <<<"$reply" ||
+		fail "the resumed reply mentions neither DONE nor the interruption: $reply"
+	log "transcript reply after the resume: $(clip "$reply")"
+	log "PASS (recovery)"
+	exit 0
+fi
 
 # ---- 1. plain reply ---------------------------------------------------------
 send_prompt "$prompt"

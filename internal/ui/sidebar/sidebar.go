@@ -274,8 +274,9 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.pop.open(popupNew())
 	case "enter":
 		if v, ok := m.selected(); ok {
-			// Showing never starts claude; resume restarts an exited
-			// session (or one without a pane) and then shows it.
+			// Resume restarts an exited session (or one without a pane,
+			// such as a suspended one) and then shows it; showing starts
+			// only a suspended session.
 			if v.Dead || v.State == string(status.Exited) {
 				return m.call(rpc.MethodSessionResume, rpc.IDParams{ID: v.ID})
 			}

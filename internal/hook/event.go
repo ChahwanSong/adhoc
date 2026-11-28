@@ -49,6 +49,15 @@ const (
 	SourceCompact = "compact"
 )
 
+// SessionEnd reason values (docs/research/spikes/plugin.md): /exit gives
+// ReasonPromptInputExit, a signal (SIGHUP from tmux kill-server, a reboot)
+// gives ReasonOther, /clear gives SourceClear.
+const (
+	ReasonPromptInputExit = "prompt_input_exit"
+	ReasonLogout          = "logout"
+	ReasonOther           = "other"
+)
+
 // PreCompact trigger values. An auto compaction happens inside a turn, which
 // goes on after the compacted SessionStart.
 const (

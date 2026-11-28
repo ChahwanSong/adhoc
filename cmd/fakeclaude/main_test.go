@@ -494,6 +494,24 @@ func TestLogRecordsArgvAndEnv(t *testing.T) {
 	}
 }
 
+func TestVersionPrintsAndLogsNoStart(t *testing.T) {
+	e := newEnv(t)
+	for _, arg := range []string{"--version", "-v"} {
+		cmd := exec.Command(binPath, arg)
+		cmd.Env = e.vars()
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("fakeclaude %s: %v", arg, err)
+		}
+		if got := strings.TrimSpace(string(out)); got != Version {
+			t.Errorf("fakeclaude %s = %q, want %q", arg, got, Version)
+		}
+	}
+	if _, err := os.Stat(e.log); !os.IsNotExist(err) {
+		t.Errorf("--version logged a start (stat: %v)", err)
+	}
+}
+
 func TestProjectSlug(t *testing.T) {
 	long := "/home/mason/.claude/jobs/1eda59e7/tmp/spike-identity/long/" +
 		strings.Repeat("a", 50) + "/" + strings.Repeat("b", 50) + "/" + strings.Repeat("c", 50) + "/" + strings.Repeat("d", 50)

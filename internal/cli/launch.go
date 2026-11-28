@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/claude"
 	"github.com/ChahwanSong/adhoc/internal/config"
+	"github.com/ChahwanSong/adhoc/internal/doctor"
 	"github.com/ChahwanSong/adhoc/internal/envx"
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
@@ -85,7 +85,13 @@ func (a *app) launch(args []string) error {
 		}
 		return callAt(p, rpc.MethodUIFocus, rpc.FocusParams{Target: rpc.FocusSidebar}, nil)
 	}
-	if err := a.ensureServer(ctx, tm, exe); err != nil {
+	// Several launchers can start at once (Windows Terminal reopening its
+	// tabs after a reboot): one at a time checks and starts the server, so
+	// the others find it with its daemon window.
+	unlock := lockLaunch(filepath.Join(p.StateDir, "launch.lock"), launchLockWait)
+	err = a.ensureServer(ctx, tm, exe)
+	unlock()
+	if err != nil {
 		return err
 	}
 	if err := waitDaemon(p, daemonWait); err != nil {
@@ -94,7 +100,7 @@ func (a *app) launch(args []string) error {
 		}
 		fmt.Fprintf(a.stderr, "adhoc: warning: %v; see %s\n", err, filepath.Join(p.LogDir, "daemon.log"))
 	}
-	if msg := wslWarning(a.getenv); msg != "" {
+	if msg := wslWarning(doctor.Env{Getenv: a.getenv}); msg != "" {
 		fmt.Fprintln(a.stderr, msg)
 	}
 	if *noAttach {
@@ -186,16 +192,21 @@ func (a *app) ensureServer(ctx context.Context, tm *tmux.Client, exe string) err
 	sidebarCmd := claude.ShellQuote([]string{exe, "sidebar"})
 	if !tm.HasServer(ctx) {
 		w, h := terminalSize()
-		if err := tm.StartServer(ctx, tmux.ServerOpts{
+		err := tm.StartServer(ctx, tmux.ServerOpts{
 			Session: tmux.DefaultSession, Window: tmux.MainWindowName, Cwd: cwd,
 			Command: sidebarCmd, Width: w, Height: h,
-		}); err != nil {
+		})
+		if err == nil {
+			if err := tagSidebar(ctx, tm); err != nil {
+				return err
+			}
+			return newDaemonWindow(ctx, tm, exe)
+		}
+		if !tm.HasServer(ctx) {
 			return err
 		}
-		if err := tagSidebar(ctx, tm); err != nil {
-			return err
-		}
-		return newDaemonWindow(ctx, tm, exe)
+		// Another launcher started the server first ("duplicate session"):
+		// use it like any running server.
 	}
 
 	if _, err := tm.Run(ctx, "source-file", tm.ConfigFile); err != nil {
@@ -228,6 +239,37 @@ func (a *app) ensureServer(ctx context.Context, tm *tmux.Client, exe string) err
 		}
 	}
 	return newDaemonWindow(ctx, tm, exe)
+}
+
+// launchLockWait is how long a launcher waits for another one to finish
+// starting the server before it goes ahead anyway.
+const launchLockWait = 20 * time.Second
+
+// lockLaunch takes an exclusive flock on path, waiting at most wait, and
+// returns its release. It is best effort: when the lock cannot be taken
+// (an unwritable state dir, or a launcher stuck for longer than wait) the
+// launcher proceeds unlocked, and ensureServer still copes with a server
+// another launcher started meanwhile.
+func lockLaunch(path string, wait time.Duration) (unlock func()) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() {
+				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				f.Close()
+			}
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+			f.Close()
+			return func() {}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // tagSidebar marks the first pane of the main window as the sidebar.
@@ -304,35 +346,13 @@ func attach(socket string, environ []string) error {
 }
 
 // wslWarning returns a one-line warning when running under WSL and no
-// Windows-side .wslconfig sets instanceIdleTimeout=-1 (WSL would otherwise
-// shut the VM down, killing every session, once the terminal closes).
-// It is best effort; `adhoc doctor` (v0.3) does the full check.
-func wslWarning(getenv func(string) string) string {
-	if getenv("WSL_DISTRO_NAME") == "" {
+// Windows-side .wslconfig sets [general] instanceIdleTimeout=-1 (WSL would
+// otherwise shut the VM down, killing every session, ~15 s after the
+// terminal closes). It is the quick check (doctor.QuickWSL, no Windows
+// command); `adhoc doctor` does the full one.
+func wslWarning(env doctor.Env) string {
+	if isWSL, idleOff := doctor.QuickWSL(env); !isWSL || idleOff {
 		return ""
 	}
-	files, _ := filepath.Glob("/mnt/c/Users/*/.wslconfig")
-	for _, f := range files {
-		if hasIdleTimeoutOff(f) {
-			return ""
-		}
-	}
-	return "adhoc: warning: WSL may stop when the terminal closes; add '[general] instanceIdleTimeout=-1' to %UserProfile%\\.wslconfig and run 'wsl --shutdown' once"
-}
-
-func hasIdleTimeoutOff(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line, _, _ := strings.Cut(sc.Text(), "#")
-		k, v, ok := strings.Cut(line, "=")
-		if ok && strings.EqualFold(strings.TrimSpace(k), "instanceIdleTimeout") && strings.TrimSpace(v) == "-1" {
-			return true
-		}
-	}
-	return false
+	return "adhoc: warning: WSL stops ~15 s after the last terminal closes, killing every session; run 'adhoc setup-wsl' (details: 'adhoc doctor')"
 }

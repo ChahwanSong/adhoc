@@ -74,6 +74,9 @@ const (
 	sourceProc   = "sessions json"
 	sourceScreen = "screen"
 	sourcePane   = "pane"
+	// sourceRestore: restore decisions and launches (restore.go). They are
+	// recorded with their own event kinds, not as status events.
+	sourceRestore = "restore"
 )
 
 // installPlugin installs (or refreshes) the embedded claude plugin so its

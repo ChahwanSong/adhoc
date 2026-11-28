@@ -46,6 +46,9 @@ const (
 	// depends on rpc); result: null. Unmapped events are dropped silently.
 	MethodHookIngest    = "hook.ingest"
 	MethodSessionEvents = "session.events" // params: EventsParams; result: EventsResult
+	// MethodDaemonRestoreStatus reports the restore reconciler's progress
+	// (v0.3); result: RestoreStatus.
+	MethodDaemonRestoreStatus = "daemon.restoreStatus"
 )
 
 // Push.Event values.
@@ -87,6 +90,17 @@ type Snapshot struct {
 	Sessions []SessionView  `json:"sessions"` // stable order: pinned, then sort order; archived excluded
 	Counts   map[string]int `json:"counts"`   // status.State string -> count
 	Seq      uint64         `json:"seq"`      // increases with every published change
+	// Restore is the restore reconciler's progress while it launches
+	// sessions after a restart (v0.3); nil when no restore is running.
+	Restore *RestoreStatus `json:"restore,omitempty"`
+}
+
+// RestoreStatus is the progress of the restore reconciler: Done of Total
+// planned launches have been handled. Running is false once all are.
+type RestoreStatus struct {
+	Running bool `json:"running"`
+	Done    int  `json:"done"`
+	Total   int  `json:"total"`
 }
 
 // SessionView is one sidebar row.

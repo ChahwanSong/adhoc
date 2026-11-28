@@ -18,25 +18,29 @@
 ╰ M-n new  M-s focus ─────────╯└──────────────────────────────────────┘
 ```
 
-현재 버전은 **v0.2 (Status)** 입니다: 세션 생성·표시·전환·종료·재개·이름 변경, 한글 IME에서도 동작하는
-전역 단축키(v0.1)에 더해, 내장 claude 플러그인의 hook으로 계산하는 상세 상태(실행 중인 도구, 권한 요청,
-질문, 서브에이전트 수, 마지막 답변), 세션 이벤트 기록, 알림(tmux 메시지·벨·OSC 777·Windows 토스트)이
-추가되었습니다. 재부팅 후 자동 복구(v0.3) 등은 이후 버전에서 추가됩니다.
+현재 버전은 **v0.3 (Recovery)** 입니다: 세션 생성·표시·전환·종료·재개·이름 변경, 한글 IME에서도 동작하는
+전역 단축키(v0.1), 내장 claude 플러그인의 hook으로 계산하는 상세 상태·이벤트 기록·알림(v0.2)에 더해,
+재부팅·WSL 종료·tmux 서버 종료 뒤 `adhoc`을 다시 실행하면 세션을 원래 대화로 복구하고(작업 중이던 세션은
+"계속" 프롬프트로 이어감, 아래 [지속성과 복구](#지속성과-복구)), `adhoc doctor`로 환경을 진단하고
+`adhoc setup-wsl`로 WSL이 터미널을 닫아도 꺼지지 않게 설정합니다(아래 [진단과 WSL 설정](#진단과-wsl-설정)).
 
 ## 요구 사항
 
 - Ubuntu 24.04 (네이티브 또는 WSL2), amd64 또는 arm64
 - tmux 3.4 이상: `sudo apt-get install -y tmux`
 - Claude Code CLI (`claude`, 2.1.332 이상)가 `PATH`에 있어야 합니다.
-- **WSL2 사용 시**: 터미널 창을 모두 닫으면 WSL이 잠시 후 종료되어 세션도 함께 죽습니다. Windows의
-  `%UserProfile%\.wslconfig`에 다음을 추가하고, Windows에서 `wsl --shutdown`을 한 번 실행하세요.
+- **WSL2 사용 시**: 터미널 창을 모두 닫으면 WSL이 약 15초 뒤 종료되어 세션도 함께 죽습니다(tmux 같은 Linux
+  프로세스는 WSL을 살려 두지 못합니다). **WSL 2.5.4 이상**이 필요하고(PowerShell에서 `wsl --version`으로
+  확인, 낮으면 `wsl --update`), Windows의 `%UserProfile%\.wslconfig`에 다음 설정이 있어야 합니다.
 
   ```ini
   [general]
   instanceIdleTimeout=-1
   ```
 
-  이 설정이 없으면 `adhoc` 실행 시 경고 한 줄을 출력합니다.
+  가장 쉬운 방법은 WSL 안에서 `adhoc setup-wsl`을 실행하는 것입니다(변경 내용을 보여 주고 확인을 받은 뒤
+  백업을 남기고 고칩니다). 그다음 Windows PowerShell에서 `wsl --shutdown`을 한 번 실행하세요. 직접 고쳐도
+  됩니다. 이 설정이 없으면 `adhoc` 실행 시 경고 한 줄을 출력하고, `adhoc doctor`가 자세히 알려 줍니다.
 
 ## 설치
 
@@ -76,6 +80,8 @@ adhoc list            # 사이드바와 같은 순서; --json 은 전체 스냅�
 adhoc show api        # <id|id 접두어|이름>
 adhoc rename api api-refactor
 adhoc kill api-refactor --yes
+adhoc doctor          # 환경 진단 (WSL, tmux, claude, gateway 환경 변수 …)
+adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (백업 포함)
 ```
 
 ## 키바인딩
@@ -85,7 +91,7 @@ adhoc kill api-refactor --yes
 
 | 키 | 한글 | 동작 |
 |---|---|---|
-| `M-j` / `M-k` | `M-ㅓ` / `M-ㅏ` | 다음 / 이전 세션 표시 (사이드바 순서, 끝에서 처음으로 순환) |
+| `M-j` / `M-k` | `M-ㅓ` / `M-ㅏ` | 다음 / 이전 세션 표시 (사이드바 순서, 끝에서 처음으로 순환; 일시정지 `⏸` 세션은 표시하면서 시작) |
 | `M-1` … `M-9` | | 사이드바 n번째 세션 표시 |
 | `M-u` | `M-ㅕ` | 주의가 필요한 다음 세션 (입력 필요 먼저, 그다음 안 본 완료; 오래된 순) |
 | `M-s` | `M-ㄴ` | 사이드바 ↔ 세션 포커스 토글 |
@@ -103,7 +109,7 @@ adhoc kill api-refactor --yes
 |---|---|
 | `j` / `k` / `↓` / `↑` | 커서 이동 |
 | `g` / `G` | 맨 위 / 맨 아래 |
-| `Enter` | 선택한 세션 표시 |
+| `Enter` | 선택한 세션 표시 (종료된 세션은 재개, 일시정지 `⏸` 세션은 시작) |
 | `n` | 새 세션 |
 | `r` | 이름 변경 |
 | `x` | 종료 (확인 후) |
@@ -164,8 +170,9 @@ Bash 도구가 실행한 `claude -p`)의 hook은 pid로 걸러내므로 세션 �
 [claude]
 binary = "claude"
 default_profile = "default"
-stagger_restore_seconds = 2
-resume_prompt = "..."     # 재부팅 복구 시 '계속' 프롬프트 (v0.3)
+restore = "active"        # 재부팅 복구 정책: active | all | none (아래 "지속성과 복구")
+stagger_restore_seconds = 2   # 복구 시 claude 시작 간격(초)
+resume_prompt = "..."     # 중단된 세션 복구 시 넣는 '계속' 프롬프트 (빈 값 = 프롬프트 없이 --resume)
 
 [profiles.default]
 model = ""                # 빈 값 = Claude 설정 따름
@@ -222,21 +229,88 @@ slash 명령을 대신 입력하지 않으며, 기본 tmux 서버나 Claude 백�
 | 터미널 창 닫기 / `M-q` detach | 세션 계속 실행. `adhoc` 재실행 시 그대로 붙음 (WSL은 `.wslconfig` 설정 필요) |
 | 사이드바·daemon 프로세스 크래시 | tmux `pane-died` hook이 자동으로 다시 띄움. daemon은 tmux pane 옵션과 DB로 세션 매핑을 복원 |
 | claude 종료·크래시 (`/exit`, 오류, kill) | pane이 남아 `exited`(사유 포함)로 표시. `M-r`이 같은 pane에서 `claude --resume <uuid>`로 같은 대화를 이어감 (대화 기록이 아직 없으면 `--session-id <uuid>`로 새로 시작) |
-| 재부팅 / WSL 종료 / tmux 서버 종료 | 모든 프로세스가 끝남 (아래 한계 참고) |
+| 재부팅 / WSL 종료 / tmux 서버 종료 | 모든 프로세스가 끝남. 다음 `adhoc` 실행 시 복구 (아래) |
 
-한계:
+재부팅 등으로 claude가 사라진 세션은 다음 `adhoc` 실행 때 daemon이 복구합니다 (v0.3). 세션마다 대화 기록
+(`~/.claude/projects/*/<uuid>.jsonl`)과 마지막 상태를 보고 분류합니다:
 
-- 재부팅이나 `wsl --shutdown`은 tmux와 claude 프로세스, 진행 중이던 도구 호출을 모두 끝냅니다. 실행 중인
-  프로세스를 재부팅 너머로 보존하는 것은 불가능합니다.
-- **v0.1은 자동 복구를 하지 않습니다.** 다음 `adhoc` 실행 시 세션 목록은 DB에서 그대로 보이지만
-  `exited (not running)`으로 표시됩니다. `M-j`/`M-k`는 이런 세션을 건너뛰고, `M-1`…`M-9`나 `adhoc show`로
-  고르면 실행하지 않고 안내만 표시합니다. 이어가려면 사이드바에서 그 세션을 골라 `Enter`(또는 `R`)를
-  누르거나 `adhoc resume <id|name>`을 실행하세요. 대화 기록(`~/.claude/projects/*/<uuid>.jsonl`)이 있으면
-  같은 UUID로 `claude --resume`합니다.
-- v0.3에서 재실행 시 자동 복구가 추가됩니다: 중단된 세션을 같은 UUID로 `--resume`하고 "계속" 프롬프트를
-  넣어 하던 작업을 이어가며, 세션 시작 간격(`stagger_restore_seconds`)을 둡니다.
+- **중단됨**: 마지막 상태가 턴 도중의 `working`이나 권한 요청·질문 중인 `needs_input`이었거나, 대화 기록
+  끝이 결과 없는 도구 호출(또는 답이 없는 도구 결과)인 세션. 같은 UUID로 `claude --resume <uuid>`하고
+  `resume_prompt`("계속" 프롬프트)를 넣어 하던 작업을 확인·검증한 뒤 이어가게 합니다. 턴은 끝났는데
+  백그라운드 셸만 돌던 `working (background)`, 수동 `/compact` 중, 신뢰·설정 대화상자에서 멈춘 세션은 대화
+  기록 끝으로 판단합니다. daemon이 꺼져 있던 동안 hook이 남긴 이벤트(스풀)도 반영합니다.
+- **재개 가능**: 대화 기록이 있고 마지막 턴이 끝난 세션 → `--resume <uuid>` (프롬프트 없음).
+- **새로 시작**: 대화 기록이 없는 세션(한 번도 프롬프트를 받지 않음) → `--session-id <uuid>`.
+
+복구 정책 `claude.restore`:
+
+| 정책 | 동작 |
+|---|---|
+| `active` (기본) | 중단된 세션만 바로 시작. 나머지는 `suspended`(`⏸`)로 사이드바에 남고 **처음 표시할 때**(`M-j`/`M-k`, `M-1`…`M-9`, `Enter`, `adhoc show`, `M-r`, `adhoc resume`) 시작 — 메모리 절약 |
+| `all` | 모든 세션을 간격을 두고 시작 (중단된 세션은 "계속" 프롬프트 포함) |
+| `none` | 모두 `suspended`; 표시하거나 재개할 때만 시작 |
+
+- 시작 순서는 마지막으로 표시하던 세션 → 중단된 세션 → 나머지(사이드바 순서)이고, 시작 사이에
+  `stagger_restore_seconds`(기본 2초) 간격을 둡니다(OAuth 토큰 동시 갱신 경쟁 방지). 진행 중에는 사이드바
+  머리에 `restoring n/m`이 보이고, 마지막으로 표시하던 세션은 시작되는 대로 다시 표시됩니다(`none` 제외).
+- 복구로 시작된 세션은 claude가 hook이나 상태 파일로 응답할 때까지 `restoring`으로 보입니다. 그 전에
+  시작이 실패하거나 claude가 바로 끝나거나 다시 재부팅되면 "계속" 프롬프트는 남아 있어서, 다음 복구나
+  `Enter`/`R`/`adhoc resume`이 프롬프트와 함께 다시 시작합니다.
+- 작업 디렉터리가 사라진 세션은 `exited (cwd missing)`이 되고 나머지는 그대로 복구됩니다. 응답하지 않는
+  디렉터리(멈춘 네트워크·드라이브 마운트)는 2초 뒤 포기하고 그 세션을 `suspended`로 둡니다.
+- 안 본 완료 결과가 있던 세션은 `suspended`가 되어도 주의 목록에 남아 `M-u`로 갈 수 있습니다(가면 시작).
+- tmux 서버가 살아 있는 채 daemon만 다시 시작되면(크래시·업그레이드) 아무것도 다시 시작하지 않습니다.
+  복구 도중 daemon이 죽어도 같은 세션의 claude를 두 번 띄우지 않습니다(DB의 복구 표시 + pane 확인).
+- 세션 창을 tmux에서 직접 닫으면(daemon이 꺼져 있던 동안 포함) `exited (not running)`이 됩니다. 이런 세션은
+  `M-j`/`M-k`가 건너뛰고 표시하려 하면 안내만 보이며, `Enter`/`R`이나 `adhoc resume`으로만 다시 시작합니다.
+  daemon만 다시 시작돼도 그대로입니다.
+- 재부팅 뒤 여러 터미널 탭이 동시에 `adhoc`을 실행해도 서버와 daemon은 하나만 뜹니다.
+- 재부팅이나 `wsl --shutdown`은 진행 중이던 도구 호출까지 모두 끝냅니다. 실행 중인 프로세스를 재부팅 너머로
+  보존하는 것은 불가능하므로, 복구는 같은 대화를 이어가는 방식입니다.
 - 상태는 내장 claude 플러그인의 hook, `~/.claude/sessions/<pid>.json`, 화면 패턴을 합쳐 계산합니다.
   신뢰(trust) 대화상자에서 멈춘 세션은 화면에서 감지되어 `needs_input (trust)`로 보입니다.
+
+## 진단과 WSL 설정
+
+### `adhoc doctor`
+
+환경을 점검해 항목마다 `✓`(정상) `⚠`(경고) `✗`(실패) `–`(건너뜀)과 해결 방법(`→`)을 보여 줍니다. 각 점검은
+5초 안에 끝나며, 멈춘 `wsl.exe`·`cmd.exe`·`/mnt/c`가 있어도 doctor 전체가 멈추지 않습니다.
+
+| 항목 | 내용 |
+|---|---|
+| `os`, `wsl.version` | 배포판, WSL 여부와 버전(2.5.4 미만이면 `instanceIdleTimeout`이 동작하지 않음) |
+| `wsl.idle` | `.wslconfig`의 `[general] instanceIdleTimeout=-1` 여부 |
+| `wsl.systemd`, `wsl.interop`, `tmp` | systemd, Windows 실행 연동, `/tmp`가 부팅 때 지워지는지 |
+| `tmux`, `claude` | 설치와 버전 |
+| `gateway.env` | `ANTHROPIC_*` 등 gateway 변수의 **이름만** (값은 절대 출력하지 않음), 셸에만 있고 `~/.claude/settings.json`에 없으면 경고 |
+| `locale`, `terminal` | UTF-8 로케일, truecolor·Windows Terminal 여부 (값 대신 판정만 출력) |
+| `memory`, `disk` | 남은 메모리 대비 세션 수, 상태 디렉터리 여유 공간 |
+| `plugin`, `trust`, `leak` | 내장 플러그인 버전, 세션 폴더 신뢰 여부, Claude Code 세션 안에서 실행했는지 |
+| `probe` | `--probe`일 때만: `claude -p`로 아주 짧은 요청 한 번(최대 90초)을 보내 인증·모델·네트워크 오류를 분류 |
+
+- `adhoc doctor --json`은 같은 결과를 JSON으로 출력합니다.
+- `--probe`는 토큰을 소량 씁니다. 사용자 설정(`~/.claude/settings.json`)만 읽고(`--setting-sources user`)
+  adhoc 상태 디렉터리에서 실행하므로, 현재 폴더의 프로젝트 설정이나 hook은 실행되지 않습니다. 오류 메시지에
+  섞인 토큰·비밀번호·프록시 계정은 `***`로 가립니다.
+- 종료 코드는 실패(`✗`)가 하나라도 있을 때만 1이고, 경고만 있으면 0입니다.
+- doctor는 아무것도 고치지 않습니다. `~/.claude/settings.json`, `~/.claude.json`, adhoc DB는 읽기만 합니다.
+
+### `adhoc setup-wsl`
+
+WSL 안에서 실행하면 Windows의 `%UserProfile%\.wslconfig`를 찾아 `[general] instanceIdleTimeout=-1`을 넣습니다.
+
+1. 바꿀 내용을 diff로 보여 주고 `[y/N]`으로 확인을 받습니다. `--yes`(`-y`)는 확인을 건너뛰며, 터미널이 아닌
+   곳(스크립트)에서는 `--yes`가 있어야 씁니다. `--dry-run`은 diff만 보여 주고 아무것도 쓰지 않습니다.
+2. 원본은 같은 폴더에 `.wslconfig.adhoc-backup-<날짜-시각>`으로 남깁니다. 다른 섹션·주석·CRLF 줄바꿈·
+   BOM·UTF-16 인코딩은 그대로 두고 필요한 줄만 바꾸거나 추가합니다. 이미 설정돼 있으면 아무것도 하지 않습니다.
+3. 심볼릭 링크면 링크는 두고 대상 파일을 고칩니다. 읽기 전용 파일은 `--force` 없이는 바꾸지 않고,
+   인식할 수 없는 인코딩(UTF-16 BE 등)이면 건드리지 않고 안내만 합니다.
+4. 끝나면 Windows PowerShell에서 `wsl --shutdown`을 **한 번** 실행하세요(모든 WSL 창과 세션이 닫힙니다).
+   터미널을 다시 열고 `adhoc`을 실행하면 세션이 복구되고, 이후로는 터미널을 닫아도 WSL이 꺼지지 않습니다.
+
+`.wslconfig` 위치를 찾지 못하면(드문 계정 이름 등) `ADHOC_WSLCONFIG=/mnt/c/Users/<사용자>/.wslconfig`로
+직접 지정할 수 있습니다. Windows 쪽 파일 접근이 10초 안에 응답하지 않으면 포기하고 알려 줍니다.
 
 ## 명령 요약
 
@@ -250,6 +324,8 @@ adhoc nav next|prev|jump <n>|attention
 adhoc focus sidebar|slot|toggle
 adhoc events <id|name> [--limit N] [--plain]   세션 이벤트 기록 (터미널에서는 q로 닫는 보기)
 adhoc notify test                [notify] 설정으로 테스트 알림 보내기
+adhoc doctor [--json] [--probe]  환경 진단 (실패가 있으면 종료 코드 1)
+adhoc setup-wsl [--dry-run] [--yes] [--force]   WSL이 터미널을 닫아도 꺼지지 않게 .wslconfig 설정
 adhoc version | help
 ```
 
@@ -264,6 +340,8 @@ make build                 # bin/adhoc, bin/fakeclaude (CGO_ENABLED=0 정적 빌
 make test                  # 단위·통합 테스트
 make lint                  # go vet
 make e2e                   # 중첩 tmux 하네스 + 가짜 claude 로 실제 키 입력 시나리오
+ADHOC_STRESS=1 go test -tags e2e -v -run TestRestoreStress ./internal/e2e/
+                           # 복구 부하 점검 (선택, 약 30초): 세션 20개 중 8개 작업 중에 재부팅 2회, 2회차는 복구 중 daemon SIGKILL
 scripts/smoke-real.sh      # 실제 claude(haiku)로 스모크 테스트 (선택; 토큰 소량 사용)
 scripts/release.sh v0.1.0  # dist/ 에 릴리스 tarball 2개 + checksums.txt
 ```
@@ -276,9 +354,15 @@ scripts/release.sh v0.1.0  # dist/ 에 릴리스 tarball 2개 + checksums.txt
   done/idle 전이와 파일 생성을 확인한 뒤, 플러그인 hook 이벤트가 daemon에 도착했는지 검사합니다.
   신뢰 대화상자에는 답하지 않으므로 대상 디렉터리(`SMOKE_CWD`, 기본: 저장소 루트)를 claude에서 미리
   신뢰해 두어야 합니다(git 저장소가 아닌, 신뢰된 디렉터리 아래의 폴더도 됩니다).
+- `smoke-real.sh --recovery`는 재부팅 복구 시나리오입니다: claude에게 25초 sleep 후 DONE 답을 시키고,
+  도구 실행 중에 자기 tmux 서버를 죽인 뒤(재부팅 흉내) `adhoc --no-attach`를 다시 실행해, 세션이
+  `--resume <uuid>` + 재개 프롬프트로 다시 시작되고(claude 프로세스 argv 확인) 턴을 끝내는지 봅니다.
+  재개 턴이 git status 등을 확인하다 권한 요청에 막히지 않도록 기본 권한 모드는
+  `bypassPermissions`(`SMOKE_RECOVERY_MODE`로 변경)이며, claude의 bypass 경고를 이미 수락한 환경이어야 합니다.
 - 설계: [`docs/superpowers/specs/2026-11-28-adhoc-design.md`](docs/superpowers/specs/2026-11-28-adhoc-design.md),
   v0.1 계획: [`docs/superpowers/plans/2026-11-29-v0.1-core.md`](docs/superpowers/plans/2026-11-29-v0.1-core.md),
   v0.2 계획: [`docs/superpowers/plans/2026-11-29-v0.2-status.md`](docs/superpowers/plans/2026-11-29-v0.2-status.md),
+  v0.3 계획: [`docs/superpowers/plans/2026-11-29-v0.3-recovery.md`](docs/superpowers/plans/2026-11-29-v0.3-recovery.md),
   실측 자료: `docs/research/spikes/`.
 
 ---
@@ -289,20 +373,34 @@ scripts/release.sh v0.1.0  # dist/ 에 릴리스 tarball 2개 + checksums.txt
 `adhoc` starts (or attaches to) a private tmux server (`tmux -L adhoc`) with a fixed-width session sidebar
 on the left and the selected session on the right. Sessions live in that server, so closing the terminal
 does not stop them; run `adhoc` again to reattach. v0.1 covered creating, showing, switching, killing,
-resuming and renaming sessions and global Alt-key bindings that also work in Korean IME mode. v0.2 adds
+resuming and renaming sessions and global Alt-key bindings that also work in Korean IME mode. v0.2 added
 detailed status from an embedded claude plugin's hooks (running tool, permission prompts, questions,
-subagent count `↯n`, last answer), a per-session event log and notifications.
+subagent count `↯n`, last answer), a per-session event log and notifications. The current version, v0.3
+(Recovery), restores every session to its conversation after a reboot, WSL shutdown or tmux server death
+(interrupted ones continue with a resume prompt), and adds `adhoc doctor` and `adhoc setup-wsl`.
 
 - **Requirements:** Ubuntu 24.04 (native or WSL2), tmux 3.4+ (`sudo apt-get install -y tmux`), the
-  `claude` CLI. On WSL2 add `[general]` / `instanceIdleTimeout=-1` to `%UserProfile%\.wslconfig` and run
-  `wsl --shutdown` once, or WSL stops (and kills sessions) shortly after the last terminal closes.
+  `claude` CLI. On WSL2 you need WSL 2.5.4+ (`wsl --update`) and `[general]` / `instanceIdleTimeout=-1`
+  in `%UserProfile%\.wslconfig` (easiest: run `adhoc setup-wsl`), then `wsl --shutdown` once; otherwise
+  WSL stops (and kills sessions) about 15 s after the last terminal closes.
+- **Doctor:** `adhoc doctor [--json] [--probe]` checks os, `wsl.version`, `wsl.idle`, systemd, interop,
+  `/tmp`, tmux, claude, gateway env (variable names only, never values), locale, terminal, memory, disk,
+  plugin, folder trust and environment leaks; each check is bounded to 5 s. `--probe` sends one tiny
+  `claude -p` request (up to 90 s; user settings only, run from adhoc's state dir; secrets in error text
+  masked) and classifies auth/model/network/rate/beta errors. Exit code 1 only when a check fails. Doctor
+  only reads.
+- **setup-wsl:** finds `%UserProfile%\.wslconfig` (override: `ADHOC_WSLCONFIG`), shows a diff, asks
+  (`--yes` skips; required when not on a terminal; `--dry-run` writes nothing), keeps a timestamped
+  `.adhoc-backup-*` next to it, preserves CRLF/BOM/UTF-16/other lines, patches a symlink's target, refuses
+  read-only files without `--force` and unknown encodings. Run `wsl --shutdown` once afterwards.
 - **Install:** `curl -fsSL https://raw.githubusercontent.com/ChahwanSong/adhoc/dev/scripts/install.sh | sh`
   (verifies sha256, installs to `~/.local/bin`; `ADHOC_VERSION`, `ADHOC_INSTALL_DIR` override).
 - **Keys:** `M-j`/`M-k` next/prev, `M-1..9` jump, `M-u` next session needing attention, `M-s` focus
   toggle, `M-n` new, `M-r` resume, `M-z` zoom, `M-q` detach, each also bound to its Hangul 2-beolsik
   jamo. Sidebar: `j/k` move, `Enter` show, `n` new, `r` rename, `x` kill, `R` resume, `l` events popup,
   `q`/`Esc` back.
-- **Config:** `~/.config/adhoc/config.toml` with `[claude]`, `[profiles.<name>]` (model, permission_mode,
+- **Config:** `~/.config/adhoc/config.toml` with `[claude]` (binary, default_profile, `restore`,
+  `stagger_restore_seconds`, `resume_prompt`), `[profiles.<name>]` (model, permission_mode,
   mcp, orchestrate), `[ui]`, `[notify]`, `[env] passthrough`. Session panes get an allowlisted
   environment; `CLAUDECODE`, `CLAUDE_CODE_*` and `TMUX` are stripped.
 - **Status and notifications:** sessions run with `CLAUDE_CODE_PLUGIN_DIRS=<data dir>/plugin` (the user's
@@ -319,13 +417,29 @@ subagent count `↯n`, last answer), a per-session event log and notifications.
   notification; `adhoc events <id|name>` shows the event log.
 - **Safety:** adhoc never writes Claude's settings (`~/.claude`, `~/.claude.json`), never types slash
   commands, and never touches the default tmux server or the Claude background daemon.
-- **Restore limits:** a reboot or WSL shutdown ends every process. v0.1 does not auto-restore: sessions
-  show as `exited (not running)`; `M-j`/`M-k` skip them and showing one only prints a hint. Restart one
-  explicitly with `Enter`/`R` in the sidebar or `adhoc resume <id|name>` (`--resume <uuid>` when a
-  transcript exists). For an untrusted folder the new-session form asks whether to trust it; on yes adhoc
-  answers claude's trust dialog (Down, Enter, once per launch), otherwise pick "Yes, I trust this folder".
-  Automatic resume with a "continue" prompt arrives in v0.3. A claude that exits while its pane is alive
-  is resumed in place with `M-r`.
+- **Restore (v0.3):** a reboot, WSL shutdown or tmux server death ends every process; the next `adhoc`
+  run restores the sessions to their conversations. Interrupted sessions (last status working mid-turn or
+  needs_input at a permission prompt/question, spooled hook events included, or a transcript ending in a
+  tool call without result / a tool result without reply; `working (background)`, a manual `/compact` and
+  trust/settings dialogs are judged by the transcript) are relaunched with
+  `claude --resume <uuid>` plus `resume_prompt`; others resume with `--resume`, never-prompted ones start
+  with `--session-id`. Policy `claude.restore`: `active` (default: interrupted ones start at once, the rest
+  are `suspended` `⏸` and start when first shown, via `M-j`/`M-k`, `M-1..9`, `Enter`, `M-r` or
+  `adhoc resume`), `all` (all start), `none` (all suspended). Launches go last-shown first, then
+  interrupted, then sidebar order, `stagger_restore_seconds` apart, with a `restoring n/m` sidebar badge;
+  the last shown session is shown again. A session whose cwd is gone becomes `exited (cwd missing)`. A
+  daemon restart with the tmux server alive relaunches nothing, and a daemon dying mid-restore never
+  causes a second launch. A window closed by hand shows `exited (not running)` (also across a daemon
+  restart) and restarts only with `Enter`/`R` or `adhoc resume`. The resume prompt is kept until claude
+  reports in, so a failed or cut-short restore launch gets it on the next try. An unread result stays in
+  the `M-u` attention list while suspended. Several launchers started at once share one server. For an untrusted folder the new-session form asks
+  whether to trust it; on yes adhoc answers claude's trust dialog (Down, Enter, once per launch),
+  otherwise pick "Yes, I trust this folder". A claude that exits while its pane is alive is resumed in
+  place with `M-r`.
 - **Development:** `make build`, `make test`, `make lint`, `make e2e` (nested-tmux harness with a fake
-  claude), `scripts/smoke-real.sh` (real claude, haiku: a plain turn and an approved permission prompt),
+  claude; `ADHOC_STRESS=1 go test -tags e2e -v -run TestRestoreStress ./internal/e2e/` adds the opt-in
+  restore load check: 20 sessions, 8 mid-turn, two reboots, the second with the daemon SIGKILLed
+  mid-restore), `scripts/smoke-real.sh` (real claude, haiku: a plain turn and an approved permission prompt;
+  `--recovery`: kill the tmux server mid-tool-call, rerun the launcher, check the `--resume` + resume-prompt
+  relaunch finishes its turn; runs in `bypassPermissions` unless `SMOKE_RECOVERY_MODE` says otherwise),
   `scripts/release.sh vX.Y.Z`.

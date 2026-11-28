@@ -203,22 +203,29 @@ func newEnv(t *testing.T, opts ...envOpt) *testEnv {
 		e.tm.Env = append(e.tm.Env, plugin.EnvPluginDirs+"="+p.PluginDir, "FAKECLAUDE_PERM_NOTIFY_SECS=0")
 	}
 	t.Cleanup(e.cleanup)
+	e.startServer()
+	return e
+}
+
+// startServer starts the private tmux server with the sidebar window the
+// launcher creates.
+func (e *testEnv) startServer() {
+	e.t.Helper()
 	ctx := context.Background()
 	if err := e.tm.StartServer(ctx, tmux.ServerOpts{
 		Session: tmux.DefaultSession, Window: tmux.MainWindowName, Cwd: e.cwd,
 		Command: claude.ShellQuote([]string{stubBin, "sidebar"}), Width: 200, Height: 50,
 	}); err != nil {
-		t.Fatalf("start tmux: %v", err)
+		e.t.Fatalf("start tmux: %v", err)
 	}
 	panes := e.panes()
 	if len(panes) != 1 {
-		t.Fatalf("panes after start = %d", len(panes))
+		e.t.Fatalf("panes after start = %d", len(panes))
 	}
 	// The launcher tags the first pane as the sidebar.
 	if err := e.tm.SetPaneOption(ctx, panes[0].ID, tmux.OptRole, tmux.RoleSidebar); err != nil {
-		t.Fatal(err)
+		e.t.Fatal(err)
 	}
-	return e
 }
 
 func (e *testEnv) cleanup() {
@@ -441,6 +448,7 @@ type logLine struct {
 	PID      int      `json:"pid"`
 	Cwd      string   `json:"cwd"`
 	AdhocSid string   `json:"adhocSid"`
+	TS       int64    `json:"ts"` // Unix nanos at start
 }
 
 // starts returns the fakeclaude starts recorded for session id.
@@ -878,31 +886,24 @@ func TestDaemonRestartRebuildsMapping(t *testing.T) {
 			t.Errorf("session %d after restart: %+v", i, v)
 		}
 	}
-	if v := s.Sessions[2]; !v.Dead || v.State != string(status.Exited) || v.Detail != "not running" {
+	// The tmux server lived on, so three's window was closed by hand: a
+	// daemon respawn neither relaunches nor suspends it (v0.3 restore only
+	// reconciles a new server).
+	if v := s.Sessions[2]; !v.Dead || v.State != string(status.Exited) || v.Detail != detailNotRunning {
 		t.Errorf("session three after restart: %+v, want exited/not running", v)
 	}
 	if got := e.global(tmux.OptShown); got != paneTwo {
 		t.Errorf("@adhoc_shown = %s, want %s", got, paneTwo)
 	}
-	// Browsing never starts a session without a pane: next skips it and
-	// showing it is refused.
-	e.mustCall(rpc.MethodSessionNext, nil, nil)
-	if got := e.state().Shown; got != ids[0] {
-		t.Fatalf("next after restart showed %s, want one (three has no pane)", got)
-	}
-	if err := e.call(rpc.MethodSessionShow, rpc.IDParams{ID: ids[2]}, nil); err == nil || !strings.Contains(err.Error(), "not running") {
-		t.Errorf("show of a session without a pane: %v, want a not-running error", err)
-	}
-	if err := e.call(rpc.MethodSessionJump, rpc.JumpParams{Index: 3}, nil); err == nil {
-		t.Error("jump to a session without a pane succeeded")
-	}
 	if l := e.starts(ids[2]); len(l) != 1 {
-		t.Fatalf("browsing started three again: %+v", l)
+		t.Fatalf("restart started three again: %+v", l)
 	}
-	// An explicit resume starts it in a new home window and shows it.
+	// Resuming it starts it in a new home window (--session-id: it was
+	// never prompted); then it can be shown.
 	e.mustCall(rpc.MethodSessionResume, rpc.IDParams{ID: ids[2]}, nil)
+	e.mustCall(rpc.MethodSessionShow, rpc.IDParams{ID: ids[2]}, nil)
 	if e.state().Shown != ids[2] {
-		t.Fatal("resume did not show three")
+		t.Fatal("show did not show three")
 	}
 	e.waitReady(ids[2])
 	if l := e.starts(ids[2]); len(l) != 2 || l[1].Argv[0] != "--session-id" {
@@ -927,6 +928,38 @@ func TestDaemonRestartRebuildsMapping(t *testing.T) {
 		}
 		return true
 	})
+
+	// A window closed while the daemon runs is not restored: three is
+	// exited/not running, browsing skips it, showing it is refused and
+	// only an explicit resume starts it.
+	if _, err := e.tm.Run(ctx, "kill-window", "-t", e.homeWindow(ids[2])); err != nil {
+		t.Fatal(err)
+	}
+	e.waitState("three not running", 5*time.Second, func(s rpc.Snapshot) bool {
+		v, _ := view(s, ids[2])
+		return v.Dead && v.State == string(status.Exited) && v.Detail == "not running"
+	})
+	e.mustCall(rpc.MethodSessionShow, rpc.IDParams{ID: ids[1]}, nil)
+	e.mustCall(rpc.MethodSessionNext, nil, nil)
+	if got := e.state().Shown; got != ids[0] {
+		t.Fatalf("next showed %s, want one (three has no pane)", got)
+	}
+	if err := e.call(rpc.MethodSessionShow, rpc.IDParams{ID: ids[2]}, nil); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Errorf("show of a session without a pane: %v, want a not-running error", err)
+	}
+	if err := e.call(rpc.MethodSessionJump, rpc.JumpParams{Index: 3}, nil); err == nil {
+		t.Error("jump to a session without a pane succeeded")
+	}
+	if l := e.starts(ids[2]); len(l) != 2 {
+		t.Fatalf("browsing started three again: %+v", l)
+	}
+	e.mustCall(rpc.MethodSessionResume, rpc.IDParams{ID: ids[2]}, nil)
+	if e.state().Shown != ids[2] {
+		t.Fatal("resume did not show three")
+	}
+	if l := e.starts(ids[2]); len(l) != 3 {
+		t.Errorf("starts of three after resume: %+v", l)
+	}
 }
 
 func TestResizeSync(t *testing.T) {
@@ -1191,9 +1224,11 @@ func TestAttentionOrder(t *testing.T) {
 		{ID: "done-read", State: string(status.Done), Since: t0},
 		{ID: "needs-old", State: string(status.NeedsInput), Since: t0.Add(time.Second)},
 		{ID: "done-new", State: string(status.Done), Unread: true, Since: t0.Add(2 * time.Second)},
+		{ID: "suspended-unread", State: string(status.Suspended), Unread: true, Since: t0.Add(time.Second)},
+		{ID: "suspended-read", State: string(status.Suspended), Since: t0},
 	}
 	order := attentionOrder(views)
-	want := []string{"needs-old", "needs-new", "done-old", "done-new"}
+	want := []string{"needs-old", "needs-new", "done-old", "suspended-unread", "done-new"}
 	if !slices.Equal(order, want) {
 		t.Fatalf("attentionOrder = %v, want %v", order, want)
 	}

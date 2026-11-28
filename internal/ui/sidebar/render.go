@@ -142,12 +142,26 @@ func (p painter) header(s rpc.Snapshot) []string {
 		return []string{p.line(nil, title)}
 	}
 	inner := p.w - 2
-	// Drop count chips from the right until title and counts fit.
-	for len(counts) > 0 && 2+lipgloss.Width(title.text)+1+segsWidth(counts)+1 > inner {
+	// While the daemon restores sessions after a restart: "restoring n/m"
+	// after the title, shortened to "n/m" when the row is tight.
+	var badge []seg
+	if r := s.Restore; r != nil && r.Running && r.Total > 0 {
+		n := fmt.Sprintf("%d/%d", r.Done, r.Total)
+		badge = []seg{{" restoring " + n, p.th.Working, false}}
+		if 2+lipgloss.Width(title.text)+segsWidth(badge)+1 > inner {
+			badge = []seg{{" " + n, p.th.Working, false}}
+		}
+		if 2+lipgloss.Width(title.text)+segsWidth(badge)+1 > inner {
+			badge = nil
+		}
+	}
+	// Drop count chips from the right until title, badge and counts fit.
+	for len(counts) > 0 && 2+lipgloss.Width(title.text)+segsWidth(badge)+1+segsWidth(counts)+1 > inner {
 		counts = counts[:len(counts)-2] // each chip is icon+number
 	}
-	gap := inner - 2 - lipgloss.Width(title.text) - segsWidth(counts)
+	gap := inner - 2 - lipgloss.Width(title.text) - segsWidth(badge) - segsWidth(counts)
 	mid := []seg{{bd.Left, p.th.Muted, false}, {" ", nil, false}, title}
+	mid = append(mid, badge...)
 	if gap > 0 {
 		mid = append(mid, seg{strings.Repeat(" ", gap), nil, false})
 	}
@@ -180,8 +194,9 @@ func (p painter) counts(s rpc.Snapshot) []seg {
 	add(p.ic.Done, p.th.Done, s.Counts[string(status.Done)])
 	add(p.ic.Error, p.th.Error, s.Counts[string(status.Error)])
 	if len(out) == 0 && len(s.Sessions) > 0 {
-		// Nothing active: show how many are idle and how many exited.
+		// Nothing active: show how many are idle, suspended and exited.
 		exited := s.Counts[string(status.Exited)]
+		suspended := s.Counts[string(status.Suspended)]
 		muted := func(icon string, col color.Color, n int) {
 			if n > 0 {
 				lead := " "
@@ -191,7 +206,8 @@ func (p painter) counts(s rpc.Snapshot) []seg {
 				out = append(out, seg{lead + icon, col, false}, seg{strconv.Itoa(n), p.th.Muted, false})
 			}
 		}
-		muted(p.ic.Idle, p.th.Idle, len(s.Sessions)-exited)
+		muted(p.ic.Idle, p.th.Idle, len(s.Sessions)-exited-suspended)
+		muted(p.ic.Suspended, p.th.Idle, suspended)
 		muted(p.ic.Exited, p.th.Exited, exited)
 	}
 	return out
@@ -206,12 +222,26 @@ func (p painter) pulse() color.Color {
 	return p.th.NeedsInput
 }
 
+// needsAttention mirrors status.Info.Attention for a session view:
+// needs_input, or an unread result (done, or suspended by a restore before
+// the user saw it).
+func needsAttention(v rpc.SessionView) bool {
+	switch status.State(v.State) {
+	case status.NeedsInput:
+		return true
+	case status.Done, status.Suspended:
+		return v.Unread
+	}
+	return false
+}
+
 // attention returns the sessions that need the user, in M-u order:
-// needs_input first, then unread done, oldest Since first.
+// needs_input first, then unread results (done, suspended), oldest Since
+// first.
 func attention(s rpc.Snapshot) []rpc.SessionView {
 	var out []rpc.SessionView
 	for _, v := range s.Sessions {
-		if v.State == string(status.NeedsInput) || (v.State == string(status.Done) && v.Unread) {
+		if needsAttention(v) {
 			out = append(out, v)
 		}
 	}
@@ -241,6 +271,11 @@ func (p painter) strip(s rpc.Snapshot) []string {
 	used := 1
 	for i, v := range att {
 		icon, col := p.icon(v)
+		if v.State == string(status.Suspended) {
+			// An unread result the restore suspended: the chip shows what
+			// waits there, not that claude is paused.
+			icon, col = p.ic.Done, p.th.Done
+		}
 		name := truncate(v.Name, 12, p.ic.Ellipsis)
 		sep, cw := min(i, 1), lipgloss.Width(icon)+lipgloss.Width(name)+3
 		reserve := 0 // room for " +N" if later chips will not fit
@@ -281,6 +316,8 @@ func (p painter) icon(v rpc.SessionView) (string, color.Color) {
 		return p.ic.Exited, p.th.Exited
 	case status.Starting, status.Restoring:
 		return p.ic.Starting, p.th.Accent
+	case status.Suspended:
+		return p.ic.Suspended, p.th.Idle
 	}
 	if v.Dead {
 		return p.ic.Exited, p.th.Exited
@@ -407,16 +444,23 @@ func (p painter) row(s rpc.Snapshot, v rpc.SessionView, selected bool) []string 
 	indent := 3 + iw
 	budget := max(p.w-1-indent-1, 0)
 	second := []seg{{bar, barCol, false}, {strings.Repeat(" ", indent), nil, false}}
-	second = append(second, p.subline(v, budget)...)
+	second = append(second, p.subline(v, budget, selected)...)
 	return []string{p.line(bg, first...), p.line(bg, second...)}
 }
 
 // subline is the dim second row: shortened cwd and the state detail. The
 // detail wins space over the cwd, and the cwd is cut from the left because
 // its tail is the informative part.
-func (p painter) subline(v rpc.SessionView, budget int) []seg {
+//
+// A suspended row says "suspended" only when the icon cannot (ascii icons)
+// or the row is selected: the narrow sidebar needs the width for the cwd,
+// which is what tells sessions apart.
+func (p painter) subline(v rpc.SessionView, budget int, selected bool) []seg {
 	cwd := shortPath(v.Cwd)
 	detail := truncate(cleanLine(detailText(v)), 200, p.ic.Ellipsis)
+	if v.State == string(status.Suspended) && v.Detail == "" && !p.ic.ASCII && !selected {
+		detail = ""
+	}
 	detailCol := p.th.Muted
 	// The cwd keeps up to 10 cells, except when the detail is what the
 	// user must read (a prompt or an error): then the detail takes all it
@@ -703,6 +747,10 @@ var genericPermission = map[string]bool{"": true, "permission": true, "permissio
 //   - other states: the detail as is (the tool of a finished turn is stale)
 func detailText(v rpc.SessionView) string {
 	switch status.State(v.State) {
+	case status.Suspended:
+		if v.Detail == "" {
+			return "suspended"
+		}
 	case status.Working:
 		if v.Detail != "" {
 			return v.Detail

@@ -1,10 +1,11 @@
 package daemon
 
-// This file holds session lifecycle operations (spec §6.3): new, show,
-// next/prev/jump/attention, kill (SIGHUP via kill-pane, archive), resume
-// (respawn-pane with --resume when a transcript exists, else --session-id),
-// rename, pane-death handling and startup reconcile. Every function here
-// runs with d.mu held.
+// This file holds session lifecycle operations (spec §6.3): new, show
+// (which starts a suspended session, v0.3), next/prev/jump/attention, kill
+// (SIGHUP via kill-pane, archive), resume (ensureRunning in restore.go:
+// --resume when a transcript exists, else --session-id), rename,
+// pane-death handling and startup reconcile. Every function here runs with
+// d.mu held.
 
 import (
 	"bytes"
@@ -29,8 +30,9 @@ import (
 	"github.com/ChahwanSong/adhoc/internal/tmux"
 )
 
-// detailNotRunning marks a session whose pane no longer exists (tmux server
-// restarted); auto-restore is v0.3.
+// detailNotRunning marks a session whose pane disappeared while the daemon
+// ran (its window was closed). After a restart the restore reconciler
+// decides instead (restore.go).
 const detailNotRunning = "not running"
 
 // minPrefix is the shortest id prefix resolve accepts.
@@ -176,9 +178,14 @@ func (d *Daemon) observe(ctx context.Context, procs []claude.ProcStatus) {
 		case !ok:
 			s.missing, s.dead, s.proc = true, true, nil
 			source = sourcePane
-			if s.info.State != status.Exited {
-				s.info = status.Info{State: status.Exited, Detail: detailNotRunning, Unread: s.info.Unread, Since: now}
-			} else {
+			switch {
+			case awaitingLaunch(s):
+				// Suspended or queued by the restore: no pane on purpose.
+			case s.info.State == status.Exited && s.info.Detail == detailCwdMissing:
+			case s.info.State != status.Exited:
+				s.info = status.Info{State: status.Exited, Detail: detailNotRunning, Unread: s.info.Unread,
+					Since: now, LastMessage: s.info.LastMessage}
+			default:
 				s.info.Detail = detailNotRunning
 			}
 		case p.Dead:
@@ -198,10 +205,11 @@ func (d *Daemon) observe(ctx context.Context, procs []claude.ProcStatus) {
 				nudge = true
 			}
 		default:
-			if (s.dead || s.missing) && s.info.State == status.Exited {
+			if (s.dead || s.missing) && (s.info.State == status.Exited || s.info.State == status.Suspended) {
 				// The pane came back to life (respawned): a new launch.
-				s.info = status.Info{State: status.Starting, Since: now}
+				s.info = status.Info{State: status.Starting, Since: now, LastMessage: s.info.LastMessage}
 			}
+			s.queued, s.pendingPrompt = false, ""
 			s.missing, s.dead, s.proc = false, false, nil
 			d.adoptPane(s, p)
 			if ps, ok := byPane[p.PID]; ok {
@@ -326,8 +334,11 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams) (rpc.NewResult
 		return rpc.NewResult{}, fmt.Errorf("directory %q is not absolute", p.Cwd)
 	}
 	cwd = filepath.Clean(cwd)
-	if fi, err := os.Stat(cwd); err != nil || !fi.IsDir() {
+	switch statDir(cwd) {
+	case dirMissing:
 		return rpc.NewResult{}, fmt.Errorf("directory %q does not exist", cwd)
+	case dirUnavailable:
+		return rpc.NewResult{}, fmt.Errorf("directory %q is not responding (a hung mount?)", cwd)
 	}
 	name := strings.TrimSpace(p.Name)
 	if name == "" {
@@ -364,7 +375,7 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams) (rpc.NewResult
 			d.log.Printf("record trust flag of %s: %v", short(id), err)
 		}
 	}
-	if err := d.launchWindow(ctx, s); err != nil {
+	if err := d.launchWindow(ctx, s, d.launchSpec(s, "")); err != nil {
 		if derr := d.st.DeleteSession(ctx, id); derr != nil {
 			d.log.Printf("drop failed session %s: %v", short(id), derr)
 		}
@@ -393,10 +404,12 @@ func (d *Daemon) checkClaude() error {
 }
 
 // launchSpec builds the claude command for s: --resume when a transcript
-// exists (the conversation has started), else --session-id. The model and
-// permission mode recorded at creation are kept; the rest of the profile
-// comes from the current config.
-func (d *Daemon) launchSpec(s *session) claude.LaunchSpec {
+// exists (the conversation has started), else --session-id. prompt is
+// passed as the positional prompt of a resumed conversation only (a fresh
+// --session-id start has nothing to continue). The model and permission
+// mode recorded at creation are kept; the rest of the profile comes from
+// the current config.
+func (d *Daemon) launchSpec(s *session, prompt string) claude.LaunchSpec {
 	prof := d.cfg.Profile(s.rec.Profile)
 	prof.Model = s.rec.Model
 	prof.PermissionMode = s.rec.PermissionMode
@@ -404,15 +417,17 @@ func (d *Daemon) launchSpec(s *session) claude.LaunchSpec {
 	spec := claude.LaunchSpec{Bin: d.claudeBin, UUID: s.rec.ClaudeSessionID, Name: s.rec.Name, Profile: prof}
 	if path, ok := claude.FindTranscript(d.p.ClaudeHome, s.rec.ClaudeSessionID); ok {
 		spec.Resume = true
+		spec.Prompt = prompt
 		s.rec.TranscriptPath = path
 	}
 	return spec
 }
 
-// launchWindow creates s's hidden home window running claude directly as
-// the pane command, pre-sized to the slot, with @adhoc_sid on the pane.
-func (d *Daemon) launchWindow(ctx context.Context, s *session) error {
-	argv := claude.Command(d.launchSpec(s))
+// launchWindow creates s's hidden home window running claude (spec, see
+// launchSpec) directly as the pane command, pre-sized to the slot, with
+// @adhoc_sid on the pane.
+func (d *Daemon) launchWindow(ctx context.Context, s *session, spec claude.LaunchSpec) error {
+	argv := claude.Command(spec)
 	pane, win, err := d.tm.NewWindow(ctx, tmux.WindowOpts{
 		Session:  d.lay.session,
 		Name:     "s-" + short(s.rec.ID),
@@ -447,19 +462,27 @@ func (d *Daemon) launchWindow(ctx context.Context, s *session) error {
 	return nil
 }
 
-// show puts s in the slot and focuses it. A session without a pane (the
-// tmux server restarted) is not started by showing it: browsing must not
-// launch claude for every session passed over (auto-restore is v0.3). It
-// starts again only on an explicit resume.
+// show puts s in the slot and focuses it. A suspended session (or one
+// queued by the restore) is started first: the restore policy defers it to
+// its first view (spec §6.7). Any other session without a pane (its window
+// was closed, its cwd is gone) is not started by showing it; it starts
+// again only on an explicit resume.
 func (d *Daemon) show(ctx context.Context, s *session) error {
 	if s.missing {
-		err := fmt.Errorf("session %q is not running; resume it with Enter in the sidebar or 'adhoc resume %s'", s.rec.Name, short(s.rec.ID))
-		d.flash(ctx, err.Error())
-		return err
+		if !awaitingLaunch(s) {
+			err := fmt.Errorf("session %q is not running; resume it with Enter in the sidebar or 'adhoc resume %s'", s.rec.Name, short(s.rec.ID))
+			d.flash(ctx, err.Error())
+			return err
+		}
+		if _, err := d.ensureRunning(ctx, s, ""); err != nil {
+			d.flash(ctx, err.Error())
+			return err
+		}
 	}
 	if err := d.putInSlot(ctx, s.rec.PaneID, true); err != nil {
 		return err
 	}
+	d.recordShown(ctx, s)
 	if next := status.MarkSeen(s.info); !next.Equal(s.info) {
 		s.info = next
 		d.save(ctx, s)
@@ -469,12 +492,13 @@ func (d *Daemon) show(ctx context.Context, s *session) error {
 
 // step shows the session delta places from the shown one in stable order,
 // wrapping around; with nothing shown, next starts at the first and prev
-// at the last. Sessions without a pane are skipped (see show).
+// at the last. Sessions without a pane are skipped unless show starts them
+// (suspended or queued, see show).
 func (d *Daemon) step(ctx context.Context, delta int) error {
 	var ids []string
 	byID := map[string]*session{}
 	for _, s := range d.sessions {
-		if !s.missing {
+		if !s.missing || awaitingLaunch(s) {
 			ids = append(ids, s.rec.ID)
 			byID[s.rec.ID] = s
 		}
@@ -520,14 +544,16 @@ func (d *Daemon) jump(ctx context.Context, index int) error {
 }
 
 // attentionOrder lists sessions needing the user: needs_input first, then
-// unread done, each oldest Since first (spec §6.8 M-u).
+// unread results (done, or suspended by a restore before they were seen),
+// each oldest Since first (spec §6.8 M-u). Moving onto a suspended one
+// starts it (show).
 func attentionOrder(views []rpc.SessionView) []string {
 	var needs, done []rpc.SessionView
 	for _, v := range views {
 		switch {
 		case v.State == string(status.NeedsInput):
 			needs = append(needs, v)
-		case v.State == string(status.Done) && v.Unread:
+		case v.Unread && (v.State == string(status.Done) || v.State == string(status.Suspended)):
 			done = append(done, v)
 		}
 	}
@@ -599,6 +625,8 @@ func (d *Daemon) kill(ctx context.Context, id string) error {
 		}
 	}
 	s.rec.DesiredState = store.DesiredArchived
+	d.deleteKV(ctx, kvRestorePrefix+s.rec.ID)
+	d.deleteKV(ctx, kvInterruptedPrefix+s.rec.ID)
 	d.save(ctx, s)
 	for i, x := range d.sessions {
 		if x == s {
@@ -630,37 +658,13 @@ func (d *Daemon) resumeByID(ctx context.Context, id string) error {
 }
 
 // resume restarts claude for an exited session in place (respawn-pane -k
-// keeps the pane id and @adhoc_sid) or, when the pane is gone, in a new
-// home window, then shows it. A running session is left alone.
+// keeps the pane id and @adhoc_sid) or, when the pane is gone (a suspended
+// session, a closed window), in a new home window, then shows it (see
+// ensureRunning). A running session is only shown.
 func (d *Daemon) resume(ctx context.Context, s *session) error {
-	if s.missing || s.dead {
-		if err := d.checkClaude(); err != nil {
-			return err
-		}
+	if _, err := d.ensureRunning(ctx, s, ""); err != nil {
+		return err
 	}
-	switch {
-	case s.missing:
-		if err := d.launchWindow(ctx, s); err != nil {
-			return err
-		}
-	case s.dead:
-		argv := claude.Command(d.launchSpec(s))
-		if _, err := d.tm.Run(ctx, "respawn-pane", "-k", "-t", s.rec.PaneID, "-c", tmux.ArgLiteral(s.rec.Cwd),
-			"-e", "ADHOC_SID="+s.rec.ID, claude.ShellQuote(argv)); err != nil {
-			return fmt.Errorf("respawn session: %w", err)
-		}
-		s.dead = false
-		delete(d.nudged, s.rec.PaneID)
-	default:
-		return d.show(ctx, s)
-	}
-	s.rec.LaunchCount++
-	s.rec.DesiredState = store.DesiredRunning
-	s.rec.ClaudePID = 0
-	s.proc = nil
-	s.info = status.Info{State: status.Starting, Since: time.Now()}
-	d.save(ctx, s)
-	d.log.Printf("session %s resumed (launch %d, transcript %v)", short(s.rec.ID), s.rec.LaunchCount, s.rec.TranscriptPath != "")
 	return d.show(ctx, s)
 }
 

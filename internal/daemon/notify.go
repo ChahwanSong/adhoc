@@ -124,7 +124,8 @@ func (d *Daemon) commit(ctx context.Context, s *session, before persisted, sourc
 	if prev.State == next.State && prev.Detail == next.Detail {
 		return
 	}
-	if source != sourceHook {
+	d.noteInterrupted(ctx, s, prev, next)
+	if source != sourceHook && source != sourceRestore {
 		detail := string(next.State)
 		if next.Detail != "" {
 			detail += ": " + next.Detail

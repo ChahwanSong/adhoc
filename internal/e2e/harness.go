@@ -81,6 +81,7 @@ type Harness struct {
 	OuterPane   string // the pane running the launcher / tmux client
 
 	launchEnv []string
+	config    string // extra config.toml text (WithConfig)
 	keepTMUX  bool
 	claudeBin string // ADHOC_CLAUDE (default: the fakeclaude build)
 }
@@ -91,6 +92,12 @@ type Option func(*Harness)
 // WithLaunchEnv adds KEY=VALUE entries to the launcher's environment.
 func WithLaunchEnv(kv ...string) Option {
 	return func(h *Harness) { h.launchEnv = append(h.launchEnv, kv...) }
+}
+
+// WithConfig appends TOML text (whole tables, e.g. "[claude]\n...") to the
+// harness config.toml, which holds only [env] passthrough otherwise.
+func WithConfig(toml string) Option {
+	return func(h *Harness) { h.config += "\n" + toml }
 }
 
 // WithClaude runs sessions with bin instead of the plain fakeclaude build
@@ -142,7 +149,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 			t.Fatal(err)
 		}
 	}
-	h.writeFile(filepath.Join(h.AdhocHome, "config", "config.toml"), "[env]\npassthrough = [\"FAKECLAUDE_*\"]\n")
+	h.writeFile(filepath.Join(h.AdhocHome, "config", "config.toml"), "[env]\npassthrough = [\"FAKECLAUDE_*\"]\n"+h.config)
 	// Trust the work dir in fakeclaude's claude.json so the new-session
 	// form does not ask (adhoc only reads this file).
 	trust, _ := json.Marshal(map[string]any{"projects": map[string]any{h.Work: map[string]any{"hasTrustDialogAccepted": true}}})
@@ -425,6 +432,24 @@ func (h *Harness) Reattach() {
 	h.WaitAttached()
 }
 
+// KillInner simulates a reboot or WSL shutdown: the inner tmux server dies
+// with every process in it (claude sessions, the daemon), so the attached
+// client in the outer pane exits too. It waits until every process of the
+// test is gone; the store and claude's files survive.
+func (h *Harness) KillInner() {
+	h.t.Helper()
+	killServer(h.t, h.Inner)
+	h.WaitFor("the inner server to die", 10*time.Second, func() bool {
+		ctx, cancel := h.ctx()
+		defer cancel()
+		return !h.Inner.HasServer(ctx)
+	})
+	h.WaitFor("the attached client to exit", 10*time.Second, h.OuterDead)
+	h.WaitFor("every adhoc and fakeclaude process to exit", 15*time.Second, func() bool {
+		return len(h.ourProcs()) == 0
+	})
+}
+
 // Panes lists the inner server's panes.
 func (h *Harness) Panes() []tmux.Pane {
 	h.t.Helper()
@@ -465,7 +490,11 @@ type Start struct {
 	HasClaudeEnv bool     `json:"hasClaudeEnv"`
 	ClaudeEnv    []string `json:"claudeEnv"`
 	AdhocSid     string   `json:"adhocSid"`
+	TS           int64    `json:"ts"` // start time, Unix nanoseconds
 }
+
+// Time is when the process started.
+func (s Start) Time() time.Time { return time.Unix(0, s.TS) }
 
 // Starts reads every fakeclaude start so far.
 func (h *Harness) Starts() []Start {

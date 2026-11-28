@@ -42,3 +42,26 @@ func TestSessionViewJSONBackwardCompatible(t *testing.T) {
 		t.Errorf("round trip = %+v, want %+v", back, full)
 	}
 }
+
+// A v0.3 snapshot carries Restore only while a restore runs, so v0.2 peers
+// see the same JSON as before; a v0.2 snapshot decodes with Restore nil.
+func TestSnapshotRestoreOptional(t *testing.T) {
+	b, err := json.Marshal(Snapshot{Version: "v"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"restore"`) {
+		t.Errorf("nil Restore not omitted: %s", b)
+	}
+	var back Snapshot
+	if err := json.Unmarshal(b, &back); err != nil || back.Restore != nil {
+		t.Errorf("decode = %+v, %v", back, err)
+	}
+	b, err = json.Marshal(Snapshot{Restore: &RestoreStatus{Running: true, Done: 1, Total: 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"restore":{"running":true,"done":1,"total":3}`) {
+		t.Errorf("restore JSON = %s", b)
+	}
+}

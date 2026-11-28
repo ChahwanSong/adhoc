@@ -6,10 +6,11 @@
 //
 // Files: daemon.go (New/Run, wiring, loops, rpc.Handler), layout.go (main
 // window build/repair, placeholder swap chain, resize sync), sessions.go
-// (session lifecycle operations), hooks.go (hook.ingest, spool replay,
-// /clear re-key, event log), screen.go (screen fallback, trust
-// auto-answer), notify.go (commit of status changes, notifications, border
-// labels).
+// (session lifecycle operations), restore.go (restore reconciler after a
+// restart, ensureRunning, last shown session), hooks.go (hook.ingest,
+// spool replay, /clear re-key, event log), screen.go (screen fallback,
+// trust auto-answer), notify.go (commit of status changes, notifications,
+// border labels).
 //
 // Concurrency: d.mu serialises every tmux mutation and all in-memory state;
 // RPC handlers, the status loop, the hook ingest worker and the screen
@@ -108,6 +109,9 @@ type Daemon struct {
 	lastErr  string              // last logged tick error (deduplicated)
 	labels   map[string]string   // pane id -> last @adhoc_label written
 
+	rs        restoreState // restore reconciler (restore.go)
+	lastShown string       // id of the session last put in the slot (kvLastShown)
+
 	unmatched   int  // hook events that matched no session (debug log)
 	foreign     int  // hook events of a claude running inside a session (dropped)
 	eventsAdded int  // event rows inserted (prune cadence)
@@ -139,6 +143,11 @@ type session struct {
 	// dialog; trustLaunch is the launch (LaunchCount) last answered.
 	trust       bool
 	trustLaunch int
+	// queued: planned for a restore launch that has not happened yet;
+	// pendingPrompt is the resume prompt that launch passes (also when the
+	// user shows the session first).
+	queued        bool
+	pendingPrompt string
 }
 
 var _ rpc.Handler = (*Daemon)(nil)
@@ -237,6 +246,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 	wg.Go(func() { d.ingestLoop(ctx) })
 	wg.Go(func() { d.screenLoop(ctx) })
 	wg.Go(func() { d.notifyLoop(ctx) })
+	wg.Go(func() {
+		if _, err := d.restore(ctx); err != nil && ctx.Err() == nil {
+			d.log.Printf("restore: %v", err)
+		}
+	})
 
 	serveErr := rpc.Serve(ctx, d.p.CtlSocket, d)
 	if serveErr != nil {
@@ -255,10 +269,13 @@ func (d *Daemon) Run(ctx context.Context) error {
 	return nil
 }
 
-// startup loads the store, repairs the layout, reconciles every session
-// with the live panes (spec §5.1: the mapping is rebuilt from @adhoc_sid)
-// and replays the hook spool (events `adhoc hook` could not deliver while
-// no daemon answered) in TS order.
+// startup loads the store, repairs the layout, plans the restore of
+// sessions that lost their pane (restore.go; before observe, which would
+// overwrite the stored status the plan classifies by), reconciles every
+// session with the live panes (spec §5.1: the mapping is rebuilt from
+// @adhoc_sid) and replays the hook spool (events `adhoc hook` could not
+// deliver while no daemon answered) in TS order. The planned launches run
+// later, from restore.
 func (d *Daemon) startup(ctx context.Context) error {
 	recs, err := d.st.ListSessions(ctx, false)
 	if err != nil {
@@ -295,9 +312,11 @@ func (d *Daemon) startup(ctx context.Context) error {
 		d.sessions = append(d.sessions, s)
 	}
 	d.sortSessions()
+	d.loadLastShown(ctx)
 	if err := d.ensureLayout(ctx); err != nil {
 		return err
 	}
+	d.planRestore(ctx)
 	procs, _ := claude.ReadSessionsDir(d.sessionsDir())
 	d.observe(ctx, procs)
 	d.syncSizes(ctx)
@@ -474,6 +493,10 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 		return nil, d.enqueueHook(ctx, params)
 	case rpc.MethodSessionEvents:
 		return d.sessionEvents(ctx, params)
+	case rpc.MethodDaemonRestoreStatus:
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.rs.status(), nil
 	case rpc.MethodDaemonShutdown:
 		d.mu.Lock()
 		stop := d.stop
@@ -667,13 +690,18 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 	for st, n := range status.Counts(infos) {
 		counts[string(st)] = n
 	}
-	return rpc.Snapshot{
+	snap := rpc.Snapshot{
 		Version:  d.version,
 		Shown:    shown,
 		Focus:    d.focus,
 		Sessions: views,
 		Counts:   counts,
 	}
+	if d.rs.running {
+		rst := d.rs.status()
+		snap.Restore = &rst
+	}
+	return snap
 }
 
 // syncGlobals writes @adhoc_status (status-right counters) and

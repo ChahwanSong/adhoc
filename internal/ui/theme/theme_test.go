@@ -33,7 +33,7 @@ func TestTmuxColorsAreHex(t *testing.T) {
 func TestASCIIIconsArePure(t *testing.T) {
 	ic := IconSet("ascii")
 	b := ic.Border
-	all := append([]string{ic.NeedsInput, ic.Done, ic.Error, ic.Idle, ic.Exited, ic.Starting,
+	all := append([]string{ic.NeedsInput, ic.Done, ic.Error, ic.Idle, ic.Exited, ic.Starting, ic.Suspended,
 		ic.Busy, ic.Bar, ic.Ellipsis, ic.Dot, ic.Subagent, b.Top, b.Bottom, b.Left, b.Right,
 		b.TopLeft, b.TopRight, b.BottomLeft, b.BottomRight}, ic.Working...)
 	for _, s := range all {

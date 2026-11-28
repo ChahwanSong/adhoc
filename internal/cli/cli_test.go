@@ -18,6 +18,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/ChahwanSong/adhoc/internal/config"
+	"github.com/ChahwanSong/adhoc/internal/doctor"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/testutil"
 )
@@ -364,25 +365,37 @@ func TestProfileNames(t *testing.T) {
 }
 
 func TestWSLWarning(t *testing.T) {
-	if msg := wslWarning(func(string) string { return "" }); msg != "" {
+	files := map[string]string{"/proc/version": "Linux version 6.8.0-49-generic"}
+	vars := map[string]string{}
+	env := doctor.Env{
+		Getenv: func(k string) string { return vars[k] },
+		ReadFile: func(name string) ([]byte, error) {
+			if s, ok := files[name]; ok {
+				return []byte(s), nil
+			}
+			return nil, os.ErrNotExist
+		},
+		Glob: func(string) ([]string, error) { return nil, nil },
+	}
+	if msg := wslWarning(env); msg != "" {
 		t.Errorf("non-WSL warned: %q", msg)
 	}
-	dir := t.TempDir()
-	write := func(name, body string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
+	files["/proc/version"] = "Linux version 6.6.87.2-microsoft-standard-WSL2"
+	vars[doctor.EnvWSLConfig] = "/w/.wslconfig"
+	for body, warn := range map[string]bool{
+		"[general]\n instanceIdleTimeout = -1 # keep alive\n": false,
+		"[general]\ninstanceIdleTimeout=60000\n":              true,
+		"[general]\n# instanceIdleTimeout=-1\n":               true,
+		"[wsl2]\ninstanceIdleTimeout=-1\n":                    true,
+	} {
+		files["/w/.wslconfig"] = body
+		if msg := wslWarning(env); (msg != "") != warn || (warn && !strings.Contains(msg, "adhoc setup-wsl")) {
+			t.Errorf("%q: warning %q", body, msg)
 		}
-		return p
 	}
-	if !hasIdleTimeoutOff(write("a", "[general]\n instanceIdleTimeout = -1 # keep alive\n")) {
-		t.Error("instanceIdleTimeout=-1 not detected")
-	}
-	if hasIdleTimeoutOff(write("b", "[general]\ninstanceIdleTimeout=60000\n")) {
-		t.Error("60000 taken for -1")
-	}
-	if hasIdleTimeoutOff(write("c", "# instanceIdleTimeout=-1\n")) {
-		t.Error("commented line taken")
+	delete(files, "/w/.wslconfig")
+	if msg := wslWarning(env); msg == "" {
+		t.Error("missing .wslconfig did not warn")
 	}
 }
 

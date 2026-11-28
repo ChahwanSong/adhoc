@@ -191,7 +191,9 @@ func TestSpoolReplay(t *testing.T) {
 
 	// Hooks fired while no daemon answered, appended in arrival order
 	// (async hooks finish out of order).
-	base := time.Now()
+	// In the past: the live event below must be newer than the spooled Stop,
+	// or it is folded in as a late (reordered) hook.
+	base := time.Now().Add(-time.Second)
 	at := func(ms int) int64 { return base.Add(time.Duration(ms) * time.Millisecond).UnixNano() }
 	for _, ev := range []hook.Event{
 		{Event: hook.PreToolUse, TS: at(10), SID: a, ToolName: "Agent"},

@@ -53,6 +53,12 @@ const (
 	// on the main window, so the slot's top border names the shown session
 	// and its state. Like OptTitle, '#' in it is doubled.
 	OptLabel = "@adhoc_label"
+	// OptRestored (global) is set once a daemon has reconciled the stored
+	// sessions with this server (the restore plan). Server options die with
+	// the server, so a daemon that finds it set is a respawn on a live server
+	// (crash, upgrade) and must not relaunch claude for sessions without a
+	// pane: their window was closed while the server lived.
+	OptRestored = "@adhoc_restored"
 )
 
 // Values of OptRole.
@@ -142,16 +148,22 @@ func (c *Client) Batch(ctx context.Context, cmds ...[]string) (string, error) {
 // '#' stops "#S", "#{...}" and "#(...)" from expanding, and the draw stage
 // shows "##[" as a literal "#[" instead of applying a style.
 //
-// For values that are expanded but never drawn (shell commands, -c start
-// directories) use ArgLiteral: tmux keeps a '#' run before '[' unchanged during
-// expansion, so FormatLiteral would turn "a#[b" into "a##[b" there.
+// For values that are expanded but never drawn (the display-popup shell
+// command, -c start directories) use ArgLiteral: tmux keeps a '#' run before
+// '[' unchanged during expansion, so FormatLiteral would turn "a#[b" into
+// "a##[b" there.
 func FormatLiteral(s string) string { return strings.ReplaceAll(s, "#", "##") }
 
 // ArgLiteral escapes s for a tmux argument that tmux format-expands but does
-// not draw: the shell command of display-popup / new-window / respawn-pane and
-// the -c start directory. Expansion of the result yields s exactly, and no
-// "#(...)" in s is ever run (verified against tmux 3.4: "##" -> "#", while a
-// run of '#' followed by '[' is passed through unchanged).
+// not draw: the shell command of display-popup and the -c start directory.
+// Expansion of the result yields s exactly, and no "#(...)" in s is ever run
+// (verified against tmux 3.4: "##" -> "#", while a run of '#' followed by
+// '[' is passed through unchanged).
+//
+// The shell command of new-window and respawn-pane is NOT format-expanded
+// (verified on tmux 3.4: "#{session_name}", "#(echo x)" and "##" reach the
+// shell literally), so it must be passed as is: ArgLiteral there would
+// double every '#' in a session name or the resume prompt.
 func ArgLiteral(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + 8)

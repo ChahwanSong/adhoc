@@ -151,6 +151,37 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
+// ErrSchemaMismatch is returned by OpenReadOnly for a database written by
+// another schema version (an older one needs migrating, which only Open
+// does).
+var ErrSchemaMismatch = errors.New("store: database schema differs from this adhoc")
+
+// OpenReadOnly opens the existing database at path without writing to it:
+// no migration, no journal mode change and no write lock (for read-only
+// tools such as doctor). It fails with ErrSchemaMismatch when the database's
+// schema version is not this binary's.
+func OpenReadOnly(path string) (*Store, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	dsn := (&url.URL{Scheme: "file", Path: abs}).String() + "?mode=ro&_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("store: open %s: %w", abs, err)
+	}
+	var cur int
+	if err := db.QueryRowContext(context.Background(), `SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&cur); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: open %s read-only: %w", abs, err)
+	}
+	if cur != len(migrations) {
+		db.Close()
+		return nil, fmt.Errorf("%w (database version %d, this adhoc %d)", ErrSchemaMismatch, cur, len(migrations))
+	}
+	return &Store{db: db}, nil
+}
+
 func (s *Store) migrate(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -310,6 +341,14 @@ func (s *Store) GetKV(ctx context.Context, k string) (string, error) {
 		return "", fmt.Errorf("store: get %q: %w", k, err)
 	}
 	return v, nil
+}
+
+// DeleteKV removes k. Removing an absent key is not an error.
+func (s *Store) DeleteKV(ctx context.Context, k string) error {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM kv WHERE k = ?", k); err != nil {
+		return fmt.Errorf("store: delete %q: %w", k, err)
+	}
+	return nil
 }
 
 // sessionArgs returns the values of sessionCols[1:] (everything but id).

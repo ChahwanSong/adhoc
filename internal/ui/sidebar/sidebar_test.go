@@ -306,6 +306,88 @@ func TestHeaderIdleExcludesExited(t *testing.T) {
 	}
 }
 
+// TestSuspendedAndRestoreBadge: a suspended session shows the pause icon
+// and "suspended", the idle header counts it apart, and a running restore
+// adds "restoring n/m" to the header (just "n/m" when narrow). Enter on a
+// suspended row resumes it.
+func TestSuspendedAndRestoreBadge(t *testing.T) {
+	th := theme.ByName("")
+	for _, kind := range []string{"unicode", "ascii"} {
+		ic := theme.IconSet(kind)
+		s := rpc.Snapshot{
+			Sessions: []rpc.SessionView{
+				{ID: "a", Name: "alpha", State: "idle", Index: 1},
+				{ID: "b", Name: "beta", State: "suspended", Dead: true, Index: 2, Cwd: "/w"},
+				{ID: "c", Name: "gamma", State: "restoring", Detail: "queued", Dead: true, Index: 3},
+			},
+			Counts: map[string]int{"idle": 1, "suspended": 1, "restoring": 1},
+		}
+		out := plain(Render(s, 0, 34, 30, th, ic, 0))
+		lines := strings.Split(out, "\n")
+		head := strings.Join(lines[:3], "\n")
+		if !strings.Contains(head, ic.Suspended+"1") || !strings.Contains(head, ic.Idle+"2") {
+			t.Errorf("%s header = %q, want %s1 and %s2", kind, head, ic.Suspended, ic.Idle)
+		}
+		if !strings.Contains(out, ic.Suspended+" beta") {
+			t.Errorf("%s suspended row missing:\n%s", kind, out)
+		}
+		// The word repeats the unicode pause icon: only ascii rows and the
+		// selected row spell it out.
+		if got := strings.Contains(out, "suspended"); got != ic.ASCII {
+			t.Errorf("%s unselected suspended row says suspended = %v:\n%s", kind, got, out)
+		}
+		if sel := plain(Render(s, 1, 34, 30, th, ic, 0)); !strings.Contains(sel, "/w · suspended") && !strings.Contains(sel, "/w - suspended") {
+			t.Errorf("%s selected suspended row lacks the state word:\n%s", kind, sel)
+		}
+		// An unread suspended session (a result the restore suspended before
+		// the user saw it) is in the attention strip, as a done chip.
+		s.Sessions[1].Unread = true
+		uout := strings.Split(plain(Render(s, 0, 34, 30, th, ic, 0)), "\n")
+		if strip := uout[3]; !strings.Contains(strip, ic.Done+" beta") {
+			t.Errorf("%s attention strip lacks the unread suspended session: %q", kind, strip)
+		}
+		s.Sessions[1].Unread = false
+		if !strings.Contains(out, "queued") {
+			t.Errorf("%s queued detail missing:\n%s", kind, out)
+		}
+		if strings.Contains(out, "restoring 1/3") {
+			t.Errorf("%s badge without a running restore", kind)
+		}
+		s.Restore = &rpc.RestoreStatus{Running: true, Done: 1, Total: 3}
+		head = strings.Join(strings.Split(plain(Render(s, 0, 34, 30, th, ic, 0)), "\n")[:3], "\n")
+		if !strings.Contains(head, "adhoc restoring 1/3") {
+			t.Errorf("%s header while restoring = %q", kind, head)
+		}
+		for _, w := range []int{34, 22, 14, 8} {
+			for _, l := range strings.Split(plain(Render(s, 0, w, 30, th, ic, 0)), "\n") {
+				if lipgloss.Width(l) > w {
+					t.Errorf("%s width %d: line %q is %d wide", kind, w, l, lipgloss.Width(l))
+				}
+			}
+		}
+		narrow := strings.Split(plain(Render(s, 0, 16, 30, th, ic, 0)), "\n")[1]
+		if !strings.Contains(narrow, "adhoc 1/3") {
+			t.Errorf("%s narrow header = %q, want the short badge", kind, narrow)
+		}
+	}
+
+	var got []string
+	srv := fakeDaemon(t, func(method string) { got = append(got, method) })
+	m := New(srv, th, theme.IconSet(""), 34).(*model)
+	snap := sampleSnapshot()
+	snap.Sessions[2].State, snap.Sessions[2].Dead = "suspended", true
+	m.apply(snap)
+	m.move(2)
+	if cmd := m.key(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd != nil {
+		if msg := cmd(); msg != nil {
+			t.Fatalf("enter: %+v", msg)
+		}
+	}
+	if strings.Join(got, ",") != rpc.MethodSessionResume {
+		t.Errorf("enter on a suspended row called %v, want resume", got)
+	}
+}
+
 // TestViewBeforeFirstSnapshot: before the daemon's first snapshot the
 // sidebar draws one short line, not a full-width frame or a reconnect
 // banner.
@@ -414,7 +496,14 @@ func TestPopupCommandSurvivesFormatExpansion(t *testing.T) {
 	if _, err := tm("new-session", "-d", "-s", "p", "sleep 30"); err != nil {
 		t.Fatalf("start tmux: %v", err)
 	}
-	t.Cleanup(func() { _, _ = tm("kill-server") })
+	t.Cleanup(func() {
+		// tmux 3.4 does not always unlink the socket on kill-server.
+		path, _ := tm("display-message", "-p", "#{socket_path}")
+		_, _ = tm("kill-server")
+		if strings.HasSuffix(path, "/"+sock) {
+			_ = os.Remove(path)
+		}
+	})
 	got, err := tm("display-message", "-p", cmd)
 	if err != nil {
 		t.Fatalf("expand: %v", err)

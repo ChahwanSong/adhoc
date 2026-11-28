@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -36,8 +37,15 @@ func TestDefaultConfig(t *testing.T) {
 	if c.Claude.StaggerRestoreSeconds != 2 {
 		t.Errorf("StaggerRestoreSeconds = %v", c.Claude.StaggerRestoreSeconds)
 	}
-	if c.Claude.ResumePrompt == "" {
-		t.Error("ResumePrompt empty")
+	// The exact text is a plan v0.3 Global Constraint; tests elsewhere compare
+	// against the constant, so pin it here.
+	const planPrompt = "시스템 재시작으로 이전 프로세스가 중단되었습니다. 중단 직전에 하던 작업과 git status, 중간 산출물을 확인하고, " +
+		"중단된 단계가 실제로 완료됐는지 검증한 뒤 이어서 진행하세요. 이미 완료된 단계는 반복하지 마세요."
+	if c.Claude.ResumePrompt != planPrompt || DefaultResumePrompt != planPrompt {
+		t.Errorf("ResumePrompt = %q, want the plan's text", c.Claude.ResumePrompt)
+	}
+	if c.Claude.Restore != RestoreActive {
+		t.Errorf("Restore = %q, want %q", c.Claude.Restore, RestoreActive)
 	}
 	if !c.Notify.Bell || c.Notify.OSC777 || c.Notify.WindowsToast {
 		t.Errorf("Notify = %+v", c.Notify)
@@ -165,6 +173,26 @@ theme = ""
 	}
 	if c.Claude.Binary != "claude" || c.Claude.StaggerRestoreSeconds != 0 || c.UI.Icons != "unicode" || c.UI.Theme != "tokyonight" {
 		t.Errorf("not normalized: %+v %+v", c.Claude, c.UI)
+	}
+}
+
+func TestLoadRestorePolicy(t *testing.T) {
+	for in, want := range map[string]string{
+		"active": RestoreActive, "all": RestoreAll, "none": RestoreNone,
+		" ALL ": RestoreAll, "lazy": RestoreActive, "": RestoreActive,
+	} {
+		c, err := Load(writeConfig(t, fmt.Sprintf("[claude]\nrestore = %q\nresume_prompt = \"\"\n", in)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Claude.Restore != want {
+			t.Errorf("restore = %q -> %q, want %q", in, c.Claude.Restore, want)
+		}
+		// An empty resume prompt is kept: interrupted sessions then resume
+		// without one.
+		if c.Claude.ResumePrompt != "" {
+			t.Errorf("resume_prompt \"\" -> %q", c.Claude.ResumePrompt)
+		}
 	}
 }
 

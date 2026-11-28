@@ -23,6 +23,10 @@ const (
 	Error      State = "error"
 	Exited     State = "exited"
 	Restoring  State = "restoring"
+	// Suspended: restored after a restart under the "active" or "none"
+	// policy without a process; claude starts when the session is first
+	// shown (or resumed).
+	Suspended State = "suspended"
 )
 
 // Info is the derived status of one session. Since is the time State last
@@ -82,9 +86,10 @@ func (a Info) Equal(b Info) bool {
 }
 
 // Attention reports whether the session needs the user: NeedsInput, or a
-// Done turn not yet seen (the M-u / attention strip set, spec §6.8).
+// result not yet seen: a Done turn, or one a restore suspended before the
+// user looked (the M-u / attention strip set, spec §6.8).
 func (a Info) Attention() bool {
-	return a.State == NeedsInput || (a.State == Done && a.Unread)
+	return a.State == NeedsInput || (a.Unread && (a.State == Done || a.State == Suspended))
 }
 
 // ApplyProc folds a sessions-json observation into prev: "busy" -> Working;
