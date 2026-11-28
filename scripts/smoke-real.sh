@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# Smoke test against the REAL claude CLI (optional; costs a few haiku tokens).
+#
+# It starts an isolated adhoc (own ADHOC_HOME, tmux socket adhoc-smoke-*),
+# creates one session with a haiku profile in this repository, asks it to
+# reply "OK", waits for working -> done/idle via `adhoc list --json`, prints
+# PASS and kills its own tmux server. It never touches the socket "adhoc" or
+# the default tmux server, and never answers claude dialogs: a trust or
+# settings dialog fails the test, because accepting one would write to
+# ~/.claude.json. The session directory must already be trusted in claude:
+# either trusted itself, or a non-git directory under a trusted one (claude
+# does not look above a git root, so a repository or worktree under a
+# trusted parent still asks).
+#
+# Usage: scripts/smoke-real.sh
+# Environment:
+#   ADHOC_BIN          adhoc binary (default: <repo>/bin/adhoc; run `make build`)
+#   SMOKE_CWD          session directory (default: the repository root; see above)
+#   SMOKE_TIMEOUT      seconds to wait for the reply (default: 120)
+#   SMOKE_KEEP=1       keep the temp ADHOC_HOME (logs, db) after the run
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+adhoc=${ADHOC_BIN:-"$root/bin/adhoc"}
+cwd=${SMOKE_CWD:-"$root"}
+reply_timeout=${SMOKE_TIMEOUT:-120}
+name=smoke
+prompt="Reply with the single word OK"
+
+log() { printf 'smoke: %s\n' "$*"; }
+fail() {
+	printf 'smoke: FAIL: %s\n' "$*" >&2
+	if [[ -n ${pane:-} ]]; then
+		printf -- '--- session screen ---\n' >&2
+		tm capture-pane -p -t "$pane" >&2 || true
+		printf -- '----------------------\n' >&2
+	fi
+	exit 1
+}
+
+[[ -x $adhoc ]] || fail "adhoc binary not found at $adhoc (run 'make build' or set ADHOC_BIN)"
+command -v tmux >/dev/null || fail "tmux is not installed"
+command -v claude >/dev/null || fail "claude is not on PATH"
+command -v timeout >/dev/null || fail "timeout (coreutils) is required"
+[[ -d $cwd ]] || fail "session directory $cwd does not exist"
+if command -v jq >/dev/null; then
+	json_tool=jq
+elif command -v python3 >/dev/null; then
+	json_tool=python3
+else
+	fail "jq or python3 is required to read 'adhoc list --json'"
+fi
+
+socket="adhoc-smoke-$$-$RANDOM"
+[[ $socket == adhoc-smoke-* ]] || fail "refusing to use socket $socket"
+home=$(mktemp -d "${TMPDIR:-/tmp}/adhoc-smoke.XXXXXX")
+pane=""
+
+# Every tmux call names our socket and is killed if the server hangs.
+tm() { timeout -s KILL 5 tmux -L "$socket" "$@"; }
+
+cleanup() {
+	local rc=$? sock=""
+	if tm has-session 2>/dev/null; then
+		sock=$(tm display-message -p '#{socket_path}' 2>/dev/null || true)
+		tm kill-server 2>/dev/null || true
+	fi
+	# tmux 3.4 does not always unlink its socket on kill-server.
+	if [[ -n $sock && $sock == */"$socket" ]]; then
+		rm -f "$sock"
+	fi
+	if [[ ${SMOKE_KEEP:-0} == 1 || $rc -ne 0 ]]; then
+		log "kept ADHOC_HOME at $home"
+	else
+		rm -rf "$home"
+	fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# Isolate adhoc. Real claude and the real ~/.claude (read-only for adhoc) are
+# used on purpose, so drop overrides a developer may have exported for e2e.
+export ADHOC_HOME="$home" ADHOC_SOCKET="$socket"
+unset ADHOC_CONFIG ADHOC_CLAUDE ADHOC_CLAUDE_HOME TMUX TMUX_PANE
+
+mkdir -p "$home/config"
+cat >"$home/config/config.toml" <<'EOF'
+[profiles.smoke]
+model = "haiku"
+mcp = "none"
+EOF
+
+# session_field FIELD prints FIELD of the session named $name, or nothing.
+session_field() {
+	local out
+	out=$(timeout -s KILL 10 "$adhoc" list --json 2>/dev/null) || return 0
+	if [[ $json_tool == jq ]]; then
+		jq -r --arg n "$name" --arg f "$1" \
+			'(if type == "array" then . else .sessions // [] end)[] | select(.name == $n) | .[$f] // empty' <<<"$out" |
+			head -n 1
+	else
+		python3 -c '
+import json, sys
+d = json.loads(sys.argv[3])
+for s in (d if isinstance(d, list) else d.get("sessions") or []):
+    if s.get("name") == sys.argv[1]:
+        print(s.get(sys.argv[2], ""))
+        break
+' "$name" "$1" "$out"
+	fi
+}
+
+# wait_for SECONDS DESCRIPTION COMMAND... polls COMMAND every 250ms.
+wait_for() {
+	local secs=$1 what=$2
+	local deadline=$((SECONDS + secs))
+	shift 2
+	until "$@"; do
+		((SECONDS < deadline)) || fail "timed out after ${secs}s waiting for $what"
+		sleep 0.25
+	done
+}
+
+log "socket $socket, ADHOC_HOME $home"
+timeout -s KILL 30 "$adhoc" --no-attach || fail "adhoc --no-attach failed"
+tm has-session || fail "adhoc --no-attach did not start tmux server $socket"
+
+timeout -s KILL 30 "$adhoc" new --name "$name" --cwd "$cwd" --profile "$name" >/dev/null ||
+	fail "adhoc new failed"
+
+id=""
+have_id() {
+	id=$(session_field id)
+	[[ -n $id ]]
+}
+wait_for 10 "session '$name' in adhoc list" have_id
+log "session $id"
+
+have_pane() {
+	pane=$(tm list-panes -a -F '#{pane_id}|#{@adhoc_sid}' | awk -F'|' -v sid="$id" '$2 == sid { print $1; exit }')
+	[[ -n $pane ]]
+}
+wait_for 10 "pane with @adhoc_sid=$id" have_pane
+
+# Ready: the daemon reports idle (claude wrote its sessions file, so no
+# dialog is blocking) and the screen shows the prompt and has been quiet for
+# about a second (typing earlier can lose the Enter).
+last_screen=""
+quiet_since=$SECONDS
+ready() {
+	local screen state
+	screen=$(tm capture-pane -p -t "$pane") || return 1
+	case $screen in
+	*"Enter to confirm"* | *"Yes, I trust this folder"*)
+		fail "claude shows a dialog (trust or settings). Trust $cwd in claude once by hand, or set SMOKE_CWD to a trusted directory (a git repository is not covered by a trusted parent); this script never answers dialogs." ;;
+	esac
+	if [[ $screen != "$last_screen" ]]; then
+		last_screen=$screen
+		quiet_since=$SECONDS
+		return 1
+	fi
+	state=$(session_field state)
+	case $state in
+	exited) fail "claude exited before becoming ready ($(session_field detail))" ;;
+	idle) [[ $screen == *"❯"* ]] && ((SECONDS - quiet_since >= 1)) ;;
+	*) return 1 ;;
+	esac
+}
+wait_for 60 "claude ready screen" ready
+log "claude ready, sending prompt"
+
+tm send-keys -t "$pane" -l "$prompt"
+sleep 0.5
+tm send-keys -t "$pane" Enter
+
+saw_working=0
+replied() {
+	local state
+	state=$(session_field state)
+	case $state in
+	working) saw_working=1 ;;
+	done) return 0 ;; # done is only reached from working
+	idle) ((saw_working)) && return 0 ;;
+	needs_input) fail "session asks for input (permission or question); expected a plain reply" ;;
+	exited | error) fail "session ended up $state ($(session_field detail))" ;;
+	esac
+	return 1
+}
+wait_for "$reply_timeout" "working -> done/idle" replied
+
+# The prompt itself contains "OK", so look for claude's reply marker. The
+# marker glyph varies across claude versions, hence only a warning.
+screen=$(tm capture-pane -p -t "$pane" || true)
+if ! grep -Eq '^[●⏺][[:space:]]+OK' <<<"$screen"; then
+	log "warning: no '● OK' reply line on screen (state transitions were fine)"
+fi
+log "PASS"

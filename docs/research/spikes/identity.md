@@ -15,6 +15,7 @@ Things the design must handle:
 - **Collision check is per directory.** "Error: Session ID X is already in use." (exit 1) only checks the current directory's project folder.
 - **No transcript until the first prompt.** A session with no prompt yet can't be resumed.
 - **Trust is stored and inherited.** It lives at `~/.claude.json` `.projects[<abs path>].hasTrustDialogAccepted` and covers subfolders. The trust dialog's default choice is "No, exit".
+  - Correction (v0.1 review, claude 2.1.332): inheritance stops at the git root. Claude walks from the cwd up to the nearest directory with a `.git` dir or file (worktrees count) and no further; only outside a git repository does a trusted ancestor anywhere above cover the cwd. The proj2/sub result above came from a non-git directory.
 - **pane_title shows no busy/idle state.** It is "✳ <name>" all the time.
 - **Better status fallback.** `~/.claude/sessions/<pid>.json` has `status` = idle | busy | waiting, plus `waitingFor` and `tmux` fields.
 - **CLAUDE_* env vars leak in.** If the tmux server is started from inside a Claude Code session, child claudes pick up that session's identity, so adhoc must clean the environment.

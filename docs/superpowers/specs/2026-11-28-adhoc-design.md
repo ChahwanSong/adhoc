@@ -145,7 +145,8 @@ adhoc 작업물(worktree, 스크래치)은 **`~/.claude` 아래에 두지 않는
   `xterm*:extkeys` 추가, `focus-events on`, `set-clipboard on`, `allow-passthrough on`, `mouse on`,
   `history-limit 50000`, `remain-on-exit on` + 안내 `remain-on-exit-format`, `automatic-rename off`, `allow-rename off`,
   `detach-on-destroy off`, `exit-empty off`, 테마(§6.9), 키바인딩(§6.8), hooks(`pane-died`, `window-unlinked`는
-  `#{hook_pane}`/`#{hook_window}` 사용).
+  `#{hook_pane}`/`#{hook_window}` 사용). (v0.1 구현 노트: `window-unlinked` hook 대신 daemon의 control-mode
+  `%window-close`/`%unlinked-window-close` 알림을 사용하며, 생성 설정에는 `pane-died` hook만 둔다.)
 - **금지**: `set -g window-size manual`(3.4 서버 크래시). 창별 `set -w -t @W window-size manual`만 허용.
 - 모든 tmux 호출은 **ID(%pane, @window, $session)로 타깃**(이름 타깃은 퍼지 매칭으로 오작동), `-F` 구분자는 `|`
   (빈 옵션이 공백 분리를 깨뜨림), CLI 호출은 타임아웃 후 SIGKILL.
@@ -445,7 +446,7 @@ Windows Terminal 스니펫 출력.
   기본 브랜치는 dev가 될 수 있음 — 사용자가 이후 정리). 태그 `v0.1.0`…`v0.9.0`.
 - 릴리스 자산: `adhoc_<ver>_linux_amd64.tar.gz`, `..._arm64.tar.gz`, `checksums.txt` (`CGO_ENABLED=0`, `-trimpath`,
   `-ldflags "-s -w -X main.version=..."`).
-- 설치: `curl -fsSL https://raw.githubusercontent.com/ChahwanSong/adhoc/dev/install.sh | sh` → `~/.local/bin/adhoc`
+- 설치: `curl -fsSL https://raw.githubusercontent.com/ChahwanSong/adhoc/dev/scripts/install.sh | sh` → `~/.local/bin/adhoc`
   (아키텍처 감지, 체크섬 확인). 회사 WSL에서 tmux만 `sudo apt-get install -y tmux`.
 
 ## 10. 위험과 대응

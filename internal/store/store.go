@@ -1,0 +1,365 @@
+// Package store persists adhoc sessions and small key/value state in SQLite
+// (modernc.org/sqlite, pure Go). Only the daemon writes to it.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite" // registers the "sqlite" driver
+)
+
+// ErrNotFound is returned when a session or key does not exist.
+var ErrNotFound = errors.New("store: not found")
+
+// Session.DesiredState values.
+const (
+	DesiredRunning  = "running"
+	DesiredStopped  = "stopped"
+	DesiredArchived = "archived"
+)
+
+// Session is one adhoc-managed claude session.
+//
+// ID is adhoc's own session id (a UUIDv4 string, exported to the pane as
+// ADHOC_SID). ClaudeSessionID is the claude conversation id passed to
+// --session-id/--resume; at creation the daemon uses the same UUID for both,
+// and ClaudeSessionID may diverge later (/clear, v0.2).
+// Status holds a status.State string; Status/StatusDetail/Unread persist the
+// last known status so it survives daemon restarts.
+// Times are stored with millisecond precision.
+type Session struct {
+	ID              string
+	ClaudeSessionID string
+	Name            string
+	Cwd             string
+	Profile         string
+	Model           string
+	PermissionMode  string
+	Orchestrate     bool
+	DesiredState    string // DesiredRunning | DesiredStopped | DesiredArchived
+	Status          string
+	StatusDetail    string
+	Unread          bool
+	Pinned          bool
+	SortOrder       int
+	PaneID          string // tmux pane id "%N"; may be stale after a server restart
+	WindowID        string // tmux home window id "@N"
+	ClaudePID       int
+	TranscriptPath  string
+	LaunchCount     int
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	LastActiveAt    time.Time
+}
+
+// Store is a handle on the adhoc database. It is safe for concurrent use;
+// several Stores may open the same file (WAL + busy_timeout).
+type Store struct {
+	db *sql.DB
+}
+
+// migrations[i] upgrades the schema from version i to i+1. Append only.
+var migrations = []string{
+	`CREATE TABLE sessions (
+		id                TEXT PRIMARY KEY,
+		claude_session_id TEXT NOT NULL DEFAULT '',
+		name              TEXT NOT NULL DEFAULT '',
+		cwd               TEXT NOT NULL DEFAULT '',
+		profile           TEXT NOT NULL DEFAULT '',
+		model             TEXT NOT NULL DEFAULT '',
+		permission_mode   TEXT NOT NULL DEFAULT '',
+		orchestrate       INTEGER NOT NULL DEFAULT 0,
+		desired_state     TEXT NOT NULL DEFAULT 'running',
+		status            TEXT NOT NULL DEFAULT '',
+		status_detail     TEXT NOT NULL DEFAULT '',
+		unread            INTEGER NOT NULL DEFAULT 0,
+		pinned            INTEGER NOT NULL DEFAULT 0,
+		sort_order        INTEGER NOT NULL DEFAULT 0,
+		pane_id           TEXT NOT NULL DEFAULT '',
+		window_id         TEXT NOT NULL DEFAULT '',
+		claude_pid        INTEGER NOT NULL DEFAULT 0,
+		transcript_path   TEXT NOT NULL DEFAULT '',
+		launch_count      INTEGER NOT NULL DEFAULT 0,
+		created_at        INTEGER NOT NULL DEFAULT 0, -- Unix ms
+		updated_at        INTEGER NOT NULL DEFAULT 0,
+		last_active_at    INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX sessions_order ON sessions (pinned DESC, sort_order, created_at);
+	CREATE TABLE kv (
+		k TEXT PRIMARY KEY,
+		v TEXT NOT NULL
+	);`,
+}
+
+// sessionCols is the column order shared by insert, update and scan.
+var sessionCols = []string{
+	"id", "claude_session_id", "name", "cwd", "profile", "model",
+	"permission_mode", "orchestrate", "desired_state", "status",
+	"status_detail", "unread", "pinned", "sort_order", "pane_id", "window_id",
+	"claude_pid", "transcript_path", "launch_count", "created_at",
+	"updated_at", "last_active_at",
+}
+
+var (
+	selectSessions = "SELECT " + strings.Join(sessionCols, ", ") + " FROM sessions"
+	insertSession  = "INSERT INTO sessions (" + strings.Join(sessionCols, ", ") +
+		") VALUES (?" + strings.Repeat(", ?", len(sessionCols)-1) + ")"
+	updateSession = "UPDATE sessions SET " + strings.Join(sessionCols[1:], " = ?, ") + " = ? WHERE id = ?"
+)
+
+// Open opens (creating if needed) the database at path and applies pending
+// migrations (tracked in table schema_version). The connection uses WAL,
+// busy_timeout 5000 and foreign keys.
+func Open(path string) (*Store, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	// A file: URI keeps '?' or '#' in the path from being read as a query.
+	// _txlock=immediate makes transactions take the write lock up front, so two
+	// processes migrating at once wait on busy_timeout instead of deadlocking.
+	dsn := (&url.URL{Scheme: "file", Path: abs}).String() +
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("store: open %s: %w", abs, err)
+	}
+	s := &Store{db: db}
+	if err := s.migrate(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: migrate %s: %w", abs, err)
+	}
+	return s, nil
+}
+
+func (s *Store) migrate(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)`); err != nil {
+		return err
+	}
+	var cur int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&cur); err != nil {
+		return err
+	}
+	if cur > len(migrations) {
+		return fmt.Errorf("schema version %d is newer than this adhoc (%d)", cur, len(migrations))
+	}
+	if cur == len(migrations) {
+		return nil
+	}
+	for v := cur; v < len(migrations); v++ {
+		if _, err := tx.ExecContext(ctx, migrations[v]); err != nil {
+			return fmt.Errorf("migration %d: %w", v+1, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM schema_version`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_version (version) VALUES (?)`, len(migrations)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Close closes the database.
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+// CreateSession inserts a new session. Zero CreatedAt/UpdatedAt are set to
+// now. Inserting an existing ID is an error.
+func (s *Store) CreateSession(ctx context.Context, sess *Session) error {
+	if sess.ID == "" {
+		return errors.New("store: create session: empty id")
+	}
+	now := now()
+	if sess.CreatedAt.IsZero() {
+		sess.CreatedAt = now
+	}
+	if sess.UpdatedAt.IsZero() {
+		sess.UpdatedAt = now
+	}
+	args := append([]any{sess.ID}, sessionArgs(sess)...)
+	if _, err := s.db.ExecContext(ctx, insertSession, args...); err != nil {
+		return fmt.Errorf("store: create session %s: %w", sess.ID, err)
+	}
+	return nil
+}
+
+// UpdateSession overwrites every column of the session with sess.ID and sets
+// sess.UpdatedAt to now. It returns ErrNotFound if the row does not exist.
+func (s *Store) UpdateSession(ctx context.Context, sess *Session) error {
+	prev := sess.UpdatedAt
+	sess.UpdatedAt = now()
+	args := append(sessionArgs(sess), sess.ID)
+	res, err := s.db.ExecContext(ctx, updateSession, args...)
+	if err == nil {
+		err = rowAffected(res)
+	}
+	if err != nil {
+		sess.UpdatedAt = prev
+		return fmt.Errorf("store: update session %s: %w", sess.ID, err)
+	}
+	return nil
+}
+
+// GetSession returns the session with id, or ErrNotFound.
+func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
+	sess, err := scanSession(s.db.QueryRowContext(ctx, selectSessions+" WHERE id = ?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: get session %s: %w", id, err)
+	}
+	return sess, nil
+}
+
+// ListSessions returns sessions ordered by pinned desc, sort_order asc,
+// created_at asc. Archived sessions are included only when includeArchived.
+func (s *Store) ListSessions(ctx context.Context, includeArchived bool) ([]*Session, error) {
+	q := selectSessions
+	var args []any
+	if !includeArchived {
+		q += " WHERE desired_state != ?"
+		args = append(args, DesiredArchived)
+	}
+	q += " ORDER BY pinned DESC, sort_order ASC, created_at ASC, id ASC"
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []*Session
+	for rows.Next() {
+		sess, err := scanSession(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: list sessions: %w", err)
+		}
+		out = append(out, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list sessions: %w", err)
+	}
+	return out, nil
+}
+
+// DeleteSession removes the session with id; it returns ErrNotFound if absent.
+func (s *Store) DeleteSession(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE id = ?", id)
+	if err == nil {
+		err = rowAffected(res)
+	}
+	if err != nil {
+		return fmt.Errorf("store: delete session %s: %w", id, err)
+	}
+	return nil
+}
+
+// NextSortOrder returns max(sort_order)+1 over all sessions (1 when empty).
+func (s *Store) NextSortOrder(ctx context.Context) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM sessions").Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: next sort order: %w", err)
+	}
+	return n, nil
+}
+
+// SetKV stores v under k, replacing any previous value.
+func (s *Store) SetKV(ctx context.Context, k, v string) error {
+	_, err := s.db.ExecContext(ctx,
+		"INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, v)
+	if err != nil {
+		return fmt.Errorf("store: set %q: %w", k, err)
+	}
+	return nil
+}
+
+// GetKV returns the value stored under k, or ErrNotFound.
+func (s *Store) GetKV(ctx context.Context, k string) (string, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, "SELECT v FROM kv WHERE k = ?", k).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: get %q: %w", k, err)
+	}
+	return v, nil
+}
+
+// sessionArgs returns the values of sessionCols[1:] (everything but id).
+func sessionArgs(s *Session) []any {
+	return []any{
+		s.ClaudeSessionID, s.Name, s.Cwd, s.Profile, s.Model,
+		s.PermissionMode, s.Orchestrate, s.DesiredState, s.Status,
+		s.StatusDetail, s.Unread, s.Pinned, s.SortOrder, s.PaneID, s.WindowID,
+		s.ClaudePID, s.TranscriptPath, s.LaunchCount, toMS(s.CreatedAt),
+		toMS(s.UpdatedAt), toMS(s.LastActiveAt),
+	}
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanSession(r scanner) (*Session, error) {
+	var s Session
+	var created, updated, lastActive int64
+	err := r.Scan(
+		&s.ID, &s.ClaudeSessionID, &s.Name, &s.Cwd, &s.Profile, &s.Model,
+		&s.PermissionMode, &s.Orchestrate, &s.DesiredState, &s.Status,
+		&s.StatusDetail, &s.Unread, &s.Pinned, &s.SortOrder, &s.PaneID, &s.WindowID,
+		&s.ClaudePID, &s.TranscriptPath, &s.LaunchCount, &created,
+		&updated, &lastActive,
+	)
+	if err != nil {
+		return nil, err
+	}
+	s.CreatedAt, s.UpdatedAt, s.LastActiveAt = fromMS(created), fromMS(updated), fromMS(lastActive)
+	return &s, nil
+}
+
+func rowAffected(res sql.Result) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// now returns the current time already truncated to the stored precision, so
+// a struct stamped by the store compares Equal to what a later read returns.
+func now() time.Time {
+	return fromMS(time.Now().UnixMilli())
+}
+
+// toMS maps the zero time to 0 so it round-trips as the zero time.
+func toMS(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+func fromMS(ms int64) time.Time {
+	if ms == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
+}

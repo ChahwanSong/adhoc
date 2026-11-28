@@ -1,0 +1,261 @@
+// Package cli routes adhoc subcommands and implements the launcher (spec
+// §5.1): with no subcommand it ensures the private tmux server (allowlisted
+// environment, generated tmux.conf, sidebar + hidden daemon window), waits
+// for the daemon and execs `tmux -L <socket> attach`.
+//
+// Subcommands: daemon, sidebar, placeholder, form new|rename <id>|confirm
+// <title>, nav next|prev|jump <n>|attention, new --name N --cwd D
+// [--profile P] [--trust], show <id|name>, kill <id|name> [--yes],
+// resume [<id|name>] (no argument = shown session), rename <id|name> <new>,
+// focus sidebar|slot|toggle, list [--json], hook-tmux died <pane> <status>
+// <signal>, version, help; launcher flag --no-attach.
+//
+// Files: cli.go (router and shared helpers), launch.go (launcher),
+// commands.go (RPC subcommands, forms, UI processes), hook.go (tmux hooks).
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/ChahwanSong/adhoc/internal/config"
+	"github.com/ChahwanSong/adhoc/internal/paths"
+	"github.com/ChahwanSong/adhoc/internal/rpc"
+)
+
+const (
+	dialTimeout = 2 * time.Second
+	callTimeout = 15 * time.Second // session.new waits for tmux; keep generous
+)
+
+// app carries the process environment so commands can be tested with
+// injected streams and variables.
+type app struct {
+	version string
+	stdin   io.Reader
+	stdout  io.Writer
+	stderr  io.Writer
+	getenv  func(string) string
+	environ func() []string
+	// interactive reports whether stdin is a terminal (kill confirmation).
+	interactive bool
+}
+
+// usageError is a command-line mistake; Main exits 2 for it.
+type usageError struct{ msg string }
+
+func (e usageError) Error() string { return e.msg }
+
+func usagef(format string, args ...any) error { return usageError{fmt.Sprintf(format, args...)} }
+
+// exitError carries a specific exit code without a message (form confirm
+// answering "no").
+type exitError int
+
+func (e exitError) Error() string { return fmt.Sprintf("exit %d", int(e)) }
+
+// Main runs adhoc with args (args[0] is the program name) and returns the
+// process exit code.
+func Main(args []string, version string) int {
+	a := &app{
+		version:     version,
+		stdin:       os.Stdin,
+		stdout:      os.Stdout,
+		stderr:      os.Stderr,
+		getenv:      os.Getenv,
+		environ:     os.Environ,
+		interactive: term.IsTerminal(int(os.Stdin.Fd())),
+	}
+	var rest []string
+	if len(args) > 1 {
+		rest = args[1:]
+	}
+	err := a.run(rest)
+	return a.exitCode(rest, err)
+}
+
+func (a *app) exitCode(args []string, err error) int {
+	if err == nil {
+		return 0
+	}
+	var ee exitError
+	if errors.As(err, &ee) {
+		return int(ee)
+	}
+	fmt.Fprintf(a.stderr, "adhoc: %v\n", err)
+	// Key bindings and hooks discard output (run-shell -b … >/dev/null), so
+	// failures of non-interactive invocations are also logged to a file.
+	if !isTerminal(a.stderr) {
+		a.logError(args, err)
+	}
+	var ue usageError
+	if errors.As(err, &ue) {
+		fmt.Fprintln(a.stderr, "run 'adhoc help' for usage")
+		return 2
+	}
+	return 1
+}
+
+func (a *app) run(args []string) error {
+	if len(args) == 0 || (strings.HasPrefix(args[0], "-") && !isHelpFlag(args[0])) {
+		return a.launch(args)
+	}
+	cmd, rest := args[0], args[1:]
+	switch cmd {
+	case "help", "-h", "--help":
+		fmt.Fprint(a.stdout, helpText)
+		return nil
+	case "version":
+		fmt.Fprintf(a.stdout, "adhoc %s\n", a.version)
+		return nil
+	case "daemon":
+		return a.cmdDaemon(rest)
+	case "sidebar":
+		return a.cmdSidebar(rest)
+	case "placeholder":
+		return a.cmdPlaceholder(rest)
+	case "form":
+		return a.cmdForm(rest)
+	case "nav":
+		return a.cmdNav(rest)
+	case "new":
+		return a.cmdNew(rest)
+	case "show":
+		return a.cmdIDMethod(cmd, rpc.MethodSessionShow, rest)
+	case "kill":
+		return a.cmdKill(rest)
+	case "resume":
+		return a.cmdResume(rest)
+	case "rename":
+		return a.cmdRename(rest)
+	case "focus":
+		return a.cmdFocus(rest)
+	case "list", "ls":
+		return a.cmdList(rest)
+	case "hook-tmux":
+		return a.cmdHookTmux(rest)
+	default:
+		return usagef("unknown command %q", cmd)
+	}
+}
+
+func isHelpFlag(s string) bool { return s == "-h" || s == "--help" }
+
+const helpText = `adhoc - manage many interactive Claude Code sessions in tmux
+
+Usage:
+  adhoc [--no-attach]                 start or attach to the adhoc tmux server
+  adhoc new --name N [--cwd D] [--profile P] [--trust]
+                                      create a session and show it
+  adhoc list [--json]                 list sessions
+  adhoc show <id|name>                show a session in the slot
+  adhoc nav next|prev|jump <n>|attention
+                                      switch sessions (key bindings)
+  adhoc resume [<id|name>]            restart an exited session (default: shown)
+  adhoc rename <id|name> <new name>   rename a session
+  adhoc kill <id|name> [--yes]        stop a session (archived; conversation kept)
+  adhoc focus sidebar|slot|toggle     move keyboard focus
+  adhoc version                       print the version
+
+Internal (run by tmux): daemon, sidebar, placeholder, form new|rename|confirm,
+hook-tmux died <pane> <status> <signal>.
+
+Global keys (no prefix; Hangul 2-beolsik jamo work too):
+  M-j/M-k next/prev   M-1..M-9 jump   M-u attention   M-s focus toggle
+  M-n new   M-r resume   M-z zoom   M-q detach
+`
+
+// parseFlags parses fs over args allowing flags and positionals to be
+// interleaved (`kill foo --yes`), returning the positionals.
+func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
+	fs.SetOutput(io.Discard)
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil, usagef("%s: see 'adhoc help'", fs.Name())
+			}
+			return nil, usagef("%s: %v", fs.Name(), err)
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		// flag stops at the first positional (or after "--").
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+func (a *app) paths() (paths.Paths, error) { return paths.Resolve(a.getenv) }
+
+// loadConfig loads the config file, warning (not failing) on errors: Load
+// returns usable defaults alongside a parse error.
+func (a *app) loadConfig(p paths.Paths) config.Config {
+	cfg, err := config.Load(p.ConfigFile)
+	if err != nil {
+		fmt.Fprintf(a.stderr, "adhoc: warning: %v (using defaults)\n", err)
+	}
+	return cfg
+}
+
+// dial connects to the daemon RPC socket.
+func dial(p paths.Paths) (*rpc.Client, error) {
+	c, err := rpc.Dial(p.CtlSocket, dialTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("daemon not reachable at %s (is adhoc running?): %w", p.CtlSocket, err)
+	}
+	return c, nil
+}
+
+// call performs one RPC on a fresh connection.
+func (a *app) call(method string, params, result any) error {
+	p, err := a.paths()
+	if err != nil {
+		return err
+	}
+	return callAt(p, method, params, result)
+}
+
+func callAt(p paths.Paths, method string, params, result any) error {
+	c, err := dial(p)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	return c.Call(ctx, method, params, result)
+}
+
+// logError appends a failed invocation to <LogDir>/cli.log (best effort).
+func (a *app) logError(args []string, err error) {
+	p, perr := a.paths()
+	if perr != nil || p.LogDir == "" {
+		return
+	}
+	if os.MkdirAll(p.LogDir, 0o700) != nil {
+		return
+	}
+	f, ferr := os.OpenFile(filepath.Join(p.LogDir, "cli.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if ferr != nil {
+		return
+	}
+	defer f.Close()
+	log.New(f, "", log.LstdFlags).Printf("adhoc %s: %v", strings.Join(args, " "), err)
+}
+
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}

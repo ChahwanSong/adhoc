@@ -1,0 +1,698 @@
+package daemon
+
+// This file holds session lifecycle operations (spec §6.3): new, show,
+// next/prev/jump/attention, kill (SIGHUP via kill-pane, archive), resume
+// (respawn-pane with --resume when a transcript exists, else --session-id),
+// rename, pane-death handling and startup reconcile. Every function here
+// runs with d.mu held.
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/google/uuid"
+
+	"github.com/ChahwanSong/adhoc/internal/claude"
+	"github.com/ChahwanSong/adhoc/internal/rpc"
+	"github.com/ChahwanSong/adhoc/internal/status"
+	"github.com/ChahwanSong/adhoc/internal/store"
+	"github.com/ChahwanSong/adhoc/internal/tmux"
+)
+
+// detailNotRunning marks a session whose pane no longer exists (tmux server
+// restarted); auto-restore is v0.3.
+const detailNotRunning = "not running"
+
+// minPrefix is the shortest id prefix resolve accepts.
+const minPrefix = 4
+
+// maxDescendantDepth bounds the ppid walk from a claude pid to the pane pid.
+const maxDescendantDepth = 4
+
+// isShown reports whether s's pane is in the slot.
+func (d *Daemon) isShown(s *session) bool {
+	return !s.missing && s.rec.PaneID != "" && s.rec.PaneID == d.lay.slot
+}
+
+func (d *Daemon) shownSession() *session {
+	for _, s := range d.sessions {
+		if d.isShown(s) {
+			return s
+		}
+	}
+	return nil
+}
+
+// resolve finds a session by exact id, then exact name, then unambiguous
+// id prefix (at least minPrefix characters). Names come before prefixes so
+// a name like "b" or "cafe" is not mistaken for an id prefix.
+func (d *Daemon) resolve(id string) (*session, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, errors.New("session id required")
+	}
+	for _, s := range d.sessions {
+		if s.rec.ID == id {
+			return s, nil
+		}
+	}
+	var matches []*session
+	for _, s := range d.sessions {
+		if s.rec.Name == id {
+			matches = append(matches, s)
+		}
+	}
+	if len(matches) == 0 && len(id) >= minPrefix {
+		for _, s := range d.sessions {
+			if strings.HasPrefix(s.rec.ID, id) {
+				matches = append(matches, s)
+			}
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return nil, fmt.Errorf("no session %q", id)
+	case 1:
+		return matches[0], nil
+	}
+	return nil, fmt.Errorf("session %q is ambiguous (%d matches)", id, len(matches))
+}
+
+// save persists s's status into its store row.
+func (d *Daemon) save(ctx context.Context, s *session) {
+	s.rec.Status = string(s.info.State)
+	s.rec.StatusDetail = s.info.Detail
+	s.rec.Unread = s.info.Unread
+	// LastActiveAt carries status.Info.Since across daemon restarts.
+	s.rec.LastActiveAt = s.info.Since
+	if err := d.st.UpdateSession(ctx, s.rec); err != nil {
+		d.log.Printf("save session %s: %v", short(s.rec.ID), err)
+	}
+}
+
+type persisted struct {
+	info                     status.Info
+	pane, window, transcript string
+	pid                      int
+}
+
+func snapshotOf(s *session) persisted {
+	return persisted{s.info, s.rec.PaneID, s.rec.WindowID, s.rec.TranscriptPath, s.rec.ClaudePID}
+}
+
+// observe folds the current panes (d.panes) and claude sessions files into
+// every session: pane death and disappearance, proc status, auto-seen for
+// the shown session, and respawn of dead sidebar/placeholder panes.
+func (d *Daemon) observe(ctx context.Context, procs []claude.ProcStatus) {
+	now := time.Now()
+	bySID := map[string]tmux.Pane{}
+	present := map[string]bool{}
+	for _, p := range d.panes {
+		present[p.ID] = true
+		switch {
+		case p.SID != "":
+			if old, dup := bySID[p.SID]; !dup || (old.Dead && !p.Dead) {
+				bySID[p.SID] = p
+			}
+		case p.Dead && (p.Role == tmux.RoleSidebar || p.Role == tmux.RolePlaceholder):
+			d.respawnRole(ctx, p)
+		}
+		if !p.Dead {
+			delete(d.nudged, p.ID)
+		}
+	}
+	for id := range d.nudged {
+		if !present[id] {
+			delete(d.nudged, id)
+		}
+	}
+	for id := range d.respawns {
+		if !present[id] {
+			delete(d.respawns, id)
+		}
+	}
+	panePIDs := map[int]bool{}
+	for _, p := range bySID {
+		if !p.Dead && p.PID > 0 {
+			panePIDs[p.PID] = true
+		}
+	}
+	byPane := procsByPane(procs, panePIDs)
+	nudge := false
+	for _, s := range d.sessions {
+		before := snapshotOf(s)
+		p, ok := bySID[s.rec.ID]
+		switch {
+		case !ok:
+			s.missing, s.dead = true, true
+			if s.info.State != status.Exited {
+				s.info = status.Info{State: status.Exited, Detail: detailNotRunning, Unread: s.info.Unread, Since: now}
+			} else {
+				s.info.Detail = detailNotRunning
+			}
+		case p.Dead:
+			s.missing, s.dead = false, true
+			d.adoptPane(s, p)
+			next := status.ApplyDeath(s.info, p.DeadStatus, p.DeadSignal, now)
+			if s.info.State != status.Exited || next.Detail != s.info.Detail {
+				s.info = next
+			}
+			// tmux 3.4 sometimes misses SIGCHLD: the pane reads dead with
+			// empty status and pane-died does not fire until another child
+			// of the server exits. Any job reaps it; the real status then
+			// shows up on a later tick.
+			if p.DeadStatus == 0 && p.DeadSignal == 0 && !d.nudged[p.ID] {
+				d.nudged[p.ID] = true
+				nudge = true
+			}
+		default:
+			s.missing, s.dead = false, false
+			d.adoptPane(s, p)
+			if s.info.State == status.Exited {
+				s.info = status.Info{State: status.Starting, Since: now}
+			}
+			if ps, ok := byPane[p.PID]; ok {
+				s.info = status.ApplyProc(s.info, ps, now)
+				s.rec.ClaudePID = ps.PID
+			}
+		}
+		if d.isShown(s) && s.info.State == status.Done {
+			// The user is looking at it: a finished turn needs no attention.
+			s.info = status.MarkSeen(s.info)
+		}
+		if snapshotOf(s) != before {
+			d.save(ctx, s)
+		}
+	}
+	if nudge {
+		if _, err := d.tm.Run(ctx, "run-shell", "-b", "true"); err != nil {
+			d.logOnce("nudge tmux: %v", err)
+		}
+	}
+}
+
+// adoptPane records the pane carrying s's @adhoc_sid. Its home window is
+// only known while it is not in the slot.
+func (d *Daemon) adoptPane(s *session, p tmux.Pane) {
+	s.rec.PaneID = p.ID
+	if p.WindowID != d.lay.mainW {
+		s.rec.WindowID = p.WindowID
+	}
+}
+
+// procsByPane maps each live pane pid to the claude sessions file of its
+// process tree: the pane pid itself or, failing that, the most recently
+// updated descendant within maxDescendantDepth. Files whose procStart does
+// not match /proc (left by a crash, or a reused pid) are ignored. Each
+// proc's ancestry is walked once per tick, so /proc reads grow with the
+// number of procs rather than procs x panes.
+func procsByPane(procs []claude.ProcStatus, panePIDs map[int]bool) map[int]claude.ProcStatus {
+	out := map[int]claude.ProcStatus{}
+	direct := map[int]bool{}
+	for _, ps := range procs {
+		pane := ownerPane(ps.PID, panePIDs, maxDescendantDepth)
+		if pane == 0 || direct[pane] || !claude.ProcStartMatches(ps.PID, ps.ProcStart) {
+			continue
+		}
+		if ps.PID == pane {
+			out[pane], direct[pane] = ps, true
+			continue
+		}
+		if best, ok := out[pane]; !ok || ps.UpdatedAt.After(best.UpdatedAt) {
+			out[pane] = ps
+		}
+	}
+	return out
+}
+
+// ownerPane returns pid if it is in panes, else its nearest ancestor in
+// panes at most depth generations up, else 0.
+func ownerPane(pid int, panes map[int]bool, depth int) int {
+	for i := 0; pid > 1; i++ {
+		if panes[pid] {
+			return pid
+		}
+		if i == depth {
+			break
+		}
+		pid = parentPID(pid)
+	}
+	return 0
+}
+
+// parentPID reads field 4 of /proc/<pid>/stat, counting after the last ')'
+// because the comm field may contain spaces and parentheses.
+func parentPID(pid int) int {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return 0
+	}
+	i := bytes.LastIndexByte(b, ')')
+	if i < 0 {
+		return 0
+	}
+	f := strings.Fields(string(b[i+1:]))
+	if len(f) < 2 {
+		return 0
+	}
+	n, _ := strconv.Atoi(f[1])
+	return n
+}
+
+func validName(name string) error {
+	if name == "" {
+		return errors.New("name is empty")
+	}
+	if strings.ContainsFunc(name, unicode.IsControl) {
+		return errors.New("name contains control characters")
+	}
+	return nil
+}
+
+// profileName maps a requested profile to a configured one: unknown or
+// empty names fall back to claude.default_profile, then "default".
+func (d *Daemon) profileName(name string) string {
+	for _, n := range []string{name, d.cfg.Claude.DefaultProfile} {
+		if _, ok := d.cfg.Profiles[n]; ok && n != "" {
+			return n
+		}
+	}
+	return "default"
+}
+
+// newSession creates the store row and the session's hidden home window
+// running claude, then shows it.
+func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams) (rpc.NewResult, error) {
+	cwd := strings.TrimSpace(p.Cwd)
+	if cwd == "" {
+		cwd = d.p.Home
+	}
+	if !filepath.IsAbs(cwd) {
+		return rpc.NewResult{}, fmt.Errorf("directory %q is not absolute", p.Cwd)
+	}
+	cwd = filepath.Clean(cwd)
+	if fi, err := os.Stat(cwd); err != nil || !fi.IsDir() {
+		return rpc.NewResult{}, fmt.Errorf("directory %q does not exist", cwd)
+	}
+	name := strings.TrimSpace(p.Name)
+	if name == "" {
+		name = filepath.Base(cwd)
+	}
+	if err := validName(name); err != nil {
+		return rpc.NewResult{}, err
+	}
+	if err := d.checkClaude(); err != nil {
+		return rpc.NewResult{}, err
+	}
+	profName := d.profileName(p.Profile)
+	prof := d.cfg.Profile(profName)
+	order, err := d.st.NextSortOrder(ctx)
+	if err != nil {
+		return rpc.NewResult{}, err
+	}
+	id := uuid.NewString()
+	now := time.Now()
+	rec := &store.Session{
+		ID: id, ClaudeSessionID: id, Name: name, Cwd: cwd,
+		Profile: profName, Model: prof.Model, PermissionMode: prof.PermissionMode, Orchestrate: prof.Orchestrate,
+		DesiredState: store.DesiredRunning, Status: string(status.Starting),
+		SortOrder: order, LaunchCount: 1, CreatedAt: now, LastActiveAt: now,
+	}
+	if err := d.st.CreateSession(ctx, rec); err != nil {
+		return rpc.NewResult{}, err
+	}
+	s := &session{rec: rec, info: status.Info{State: status.Starting, Since: rec.LastActiveAt}}
+	if err := d.launchWindow(ctx, s); err != nil {
+		if derr := d.st.DeleteSession(ctx, id); derr != nil {
+			d.log.Printf("drop failed session %s: %v", short(id), derr)
+		}
+		return rpc.NewResult{}, err
+	}
+	d.sessions = append(d.sessions, s)
+	d.sortSessions()
+	d.save(ctx, s)
+	d.log.Printf("session %s %q created in %s (profile %s, pane %s)", short(id), name, cwd, profName, rec.PaneID)
+	// Trust (spec §6.3) is answered on screen by the daemon from v0.2 on;
+	// in v0.1 claude shows its own dialog.
+	if err := d.show(ctx, s); err != nil {
+		d.log.Printf("show new session %s: %v", short(id), err)
+	}
+	return rpc.NewResult{ID: id}, nil
+}
+
+// checkClaude fails early when the claude binary cannot be found on the
+// daemon's PATH (the tmux server's), which would otherwise only show up as
+// a session that exits with status 127.
+func (d *Daemon) checkClaude() error {
+	if _, err := exec.LookPath(d.claudeBin); err != nil {
+		return fmt.Errorf("claude binary %q not found (set claude.binary in config.toml or ADHOC_CLAUDE)", d.claudeBin)
+	}
+	return nil
+}
+
+// launchSpec builds the claude command for s: --resume when a transcript
+// exists (the conversation has started), else --session-id. The model and
+// permission mode recorded at creation are kept; the rest of the profile
+// comes from the current config.
+func (d *Daemon) launchSpec(s *session) claude.LaunchSpec {
+	prof := d.cfg.Profile(s.rec.Profile)
+	prof.Model = s.rec.Model
+	prof.PermissionMode = s.rec.PermissionMode
+	prof.Orchestrate = s.rec.Orchestrate
+	spec := claude.LaunchSpec{Bin: d.claudeBin, UUID: s.rec.ClaudeSessionID, Name: s.rec.Name, Profile: prof}
+	if path, ok := claude.FindTranscript(d.p.ClaudeHome, s.rec.ClaudeSessionID); ok {
+		spec.Resume = true
+		s.rec.TranscriptPath = path
+	}
+	return spec
+}
+
+// launchWindow creates s's hidden home window running claude directly as
+// the pane command, pre-sized to the slot, with @adhoc_sid on the pane.
+func (d *Daemon) launchWindow(ctx context.Context, s *session) error {
+	argv := claude.Command(d.launchSpec(s))
+	pane, win, err := d.tm.NewWindow(ctx, tmux.WindowOpts{
+		Session:  d.lay.session,
+		Name:     "s-" + short(s.rec.ID),
+		Cwd:      s.rec.Cwd,
+		Command:  claude.ShellQuote(argv),
+		Env:      map[string]string{"ADHOC_SID": s.rec.ID},
+		Detached: true,
+	})
+	if err != nil {
+		return fmt.Errorf("create session window: %w", err)
+	}
+	cmds := [][]string{setPaneCmd(pane, tmux.OptSID, s.rec.ID)}
+	if w, h, ok := d.slotSize(); ok {
+		cmds = append(cmds, resizeWindowCmds(win, w, h)...)
+	} else {
+		cmds = append(cmds, []string{"set-option", "-w", "-t", win, "window-size", "manual"})
+	}
+	if _, err := d.tm.Batch(ctx, cmds...); err != nil {
+		// Without @adhoc_sid the pane would be an orphan; remove it.
+		_, _ = d.tm.Run(ctx, "kill-window", "-t", win)
+		return fmt.Errorf("prepare session window: %w", err)
+	}
+	s.rec.PaneID, s.rec.WindowID = pane, win
+	s.missing, s.dead = false, false
+	// The window exists and carries @adhoc_sid, so the session is launched
+	// even if this listing fails; the next refresh picks the pane up.
+	if panes, err := d.tm.ListPanes(ctx); err != nil {
+		d.logOnce("list panes after launch: %v", err)
+	} else {
+		d.panes = panes
+	}
+	return nil
+}
+
+// show puts s in the slot and focuses it. A session without a pane (the
+// tmux server restarted) is not started by showing it: browsing must not
+// launch claude for every session passed over (auto-restore is v0.3). It
+// starts again only on an explicit resume.
+func (d *Daemon) show(ctx context.Context, s *session) error {
+	if s.missing {
+		err := fmt.Errorf("session %q is not running; resume it with Enter in the sidebar or 'adhoc resume %s'", s.rec.Name, short(s.rec.ID))
+		d.flash(ctx, err.Error())
+		return err
+	}
+	if err := d.putInSlot(ctx, s.rec.PaneID, true); err != nil {
+		return err
+	}
+	if next := status.MarkSeen(s.info); next != s.info {
+		s.info = next
+		d.save(ctx, s)
+	}
+	return nil
+}
+
+// step shows the session delta places from the shown one in stable order,
+// wrapping around; with nothing shown, next starts at the first and prev
+// at the last. Sessions without a pane are skipped (see show).
+func (d *Daemon) step(ctx context.Context, delta int) error {
+	var ids []string
+	byID := map[string]*session{}
+	for _, s := range d.sessions {
+		if !s.missing {
+			ids = append(ids, s.rec.ID)
+			byID[s.rec.ID] = s
+		}
+	}
+	cur := ""
+	if s := d.shownSession(); s != nil {
+		cur = s.rec.ID
+	}
+	i, ok := stepIndex(ids, cur, delta)
+	if !ok {
+		return nil
+	}
+	return d.show(ctx, byID[ids[i]])
+}
+
+// flash shows msg on the attached client's status line (best effort: with
+// no client attached tmux has nowhere to show it).
+func (d *Daemon) flash(ctx context.Context, msg string) {
+	_, _ = d.tm.Run(ctx, "display-message", "-d", "4000", tmux.FormatLiteral(msg))
+}
+
+func stepIndex(ids []string, cur string, delta int) (int, bool) {
+	n := len(ids)
+	if n == 0 {
+		return 0, false
+	}
+	for i, id := range ids {
+		if id == cur {
+			return ((i+delta)%n + n) % n, true
+		}
+	}
+	if delta < 0 {
+		return n - 1, true
+	}
+	return 0, true
+}
+
+func (d *Daemon) jump(ctx context.Context, index int) error {
+	if index < 1 || index > len(d.sessions) {
+		return fmt.Errorf("no session #%d", index)
+	}
+	return d.show(ctx, d.sessions[index-1])
+}
+
+// attentionOrder lists sessions needing the user: needs_input first, then
+// unread done, each oldest Since first (spec §6.8 M-u).
+func attentionOrder(views []rpc.SessionView) []string {
+	var needs, done []rpc.SessionView
+	for _, v := range views {
+		switch {
+		case v.State == string(status.NeedsInput):
+			needs = append(needs, v)
+		case v.State == string(status.Done) && v.Unread:
+			done = append(done, v)
+		}
+	}
+	bySince := func(vs []rpc.SessionView) {
+		sort.SliceStable(vs, func(i, j int) bool { return vs[i].Since.Before(vs[j].Since) })
+	}
+	bySince(needs)
+	bySince(done)
+	ids := make([]string, 0, len(needs)+len(done))
+	for _, v := range append(needs, done...) {
+		ids = append(ids, v.ID)
+	}
+	return ids
+}
+
+// attentionTarget cycles through the attention list: the entry after the
+// shown session, or the first one. ok is false when there is nothing else
+// to show.
+func attentionTarget(order []string, shown string) (string, bool) {
+	for i, id := range order {
+		if id == shown {
+			if len(order) == 1 {
+				return "", false
+			}
+			return order[(i+1)%len(order)], true
+		}
+	}
+	if len(order) == 0 {
+		return "", false
+	}
+	return order[0], true
+}
+
+func (d *Daemon) attention(ctx context.Context) error {
+	snap := d.buildSnapshot()
+	id, ok := attentionTarget(attentionOrder(snap.Sessions), snap.Shown)
+	if !ok {
+		return nil
+	}
+	s, err := d.resolve(id)
+	if err != nil {
+		return err
+	}
+	return d.show(ctx, s)
+}
+
+// kill hides the session if shown, sends SIGHUP to claude by killing the
+// pane (which closes its home window), and archives the row.
+func (d *Daemon) kill(ctx context.Context, id string) error {
+	s, err := d.resolve(id)
+	if err != nil {
+		return err
+	}
+	if !s.missing {
+		var cmds [][]string
+		if d.isShown(s) {
+			cmds = d.chain(d.lay.placeholder)
+		}
+		cmds = append(cmds, []string{"kill-pane", "-t", s.rec.PaneID})
+		if _, err := d.tm.Batch(ctx, cmds...); err != nil {
+			if rerr := d.refresh(ctx); rerr != nil {
+				return errors.Join(err, rerr)
+			}
+			if _, alive := paneByID(d.panes, s.rec.PaneID); alive {
+				return err
+			}
+		} else if d.isShown(s) {
+			d.lay.slot = d.lay.placeholder
+		}
+	}
+	s.rec.DesiredState = store.DesiredArchived
+	d.save(ctx, s)
+	for i, x := range d.sessions {
+		if x == s {
+			d.sessions = append(d.sessions[:i], d.sessions[i+1:]...)
+			break
+		}
+	}
+	d.log.Printf("session %s %q killed", short(s.rec.ID), s.rec.Name)
+	if d.panes, err = d.tm.ListPanes(ctx); err != nil {
+		d.logOnce("list panes: %v", err)
+	}
+	return nil
+}
+
+// resumeByID resumes the session id, or the shown session when id is "".
+func (d *Daemon) resumeByID(ctx context.Context, id string) error {
+	var s *session
+	if id == "" {
+		if s = d.shownSession(); s == nil {
+			return errors.New("no session is shown")
+		}
+	} else {
+		var err error
+		if s, err = d.resolve(id); err != nil {
+			return err
+		}
+	}
+	return d.resume(ctx, s)
+}
+
+// resume restarts claude for an exited session in place (respawn-pane -k
+// keeps the pane id and @adhoc_sid) or, when the pane is gone, in a new
+// home window, then shows it. A running session is left alone.
+func (d *Daemon) resume(ctx context.Context, s *session) error {
+	if s.missing || s.dead {
+		if err := d.checkClaude(); err != nil {
+			return err
+		}
+	}
+	switch {
+	case s.missing:
+		if err := d.launchWindow(ctx, s); err != nil {
+			return err
+		}
+	case s.dead:
+		argv := claude.Command(d.launchSpec(s))
+		if _, err := d.tm.Run(ctx, "respawn-pane", "-k", "-t", s.rec.PaneID, "-c", tmux.FormatLiteral(s.rec.Cwd),
+			"-e", "ADHOC_SID="+s.rec.ID, claude.ShellQuote(argv)); err != nil {
+			return fmt.Errorf("respawn session: %w", err)
+		}
+		s.dead = false
+		delete(d.nudged, s.rec.PaneID)
+	default:
+		return d.show(ctx, s)
+	}
+	s.rec.LaunchCount++
+	s.rec.DesiredState = store.DesiredRunning
+	s.rec.ClaudePID = 0
+	s.info = status.Info{State: status.Starting, Since: time.Now()}
+	d.save(ctx, s)
+	d.log.Printf("session %s resumed (launch %d, transcript %v)", short(s.rec.ID), s.rec.LaunchCount, s.rec.TranscriptPath != "")
+	return d.show(ctx, s)
+}
+
+func (d *Daemon) rename(ctx context.Context, id, name string) error {
+	s, err := d.resolve(id)
+	if err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	if err := validName(name); err != nil {
+		return err
+	}
+	s.rec.Name = name
+	d.save(ctx, s)
+	return nil
+}
+
+// setFocus selects the sidebar or the slot pane of the main window.
+func (d *Daemon) setFocus(ctx context.Context, target string) error {
+	if target == rpc.FocusToggle {
+		target = rpc.FocusSidebar
+		if d.focus == rpc.FocusSidebar {
+			target = rpc.FocusSlot
+		}
+	}
+	var pane string
+	switch target {
+	case rpc.FocusSidebar:
+		pane = d.lay.sidebar
+	case rpc.FocusSlot:
+		pane = d.lay.slot
+	default:
+		return fmt.Errorf("unknown focus target %q", target)
+	}
+	if _, err := d.tm.Batch(ctx,
+		[]string{"select-window", "-t", d.lay.mainW},
+		[]string{"select-pane", "-t", pane}); err != nil {
+		return err
+	}
+	d.focus = target
+	return nil
+}
+
+// tmuxEvent handles `adhoc hook-tmux died <pane> <status> <signal>`. The
+// pane is re-checked against list-panes so a late hook cannot mark a pane
+// that was already respawned.
+func (d *Daemon) tmuxEvent(ctx context.Context, p rpc.TmuxEventParams) error {
+	if p.Kind != "died" {
+		return fmt.Errorf("unknown tmux event %q", p.Kind)
+	}
+	pane, ok := paneByID(d.panes, p.Pane)
+	if !ok || !pane.Dead {
+		return nil
+	}
+	if pane.Role == tmux.RoleSidebar || pane.Role == tmux.RolePlaceholder {
+		d.respawnRole(ctx, pane)
+		return nil
+	}
+	for _, s := range d.sessions {
+		if s.rec.ID == pane.SID {
+			s.dead, s.missing = true, false
+			s.info = status.ApplyDeath(s.info, p.Status, p.Signal, time.Now())
+			d.save(ctx, s)
+			d.log.Printf("session %s exited: %s", short(s.rec.ID), s.info.Detail)
+		}
+	}
+	return nil
+}
