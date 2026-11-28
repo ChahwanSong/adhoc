@@ -1,0 +1,62 @@
+{
+  "event": "SubagentStop",
+  "ts": 1795876619.333017514,
+  "te": 1795876619.369023472,
+  "stdin": {
+    "session_id": "ea050552-a61d-40d3-830d-6599e362d226",
+    "transcript_path": "/home/user/.claude/projects/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226.jsonl",
+    "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "scratchpad_dir": "/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/scratchpad",
+    "prompt_id": "fcda62ff-55bf-4e4e-85f4-321c63d38473",
+    "permission_mode": "bypassPermissions",
+    "agent_id": "a99016a7964420baa",
+    "agent_type": "",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "SubagentStop",
+    "stop_hook_active": false,
+    "agent_transcript_path": "/home/user/.claude/projects/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/subagents/agent-a99016a7964420baa.jsonl",
+    "last_assistant_message": "show me the subagent results\nZEBRA",
+    "background_tasks": [],
+    "session_crons": []
+  },
+  "proc": {
+    "pid": "1069885",
+    "ppid": "1066332",
+    "pcomm": "claude",
+    "gpid": "1066043",
+    "gcomm": "bash",
+    "stdin_tty": "no"
+  },
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "CLAUDE_PLUGIN_ROOT": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/adhoc-spike",
+    "CLAUDE_PLUGIN_DATA": "/home/user/.claude/plugins/data/adhoc-spike-inline",
+    "CLAUDE_SESSION_ID": null,
+    "CLAUDE_CODE_SESSION_ID": "ea050552-a61d-40d3-830d-6599e362d226",
+    "CLAUDE_EFFORT": "medium",
+    "CLAUDE_CODE_ENTRYPOINT": "cli",
+    "CLAUDECODE": "1",
+    "CLAUDE_PID": "1066332",
+    "ADHOC_SID": "spike-main",
+    "TMUX_PANE": "%0",
+    "TMUX": "/tmp/tmux-1000/spike-plugin,1066042,0",
+    "PWD": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "claude_like_names": [
+      "CLAUDECODE",
+      "CLAUDE_CODE_CHILD_NOTES_DIR",
+      "CLAUDE_CODE_CHILD_SESSION",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CODE_MESSAGING_SOCKET",
+      "<redacted-name>",
+      "CLAUDE_CODE_SESSION_ATTENDED",
+      "CLAUDE_CODE_SESSION_ID",
+      "CLAUDE_EFFORT",
+      "CLAUDE_PID",
+      "CLAUDE_PLUGIN_DATA",
+      "CLAUDE_PLUGIN_ROOT",
+      "CLAUDE_PROJECT_DIR"
+    ]
+  }
+}

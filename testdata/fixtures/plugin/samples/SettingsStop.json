@@ -1,0 +1,57 @@
+{
+  "event": "SettingsStop",
+  "ts": 1795876925.002424347,
+  "te": 1795876925.040729793,
+  "stdin": {
+    "session_id": "ea050552-a61d-40d3-830d-6599e362d226",
+    "transcript_path": "/home/user/.claude/projects/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226.jsonl",
+    "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "scratchpad_dir": "/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/scratchpad",
+    "prompt_id": "494f233f-f1e9-4e99-88ea-5aeb12e94daa",
+    "permission_mode": "bypassPermissions",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "Stop",
+    "stop_hook_active": false,
+    "last_assistant_message": "Hi again!\n\nZEBRA",
+    "background_tasks": [],
+    "session_crons": []
+  },
+  "proc": {
+    "pid": "1087761",
+    "ppid": "1087096",
+    "pcomm": "claude",
+    "gpid": "1066043",
+    "gcomm": "bash",
+    "stdin_tty": "no"
+  },
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "CLAUDE_PLUGIN_ROOT": null,
+    "CLAUDE_PLUGIN_DATA": null,
+    "CLAUDE_SESSION_ID": null,
+    "CLAUDE_CODE_SESSION_ID": "ea050552-a61d-40d3-830d-6599e362d226",
+    "CLAUDE_EFFORT": "medium",
+    "CLAUDE_CODE_ENTRYPOINT": "cli",
+    "CLAUDECODE": "1",
+    "CLAUDE_PID": "1087096",
+    "ADHOC_SID": "spike-run2",
+    "TMUX_PANE": "%0",
+    "TMUX": "/tmp/tmux-1000/spike-plugin,1066042,0",
+    "PWD": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "claude_like_names": [
+      "CLAUDECODE",
+      "CLAUDE_CODE_CHILD_NOTES_DIR",
+      "CLAUDE_CODE_CHILD_SESSION",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CODE_MESSAGING_SOCKET",
+      "<redacted-name>",
+      "CLAUDE_CODE_SESSION_ATTENDED",
+      "CLAUDE_CODE_SESSION_ID",
+      "CLAUDE_EFFORT",
+      "CLAUDE_PID",
+      "CLAUDE_PROJECT_DIR"
+    ]
+  }
+}

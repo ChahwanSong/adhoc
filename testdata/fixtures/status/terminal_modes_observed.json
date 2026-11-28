@@ -1,0 +1,21 @@
+{
+  "_source": "Raw pane output of interactive Claude Code 2.1.332 captured with `script -q -f -O typescript2 -c 'claude ...'` inside tmux 3.4 (TERM=tmux-256color), one full session: startup, busy turn, permission prompt (16s), approve, /exit. Counts are occurrences.",
+  "keyboard": {
+    "ESC[>5u": {"count": 5, "meaning": "kitty keyboard protocol push, flags 5 = disambiguate(1) + report alternate keys(4); tmux 3.4 ignores it"},
+    "ESC[?u": {"count": 1, "meaning": "kitty keyboard flags query"},
+    "ESC[<u": {"count": 8, "meaning": "kitty keyboard pop"},
+    "ESC[>4;2m": {"count": 5, "meaning": "xterm modifyOtherKeys mode 2 request; tmux 3.4 honours this per pane"},
+    "ESC[>4m": {"count": 3, "meaning": "modifyOtherKeys reset"}
+  },
+  "mouse": {"ESC[?1000h/?1002h/?1003h/?1006h": 4, "ESC[?1016l": 2, "meaning": "any-motion mouse tracking with SGR encoding: with tmux `mouse on`, wheel/clicks are forwarded to claude instead of entering copy-mode"},
+  "screen": {"ESC[?1049h": 1, "ESC[?1049l": 1, "meaning": "alternate screen (fullscreen renderer). tmux #{alternate_on}=1 while running; tmux scrollback does not accumulate the conversation"},
+  "other_modes": {"ESC[?2004h": "bracketed paste", "ESC[?1004h": "focus events", "ESC[?2031h": "colour-scheme change notifications", "ESC[>0q": "XTVERSION query"},
+  "osc": {
+    "OSC 0 '✳ spike-status-2'": 1,
+    "OSC 0 ''": 1,
+    "OSC 7501 '?'": {"count": 1, "meaning": "Program Status Protocol support query; inside tmux Claude asks tmux, which does not support it, so no status reporting"},
+    "OSC 8 hyperlinks": 2,
+    "OSC 9 / OSC 777 notifications": 0
+  },
+  "bel": {"standalone_BEL": 0, "BEL_as_OSC_terminator": 5, "meaning": "no terminal bell for permission prompt with default preferredNotifChannel=auto inside tmux; tmux window_bell_flag stayed 0"}
+}

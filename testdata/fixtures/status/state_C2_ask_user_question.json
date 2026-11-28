@@ -1,0 +1,68 @@
+{
+  "label": "C2_ask_user_question",
+  "tmux_formats": {
+    "pane_pid": "1058994",
+    "pane_current_command": "claude",
+    "pane_title": "✳ spike-status",
+    "pane_dead": "0",
+    "window_name": "cc",
+    "window_activity_flag": "0",
+    "window_bell_flag": "0",
+    "alternate_on": "1",
+    "cursor": "0,35"
+  },
+  "agents_json_entries": [
+    {
+      "pid": 1058994,
+      "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-status/work",
+      "kind": "interactive",
+      "startedAt": 1795876445543,
+      "sessionId": "fea0bc72-8a18-4837-b471-a7b87fc67a0a",
+      "name": "spike-status",
+      "status": "waiting",
+      "waitingFor": "input needed"
+    }
+  ],
+  "sessions_pid_json": {
+    "pid": 1058994,
+    "sessionId": "fea0bc72-8a18-4837-b471-a7b87fc67a0a",
+    "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-status/work",
+    "startedAt": 1795876445543,
+    "procStart": "13067555",
+    "version": "2.1.332",
+    "peerProtocol": 1,
+    "peerFeatures": [
+      "notify_idle",
+      "reply_across_default_dirs",
+      "artifact_yield"
+    ],
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "pidDomain": "<redacted>",
+    "asksForConvertedSkills": false,
+    "tmux": "spike:@1.%1",
+    "name": "spike-status",
+    "nameSource": "user",
+    "nameSince": 1795876445545,
+    "updatedAt": 1795876567506,
+    "status": "waiting",
+    "statusUpdatedAt": 1795876567506,
+    "waitingFor": "input needed"
+  },
+  "screen_tail": [
+    "✻ Worked for 2s · done 11:35 PM",
+    "❯ Use the AskUserQuestion tool to ask me: red or blue?",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    " ☐ Color",
+    "Red or blue?",
+    "❯ 1. Red",
+    "     Choose red.",
+    "  2. Blue",
+    "     Choose blue.",
+    "  3. Type something.",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  4. Chat about this",
+    "Enter to select · ↑/↓ to navigate · Esc to cancel",
+    "───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── spike-status ─"
+  ]
+}

@@ -1,0 +1,4 @@
+t=  0.5s --- prompt ready, sending task
+t=  1.0s ✳ Claude Code|claude|0
+t= 24.0s --- done; sending /exit
+t= 26.0s ✳ Numbers 1 to 40|claude|0

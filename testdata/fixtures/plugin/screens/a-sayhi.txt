@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Haiku 5.5 · Claude Ultra
+ ▝▝   ▝▝   ~/.claude/jobs/1eda59e7/tmp/spike-plugin/proj
+
+⚠ Your login expires in 3 days · run /login to renew
+
+▎ Debug mode enabled · logging to /home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/raw/debug-main.log
+
+❯ Say hi.
+
+● Hi! What can I help you with today?
+
+  ZEBRA
+
+✻ Worked for 1s · done 11:36 PM
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

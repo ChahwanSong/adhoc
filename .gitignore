@@ -1,0 +1,6 @@
+bin/
+dist/
+.claude/
+*.db
+*.db-wal
+*.db-shm

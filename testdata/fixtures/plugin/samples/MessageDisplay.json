@@ -1,0 +1,55 @@
+{
+  "event": "MessageDisplay",
+  "ts": 1795876599.946502792,
+  "te": 1795876599.995719321,
+  "stdin": {
+    "session_id": "ea050552-a61d-40d3-830d-6599e362d226",
+    "transcript_path": "/home/user/.claude/projects/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226.jsonl",
+    "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "scratchpad_dir": "/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/scratchpad",
+    "prompt_id": "901f0240-8dbb-47b2-bea6-245edac1ca12",
+    "hook_event_name": "MessageDisplay",
+    "turn_id": "fe07dd03-d4c7-4571-b63b-2dde6ead82f0",
+    "message_id": "41b53165-cf53-4b12-abfc-ec79b7bd9dd7",
+    "index": 0,
+    "final": false,
+    "delta": "Hi! What can I help you with today?\n\n"
+  },
+  "proc": {
+    "pid": "1068427",
+    "ppid": "1066332",
+    "pcomm": "claude",
+    "gpid": "1066043",
+    "gcomm": "bash",
+    "stdin_tty": "no"
+  },
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "CLAUDE_PLUGIN_ROOT": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/adhoc-spike",
+    "CLAUDE_PLUGIN_DATA": "/home/user/.claude/plugins/data/adhoc-spike-inline",
+    "CLAUDE_SESSION_ID": null,
+    "CLAUDE_CODE_SESSION_ID": "ea050552-a61d-40d3-830d-6599e362d226",
+    "CLAUDE_EFFORT": null,
+    "CLAUDE_CODE_ENTRYPOINT": "cli",
+    "CLAUDECODE": "1",
+    "CLAUDE_PID": "1066332",
+    "ADHOC_SID": "spike-main",
+    "TMUX_PANE": "%0",
+    "TMUX": "/tmp/tmux-1000/spike-plugin,1066042,0",
+    "PWD": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "claude_like_names": [
+      "CLAUDECODE",
+      "CLAUDE_CODE_CHILD_NOTES_DIR",
+      "CLAUDE_CODE_CHILD_SESSION",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CODE_MESSAGING_SOCKET",
+      "<redacted-name>",
+      "CLAUDE_CODE_SESSION_ATTENDED",
+      "CLAUDE_CODE_SESSION_ID",
+      "CLAUDE_PID",
+      "CLAUDE_PLUGIN_DATA",
+      "CLAUDE_PLUGIN_ROOT",
+      "CLAUDE_PROJECT_DIR"
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "pid": 1090722,
+  "sessionId": "e4880930-29bd-4efc-a5e6-ed3bfe2aec9b",
+  "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-status/work",
+  "startedAt": 1795876998732,
+  "procStart": "13126671",
+  "version": "2.1.332",
+  "peerProtocol": 1,
+  "peerFeatures": [
+    "notify_idle",
+    "reply_across_default_dirs",
+    "artifact_yield"
+  ],
+  "kind": "interactive",
+  "entrypoint": "cli",
+  "pidDomain": "linux:<redacted-machine-id>:pid:[4026531836]",
+  "asksForConvertedSkills": false,
+  "tmux": "spike:@3.%3",
+  "name": "spike-status-kb",
+  "nameSource": "user",
+  "nameSince": 1795876998735,
+  "updatedAt": 1795877079642,
+  "status": "idle",
+  "statusUpdatedAt": 1795877079642
+}

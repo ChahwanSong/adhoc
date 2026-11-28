@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Haiku 5.5 · Claude Ultra
+ ▝▝   ▝▝   ~/.claude/jobs/1eda59e7/tmp/spike-identity/proj
+
+  Updated: 60 features, 476 fixes, 187 other changes
+  code.claude.com/docs/en/changelog for details
+
+⚠ Your login expires in 3 days · run /login to renew
+
+  Fable 5.2 is here for your longest and toughest coding tasks. It draws down usage faster than Opus 5.5. Switch with /model.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Make auto mode your default permission mode?
+
+  Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and prompt injection before executing, runs the ones it assesses as lower-risk, and
+  blocks the rest.
+
+  ❯ Yes, set auto mode as my default permission mode
+    No, keep bypass permissions
+

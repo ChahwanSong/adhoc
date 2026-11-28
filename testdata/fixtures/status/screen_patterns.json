@@ -1,0 +1,38 @@
+{
+  "_source": "Observed in Claude Code 2.1.332, tmux 3.4, 160x45 pane, `capture-pane -p` (no -e), fullscreen/alt-screen renderer (alternate_on=1). Lines are from the bottom ~14 non-empty lines.",
+  "_note_prompt_char": "The input prompt marker is U+276F followed by U+00A0 (NBSP), bytes e2 9d af c2 a0, NOT a regular space. Prompt suggestions (ghost text) are rendered dim (SGR 2) after the marker and are indistinguishable from typed text without capture-pane -e.",
+  "states": {
+    "trust_dialog": {
+      "must_match": ["Yes, I trust this folder", "Enter to confirm · Esc to cancel"],
+      "example": [" Accessing workspace:", " ❯ No, exit", "   Yes, I trust this folder", " Enter to confirm · Esc to cancel"],
+      "answer": "send-keys Down, then Enter (default highlighted option is 'No, exit')"
+    },
+    "busy": {
+      "must_match_any": ["esc to interrupt"],
+      "spinner_line_regex": "^[·✢✳✶✻✽*] \\S+… \\((?:\\d+m )?\\d+s · [↓↑] [\\d.,k]+ tokens\\)$|^[·✢✳✶✻✽*] \\S+…$",
+      "example": ["✢ Accomplishing… (12s · ↓ 88 tokens)", "  ⏸ manual mode on · esc to interrupt"],
+      "extra_when_bash_running": "     (ctrl+b ctrl+b (twice) to run in background)"
+    },
+    "permission_prompt": {
+      "must_match": ["Do you want to proceed?"],
+      "also_seen": ["Esc to cancel · Tab to amend", " ❯ 1. Yes", "   4. No", " Bash command"],
+      "example": [" Bash command", " touch y.txt && ls -l y.txt", " Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and always allow access to <dir> from this project", "   3. Yes, and switch to auto mode · auto mode handles these prompts for you", "   4. No", " Esc to cancel · Tab to amend"]
+    },
+    "ask_user_question": {
+      "must_match": ["Enter to select · ↑/↓ to navigate · Esc to cancel"],
+      "example": [" ☐ Color", "Red or blue?", "❯ 1. Red", "  2. Blue", "  3. Type something.", "  4. Chat about this", "Enter to select · ↑/↓ to navigate · Esc to cancel"]
+    },
+    "idle_turn_done": {
+      "done_line_regex": "^[·✢✳✶✻✽*] \\S+ for (?:\\d+m )?\\d+s(?: · done \\d{1,2}:\\d{2} [AP]M)?$",
+      "example": ["✻ Baked for 22s · done 11:35 PM", "✻ Worked for 2s · done 11:35 PM", "✻ Cogitated for 2s · done 11:36 PM", "✻ Brewed for 8s · done 11:39 PM"],
+      "footer_idle_empty_input": "  ⏸ manual mode on · ? for shortcuts",
+      "note": "'? for shortcuts' appears only when the input box is empty; footer text varies with permission mode (⏵⏵ bypass permissions on / ⏵⏵ auto mode on / ⏸ manual mode on / ⏵⏵ accept edits on / ⏸ plan mode on)."
+    },
+    "exited": {
+      "remain_on_exit_off": "window closes; sessions/<pid>.json deleted",
+      "remain_on_exit_on": ["Resume this session with:", "claude --model haiku --permission-mode default --resume <session-uuid>", "Pane is dead (status 0, <date>)"]
+    }
+  },
+  "footer_permission_modes_cycle_observed_with_bypass_default": ["⏵⏵ bypass permissions on (shift+tab to cycle)", "⏵⏵ auto mode on (shift+tab to cycle)", "⏸ manual mode on · ? for shortcuts", "⏵⏵ accept edits on (shift+tab to cycle)", "⏸ plan mode on (shift+tab to cycle)"],
+  "pane_title": "Static '✳ <session name>' (OSC 0 set once at startup, cleared to '' on exit). Did NOT change across busy / permission / question / idle in 2.1.332 inside tmux."
+}

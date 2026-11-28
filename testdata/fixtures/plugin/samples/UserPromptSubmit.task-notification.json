@@ -1,0 +1,52 @@
+{
+  "event": "UserPromptSubmit",
+  "ts": 1795876616.838405329,
+  "te": 1795876616.877111550,
+  "stdin": {
+    "session_id": "ea050552-a61d-40d3-830d-6599e362d226",
+    "transcript_path": "/home/user/.claude/projects/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226.jsonl",
+    "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "scratchpad_dir": "/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/scratchpad",
+    "prompt_id": "8256165e-0a30-4e6f-87c5-40da5fcb56a2",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "<task-notification>\n<task-id>a6417e544a5827c9f</task-id>\n<tool-use-id>toolu_01CGvP6N9Z2CR8tbcL4AD6H5</tool-use-id>\n<output-file>/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/tasks/a6417e544a5827c9f.output</output-file>\n<status>completed</status>\n<summary>Agent \"Answer 2+2 (researcher)\" finished</summary>\n<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>\n<result>[researcher] 2+2 = 4.</result>\n<usage><subagent_tokens>3922</subagent_tokens><tool_uses>0</tool_uses><duration_ms>1083</duration_ms></usage>\n</task-notification>"
+  },
+  "proc": {
+    "pid": "1069650",
+    "ppid": "1066332",
+    "pcomm": "claude",
+    "gpid": "1066043",
+    "gcomm": "bash",
+    "stdin_tty": "no"
+  },
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "CLAUDE_PLUGIN_ROOT": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/adhoc-spike",
+    "CLAUDE_PLUGIN_DATA": "/home/user/.claude/plugins/data/adhoc-spike-inline",
+    "CLAUDE_SESSION_ID": null,
+    "CLAUDE_CODE_SESSION_ID": "ea050552-a61d-40d3-830d-6599e362d226",
+    "CLAUDE_EFFORT": null,
+    "CLAUDE_CODE_ENTRYPOINT": "cli",
+    "CLAUDECODE": "1",
+    "CLAUDE_PID": "1066332",
+    "ADHOC_SID": "spike-main",
+    "TMUX_PANE": "%0",
+    "TMUX": "/tmp/tmux-1000/spike-plugin,1066042,0",
+    "PWD": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "claude_like_names": [
+      "CLAUDECODE",
+      "CLAUDE_CODE_CHILD_NOTES_DIR",
+      "CLAUDE_CODE_CHILD_SESSION",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CODE_MESSAGING_SOCKET",
+      "<redacted-name>",
+      "CLAUDE_CODE_SESSION_ATTENDED",
+      "CLAUDE_CODE_SESSION_ID",
+      "CLAUDE_PID",
+      "CLAUDE_PLUGIN_DATA",
+      "CLAUDE_PLUGIN_ROOT",
+      "CLAUDE_PROJECT_DIR"
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+M-1 -> M-1
+M-9 -> M-9
+M-n -> M-n
+M-p -> M-p
+M-Up -> M-Up
+M-Down -> M-Down
+M-/ -> M-/
+M-? -> M-?
+M-Enter -> M-Enter
+C-M-p -> C-M-p
+M-S-Right -> M-S-Right
+M-] -> none
+M-Space -> M-Space
+M-z -> M-z
+M-h -> M-h
+M-d -> M-d

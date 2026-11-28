@@ -1,0 +1,74 @@
+{
+  "event": "PostToolUse",
+  "ts": 1795876615.033834426,
+  "te": 1795876615.075934633,
+  "stdin": {
+    "session_id": "ea050552-a61d-40d3-830d-6599e362d226",
+    "transcript_path": "/home/user/.claude/projects/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226.jsonl",
+    "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "scratchpad_dir": "/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/scratchpad",
+    "prompt_id": "e304fbd9-b173-452b-bcc2-48086fbf4016",
+    "permission_mode": "bypassPermissions",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PostToolUse",
+    "tool_name": "Agent",
+    "tool_input": {
+      "description": "Answer 2+2 (researcher)",
+      "prompt": "What is 2+2? Answer concisely with the result.",
+      "subagent_type": "adhoc-spike:researcher"
+    },
+    "tool_response": {
+      "isAsync": true,
+      "status": "async_launched",
+      "agentId": "a6417e544a5827c9f",
+      "description": "Answer 2+2 (researcher)",
+      "resolvedModel": "claude-haiku-5-5",
+      "prompt": "What is 2+2? Answer concisely with the result.",
+      "outputFile": "/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/tasks/a6417e544a5827c9f.output",
+      "canReadOutputFile": true,
+      "canContinueAgent": true
+    },
+    "tool_use_id": "toolu_01CGvP6N9Z2CR8tbcL4AD6H5",
+    "duration_ms": 15
+  },
+  "proc": {
+    "pid": "1069249",
+    "ppid": "1066332",
+    "pcomm": "claude",
+    "gpid": "1066043",
+    "gcomm": "bash",
+    "stdin_tty": "no"
+  },
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "CLAUDE_PLUGIN_ROOT": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/adhoc-spike",
+    "CLAUDE_PLUGIN_DATA": "/home/user/.claude/plugins/data/adhoc-spike-inline",
+    "CLAUDE_SESSION_ID": null,
+    "CLAUDE_CODE_SESSION_ID": "ea050552-a61d-40d3-830d-6599e362d226",
+    "CLAUDE_EFFORT": "medium",
+    "CLAUDE_CODE_ENTRYPOINT": "cli",
+    "CLAUDECODE": "1",
+    "CLAUDE_PID": "1066332",
+    "ADHOC_SID": "spike-main",
+    "TMUX_PANE": "%0",
+    "TMUX": "/tmp/tmux-1000/spike-plugin,1066042,0",
+    "PWD": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "claude_like_names": [
+      "CLAUDECODE",
+      "CLAUDE_CODE_CHILD_NOTES_DIR",
+      "CLAUDE_CODE_CHILD_SESSION",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CODE_MESSAGING_SOCKET",
+      "<redacted-name>",
+      "CLAUDE_CODE_SESSION_ATTENDED",
+      "CLAUDE_CODE_SESSION_ID",
+      "CLAUDE_EFFORT",
+      "CLAUDE_PID",
+      "CLAUDE_PLUGIN_DATA",
+      "CLAUDE_PLUGIN_ROOT",
+      "CLAUDE_PROJECT_DIR"
+    ]
+  }
+}

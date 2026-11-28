@@ -1,0 +1,13 @@
+[
+  {
+    "pid": 716372,
+    "id": "<redacted>",
+    "cwd": "<redacted-cwd>",
+    "kind": "background",
+    "startedAt": 1795850488167,
+    "sessionId": "<redacted>",
+    "name": "<redacted-name>",
+    "status": "busy",
+    "state": "working"
+  }
+]

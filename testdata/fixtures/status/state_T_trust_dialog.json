@@ -1,0 +1,28 @@
+{
+  "label": "T_trust_dialog",
+  "tmux_formats": {
+    "pane_pid": "1058994",
+    "pane_current_command": "claude",
+    "pane_title": "devhost",
+    "pane_dead": "0",
+    "window_name": "cc",
+    "window_activity_flag": "0",
+    "window_bell_flag": "0",
+    "alternate_on": "0",
+    "cursor": "1,13"
+  },
+  "agents_json_entries": [],
+  "sessions_pid_json": "(missing)\n1058775.<redacted-hash>.key\n1058775.json\n1058994.<redacted-hash>.key\n1059102.<redacted-hash>.key\n1059102.json\n716372.<redacted-hash>.key\n716372.json",
+  "screen_tail": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    " Accessing workspace:",
+    " /home/user/.claude/jobs/1eda59e7/tmp/spike-status/work",
+    " Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not,",
+    " take a moment to review what's in this folder first.",
+    " Claude Code'll be able to read, edit, and execute files here.",
+    " Security guide",
+    " ❯ No, exit",
+    "   Yes, I trust this folder",
+    " Enter to confirm · Esc to cancel"
+  ]
+}

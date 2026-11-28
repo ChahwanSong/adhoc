@@ -1,0 +1,56 @@
+{
+  "event": "StopFailure",
+  "ts": 1795877212.922619245,
+  "te": 1795877212.959697662,
+  "stdin": {
+    "session_id": "1735f2db-6f04-4aa3-a890-9d3b4f1626f5",
+    "transcript_path": "/home/user/.claude/projects/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/1735f2db-6f04-4aa3-a890-9d3b4f1626f5.jsonl",
+    "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "scratchpad_dir": "/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/1735f2db-6f04-4aa3-a890-9d3b4f1626f5/scratchpad",
+    "prompt_id": "3f56dd57-9bba-484d-b70f-d9fff41fc3c1",
+    "effort": {
+      "level": "high"
+    },
+    "hook_event_name": "StopFailure",
+    "error": "model_not_found",
+    "last_assistant_message": "There's an issue with the selected model (claude-nonexistent-9-9). It may not exist or you may not have access to it. Run /model to pick a different model."
+  },
+  "proc": {
+    "pid": "1101422",
+    "ppid": "1100911",
+    "pcomm": "claude",
+    "gpid": "1066043",
+    "gcomm": "bash",
+    "stdin_tty": "no"
+  },
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "CLAUDE_PLUGIN_ROOT": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/adhoc-spike",
+    "CLAUDE_PLUGIN_DATA": "/home/user/.claude/plugins/data/adhoc-spike-inline",
+    "CLAUDE_SESSION_ID": null,
+    "CLAUDE_CODE_SESSION_ID": "1735f2db-6f04-4aa3-a890-9d3b4f1626f5",
+    "CLAUDE_EFFORT": "high",
+    "CLAUDE_CODE_ENTRYPOINT": "cli",
+    "CLAUDECODE": "1",
+    "CLAUDE_PID": "1100911",
+    "ADHOC_SID": "spike-run4",
+    "TMUX_PANE": "%0",
+    "TMUX": "/tmp/tmux-1000/spike-plugin,1066042,0",
+    "PWD": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "claude_like_names": [
+      "CLAUDECODE",
+      "CLAUDE_CODE_CHILD_NOTES_DIR",
+      "CLAUDE_CODE_CHILD_SESSION",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CODE_MESSAGING_SOCKET",
+      "<redacted-name>",
+      "CLAUDE_CODE_SESSION_ATTENDED",
+      "CLAUDE_CODE_SESSION_ID",
+      "CLAUDE_EFFORT",
+      "CLAUDE_PID",
+      "CLAUDE_PLUGIN_DATA",
+      "CLAUDE_PLUGIN_ROOT",
+      "CLAUDE_PROJECT_DIR"
+    ]
+  }
+}

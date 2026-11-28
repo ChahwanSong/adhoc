@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  claude-nonexistent-9-9 · Claude Ultra
+ ▝▝   ▝▝   ~/.claude/jobs/1eda59e7/tmp/spike-plugin/proj
+
+⚠ Model "claude-nonexistent-9-9" isn't recognized · context assumed to be 1m tokens · update Claude Code, or see the docs
+⚠ Your login expires in 3 days · run /login to renew
+
+▎ Debug mode enabled · logging to /home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/raw/debug-run4.log
+
+❯ hi
+
+● There's an issue with the selected model (claude-nonexistent-9-9). It may not exist or you may not have access to it. Run /model to pick a different model.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                                                                                                      ● high · /effort
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Once fixed, resend your message
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents

@@ -1,0 +1,26 @@
+{
+  "pid": 1093912,
+  "sessionId": "b590fbd8-5d77-46a3-9ea7-7f685029144a",
+  "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-identity/proj2",
+  "startedAt": 1795877066094,
+  "procStart": "13133407",
+  "version": "2.1.332",
+  "peerProtocol": 1,
+  "peerFeatures": [
+    "notify_idle",
+    "reply_across_default_dirs",
+    "artifact_yield"
+  ],
+  "kind": "interactive",
+  "entrypoint": "cli",
+  "pidDomain": "linux:<redacted-machine-id>:pid:[4026531836]",
+  "asksForConvertedSkills": false,
+  "tmux": "id:@9.%9",
+  "messagingSocketPath": "/run/user/1000/cc-socks/1093912.sock",
+  "name": "spike-identity",
+  "nameSource": "user",
+  "nameSince": 1795877066120,
+  "updatedAt": 1795877066256,
+  "status": "idle",
+  "statusUpdatedAt": 1795877066256
+}

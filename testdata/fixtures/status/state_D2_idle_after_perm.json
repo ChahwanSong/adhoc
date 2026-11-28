@@ -1,0 +1,66 @@
+{
+  "label": "D2_idle_after_perm",
+  "tmux_formats": {
+    "pane_pid": "1058994",
+    "pane_current_command": "claude",
+    "pane_title": "✳ spike-status",
+    "pane_dead": "0",
+    "window_name": "cc",
+    "window_activity_flag": "0",
+    "window_bell_flag": "0",
+    "alternate_on": "1",
+    "cursor": "2,42"
+  },
+  "agents_json_entries": [
+    {
+      "pid": 1058994,
+      "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-status/work",
+      "kind": "interactive",
+      "startedAt": 1795876445543,
+      "sessionId": "fea0bc72-8a18-4837-b471-a7b87fc67a0a",
+      "name": "spike-status",
+      "status": "idle"
+    }
+  ],
+  "sessions_pid_json": {
+    "pid": 1058994,
+    "sessionId": "fea0bc72-8a18-4837-b471-a7b87fc67a0a",
+    "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-status/work",
+    "startedAt": 1795876445543,
+    "procStart": "13067555",
+    "version": "2.1.332",
+    "peerProtocol": 1,
+    "peerFeatures": [
+      "notify_idle",
+      "reply_across_default_dirs",
+      "artifact_yield"
+    ],
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "pidDomain": "<redacted>",
+    "asksForConvertedSkills": false,
+    "tmux": "spike:@1.%1",
+    "name": "spike-status",
+    "nameSource": "user",
+    "nameSince": 1795876445545,
+    "updatedAt": 1795876549256,
+    "status": "idle",
+    "statusUpdatedAt": 1795876549256
+  },
+  "screen_tail": [
+    "● Session was started with bypass permissions, so plan mode won't ask before most edits or commands. Start a new session without bypass permissions for",
+    "  prompts in plan mode.",
+    "❯ Run with Bash: sleep 20; echo done",
+    "  Ran 1 shell command",
+    "● The command finished and printed done. It waited 20 seconds first.",
+    "✻ Baked for 22s · done 11:35 PM",
+    "❯ Run with Bash: touch y.txt",
+    "  Ran 1 shell command",
+    "● I created y.txt in the working directory. It's an empty file.",
+    "✻ Worked for 2s · done 11:35 PM",
+    "───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── spike-status ─",
+    "❯ delete y.txt",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ⏸ manual mode on · ? for shortcuts"
+  ]
+}

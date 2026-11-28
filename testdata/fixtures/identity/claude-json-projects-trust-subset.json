@@ -1,0 +1,24 @@
+{
+  "projects": {
+    "/home/user/.claude/jobs/1eda59e7/tmp/spike-identity/proj": {
+      "hasTrustDialogAccepted": true,
+      "lastGracefulShutdown": true,
+      "lastSessionId": "5ac21cfd-91d2-4b1b-a27d-6691ca5b4021"
+    },
+    "/home/user/.claude/jobs/1eda59e7/tmp/spike-identity/proj2": {
+      "hasTrustDialogAccepted": true,
+      "lastGracefulShutdown": true,
+      "lastSessionId": "b590fbd8-5d77-46a3-9ea7-7f685029144a"
+    },
+    "/home/user/.claude/jobs/1eda59e7/tmp/spike-identity/proj2/sub": {
+      "hasTrustDialogAccepted": false,
+      "lastGracefulShutdown": true,
+      "lastSessionId": "b7568500-4c23-4771-aaac-342f49b78cb5"
+    },
+    "/home/user/.claude/jobs/1eda59e7/tmp/spike-identity/fresh_A.b c+한글": {
+      "hasTrustDialogAccepted": true,
+      "lastGracefulShutdown": true,
+      "lastSessionId": "f143b3ee-b273-4810-8885-954b90da18e8"
+    }
+  }
+}

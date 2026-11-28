@@ -1,0 +1,13 @@
+died %5 sid=sid-d1 status=3 signal= win=d1
+died %6 sid=sid-d2 status= signal=15 win=d2
+died %7 sid= status=0 signal= win=d3
+died hook_pane=%12 pane_id=%12 hook_window= status=4
+window-unlinked hook_window=@15 window_id=@0
+exited hook_pane=%13 pane_id=%0 hook_window= hook_window_name=
+window-unlinked hook_window=@16 window_id=@0
+exited hook_pane=%14 pane_id=%0 hook_window= hook_window_name=
+window-unlinked hook_window=@17 window_id=@0
+exited hook_pane=%15 pane_id=%0 hook_window= hook_window_name=
+window-unlinked hook_window=@18 window_id=@0
+died %4 s3 0
+died %4 s3 0

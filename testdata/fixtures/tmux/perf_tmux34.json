@@ -1,0 +1,59 @@
+{
+ "new_window_ms": {
+  "n": 25,
+  "min": 2.55,
+  "p50": 3.14,
+  "p95": 5.52,
+  "max": 6.73,
+  "mean": 3.52
+ },
+ "total_panes": 30,
+ "cli_swap_pane_ms": {
+  "n": 50,
+  "min": 2.07,
+  "p50": 2.24,
+  "p95": 2.79,
+  "max": 3.13,
+  "mean": 2.34
+ },
+ "cli_chain_swap_ms": {
+  "n": 50,
+  "min": 2.16,
+  "p50": 2.38,
+  "p95": 5.08,
+  "max": 11.42,
+  "mean": 3.01
+ },
+ "cli_list_panes_a_ms": {
+  "n": 50,
+  "min": 1.55,
+  "p50": 2.04,
+  "p95": 2.27,
+  "max": 2.96,
+  "mean": 1.98
+ },
+ "list_panes_bytes": 1522,
+ "ctl_swap_pane_ms": {
+  "n": 50,
+  "min": 0.0,
+  "p50": 0.84,
+  "p95": 0.98,
+  "max": 1.38,
+  "mean": 0.65
+ },
+ "ctl_list_panes_a_ms": {
+  "n": 50,
+  "min": 0.3,
+  "p50": 0.35,
+  "p95": 0.38,
+  "max": 0.79,
+  "mean": 0.35
+ },
+ "ctl_list_panes_lines": 30,
+ "ctl_client_changed_window_sizes": false,
+ "clients_during_ctl": [
+  "/dev/pts/23 attached,focused,UTF-8 200x50",
+  "client-1187846 attached,focused,control-mode,ignore-size,no-output,UTF-8 80x"
+ ],
+ "panes_after_cleanup": 5
+}

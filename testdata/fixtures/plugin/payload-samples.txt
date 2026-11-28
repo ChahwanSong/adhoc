@@ -1,0 +1,62 @@
+## SessionStart
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","hook_event_name":"SessionStart","source":"startup","model":"claude-haiku-5-5"}
+## SessionStart.resume
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","hook_event_name":"SessionStart","source":"resume","seconds_since_last_response":33,"context_tokens":55264,"prompt_cache_likely_expired":false,"estimated_cache_write_usd":0.0111}
+## SessionStart.clear
+{"session_id":"1097973f-8dfe-4e1c-b9e0-9edc5fea6422","hook_event_name":"SessionStart","source":"clear"}
+## SessionStart.compact
+{"session_id":"5ef2b756-4fd5-46ca-ad91-49847420c359","prompt_id":"23b7bc68-1a17-4ab6-968a-8c321299c486","hook_event_name":"SessionStart","source":"compact","model":"claude-haiku-5-5"}
+## InstructionsLoaded
+{"session_id":"5ef2b756-4fd5-46ca-ad91-49847420c359","hook_event_name":"InstructionsLoaded","file_path":"/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj/CLAUDE.md","memory_type":"Project","load_reason":"session_start"}
+## UserPromptSubmit
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"901f0240-8dbb-47b2-bea6-245edac1ca12","permission_mode":"bypassPermissions","hook_event_name":"UserPromptSubmit","prompt":"Say hi."}
+## UserPromptSubmit.task-notification
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"8256165e-0a30-4e6f-87c5-40da5fcb56a2","permission_mode":"bypassPermissions","hook_event_name":"UserPromptSubmit","prompt":"<task-notification>\n<task-id>a6417e544a5827c9f</task-id>\n<tool-use-id>toolu_01CGvP6N9Z2CR8tbcL4AD6H5</tool-use-id>\n<output-file>/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/tasks/a6417e544a5827c9f.output</output-file>\n<status>completed"}
+## UserPromptExpansion
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"2fd05852-ca33-46db-a79c-0e15f5ba3eda","permission_mode":"default","hook_event_name":"UserPromptExpansion","expansion_type":"slash_command","command_name":"adhoc-spike:ping","command_args":"","command_source":"plugin","prompt":"/adhoc-spike:ping"}
+## PreToolUse
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"e304fbd9-b173-452b-bcc2-48086fbf4016","permission_mode":"bypassPermissions","effort":{"level":"medium"},"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"description":"Answer 2+2 (researcher)","prompt":"What is 2+2? Answer concisely with the result.","subagent_type":"adhoc-spike:researcher"},"tool_use_id":"toolu_01CGvP6N9Z2CR8tbcL4AD6H5"}
+## PreToolUse.Agent
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"e304fbd9-b173-452b-bcc2-48086fbf4016","permission_mode":"bypassPermissions","effort":{"level":"medium"},"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"description":"Answer 2+2 (researcher)","prompt":"What is 2+2? Answer concisely with the result.","subagent_type":"adhoc-spike:researcher"},"tool_use_id":"toolu_01CGvP6N9Z2CR8tbcL4AD6H5"}
+## PermissionRequest
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"73c96b7e-3b2f-4fac-ba9b-3e36010b5d57","permission_mode":"default","effort":{"level":"medium"},"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"touch x.txt && ls -l x.txt","description":"Create empty file x.txt and confirm it exists"},"permission_suggestions":[{"type":"addDirectories","directories":["/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj"],"destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}]}
+## Notification.permission_prompt
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"73c96b7e-3b2f-4fac-ba9b-3e36010b5d57","hook_event_name":"Notification","message":"Claude needs your permission","notification_type":"permission_prompt"}
+## Notification.idle_prompt
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"73c96b7e-3b2f-4fac-ba9b-3e36010b5d57","hook_event_name":"Notification","message":"Claude is waiting for your input","notification_type":"idle_prompt"}
+## PostToolUse
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"e304fbd9-b173-452b-bcc2-48086fbf4016","permission_mode":"bypassPermissions","effort":{"level":"medium"},"hook_event_name":"PostToolUse","tool_name":"Agent","tool_input":{"description":"Answer 2+2 (researcher)","prompt":"What is 2+2? Answer concisely with the result.","subagent_type":"adhoc-spike:researcher"},"tool_response":{"isAsync":true,"status":"async_launched","agentId":"a6417e544a5827c9f","description":"Answer 2+2 (researcher)","resolvedModel":"claude-haiku-5-5","prompt":"What is 2+2? Answer concisely with the result.","outputFile":"/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/tasks/a6417e544a5827c9f.output","canReadOutputFile":true,"canContinueAgent":true},"tool_use_id":"toolu_01CGvP6N9Z2CR8tbcL4AD6H5","duration_ms":15}
+## PostToolUse.Agent
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"e304fbd9-b173-452b-bcc2-48086fbf4016","permission_mode":"bypassPermissions","effort":{"level":"medium"},"hook_event_name":"PostToolUse","tool_name":"Agent","tool_input":{"description":"Answer 2+2 (researcher)","prompt":"What is 2+2? Answer concisely with the result.","subagent_type":"adhoc-spike:researcher"},"tool_response":{"isAsync":true,"status":"async_launched","agentId":"a6417e544a5827c9f","description":"Answer 2+2 (researcher)","resolvedModel":"claude-haiku-5-5","prompt":"What is 2+2? Answer concisely with the result.","outputFile":"/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/tasks/a6417e544a5827c9f.output","canReadOutputFile":true,"canContinueAgent":true},"tool_use_id":"toolu_01CGvP6N9Z2CR8tbcL4AD6H5","duration_ms":15}
+## PostToolUseFailure
+{"session_id":"5ef2b756-4fd5-46ca-ad91-49847420c359","prompt_id":"10b0d33a-1c6b-4ba1-b700-68f0d60ffa09","permission_mode":"bypassPermissions","effort":{"level":"medium"},"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"cat /nonexistent/file","description":"Attempt to read a nonexistent file"},"tool_use_id":"toolu_01QXm7AnuuTg1EBkG4Mpf8qs","error":"Exit code 1\ncat: /nonexistent/file: No such file or directory","is_interrupt":false,"duration_ms":28}
+## PostToolBatch
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"e304fbd9-b173-452b-bcc2-48086fbf4016","permission_mode":"bypassPermissions","effort":{"level":"medium"},"hook_event_name":"PostToolBatch","tool_calls":[{"tool_name":"Agent","tool_input":{"description":"Answer 2+2 (researcher)","subagent_type":"adhoc-spike:researcher","prompt":"What is 2+2? Answer concisely with the result."},"tool_use_id":"toolu_01CGvP6N9Z2CR8tbcL4AD6H5","tool_response":"[{\"type\":\"text\",\"text\":\"Async agent launched successfully. (This tool result is internal metadata — never quote or paste"},{"tool_name":"Agent","tool_input":{"description":"Answer 2+2 (reviewer)","subagent_type":"adhoc-spike:reviewer","prompt":"What is 2+2? Answer concisely with the result, and state whether you verify it as correct."},"tool_use_id":"toolu_01REzko4caqiUWjo94JKtAGn","tool_response":"[{\"type\":\"text\",\"text\":\"Async agent launched successfully. (This tool result is internal metadata — never quote or paste"}]}
+## SubagentStart
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"e304fbd9-b173-452b-bcc2-48086fbf4016","agent_id":"a6417e544a5827c9f","agent_type":"adhoc-spike:researcher","hook_event_name":"SubagentStart"}
+## SubagentStop
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"e304fbd9-b173-452b-bcc2-48086fbf4016","permission_mode":"bypassPermissions","agent_id":"a6417e544a5827c9f","agent_type":"adhoc-spike:researcher","effort":{"level":"medium"},"hook_event_name":"SubagentStop","stop_hook_active":false,"agent_transcript_path":"/home/user/.claude/projects/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/subagents/agent-a6417e544a5827c9f.jsonl","last_assistant_message":"[researcher] 2+2 = 4.","background_tasks":[{"id":"a6417e544a5827c9f","type":"subagent","status":"running","description":"Answer 2+2 (researcher)","agent_type":"adhoc-spike:researcher"},{"id":"a6f7810634f196d0f","type":"subagent","status":"running","description":"Answer 2+2 (reviewer)","agent_type":"adhoc-spike:reviewer"}],"session_crons":[]}
+## SubagentStop.internal-empty-agent_type
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"fcda62ff-55bf-4e4e-85f4-321c63d38473","permission_mode":"bypassPermissions","agent_id":"a99016a7964420baa","agent_type":"","effort":{"level":"medium"},"hook_event_name":"SubagentStop","stop_hook_active":false,"agent_transcript_path":"/home/user/.claude/projects/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/ea050552-a61d-40d3-830d-6599e362d226/subagents/agent-a99016a7964420baa.jsonl","last_assistant_message":"show me the subagent results\nZEBRA","background_tasks":[],"session_crons":[]}
+## MessageDisplay
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"901f0240-8dbb-47b2-bea6-245edac1ca12","hook_event_name":"MessageDisplay","turn_id":"fe07dd03-d4c7-4571-b63b-2dde6ead82f0","message_id":"41b53165-cf53-4b12-abfc-ec79b7bd9dd7","index":0,"final":false,"delta":"Hi! What can I help you with today?\n\n"}
+## Stop
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"901f0240-8dbb-47b2-bea6-245edac1ca12","permission_mode":"bypassPermissions","effort":{"level":"medium"},"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"Hi! What can I help you with today?\n\nZEBRA","background_tasks":[],"session_crons":[]}
+## StopFailure
+{"session_id":"1735f2db-6f04-4aa3-a890-9d3b4f1626f5","prompt_id":"3f56dd57-9bba-484d-b70f-d9fff41fc3c1","effort":{"level":"high"},"hook_event_name":"StopFailure","error":"model_not_found","last_assistant_message":"There's an issue with the selected model (claude-nonexistent-9-9). It may not exist or you may not have access to it. Run /model to pick a different model."}
+## PreCompact
+{"session_id":"5ef2b756-4fd5-46ca-ad91-49847420c359","prompt_id":"23b7bc68-1a17-4ab6-968a-8c321299c486","hook_event_name":"PreCompact","trigger":"manual","custom_instructions":null}
+## PostCompact
+{"session_id":"5ef2b756-4fd5-46ca-ad91-49847420c359","prompt_id":"23b7bc68-1a17-4ab6-968a-8c321299c486","hook_event_name":"PostCompact","trigger":"manual","compact_summary":"<analysis>\nChronological walk-through of the conversation:\n\n1. The user's first real request: run `cat /nonexistent/file`, then `cd /tmp && pwd` as two separate Bash calls, then reply \"done.\" I ran the first, which failed with exit code 1 (\"No such file or directory\"). I then ran the second, which printed `/tmp` and reported that the shell cwd was reset to the project directory. I replied \"done.\" ...<trimmed>"}
+## PreModelSwitch
+{"session_id":"5ef2b756-4fd5-46ca-ad91-49847420c359","prompt_id":"9951763b-4843-461a-a54f-54117c089f31","hook_event_name":"PreModelSwitch","from_model":"claude-haiku-5-5","to_model":"claude-sonnet-5-5","requested_model":"sonnet","source":"command","context_tokens":56943,"prompt_cache_warm":true,"cache_ttl":"1h","estimated_cache_write_usd":0.2278,"pricing":"catalog"}
+## PostModelSwitch
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"fcda62ff-55bf-4e4e-85f4-321c63d38473","hook_event_name":"PostModelSwitch","from_model":"claude-haiku-5-5","to_model":"claude-sonnet-5-5","requested_model":null,"source":"auto","context_tokens":54162,"prompt_cache_warm":true,"cache_ttl":"1h","estimated_cache_write_usd":0.2166,"pricing":"catalog"}
+## ConfigChange
+{"session_id":"5ef2b756-4fd5-46ca-ad91-49847420c359","hook_event_name":"ConfigChange","source":"local_settings","file_path":"/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj/.claude/settings.local.json"}
+## SessionEnd
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"0a3478c3-0de0-477d-91eb-7475e7b7251f","hook_event_name":"SessionEnd","reason":"prompt_input_exit"}
+## SessionEnd.sighup-other
+{"session_id":"ea050552-a61d-40d3-830d-6599e362d226","prompt_id":"494f233f-f1e9-4e99-88ea-5aeb12e94daa","hook_event_name":"SessionEnd","reason":"other"}
+## SessionEnd.clear
+{"session_id":"5ef2b756-4fd5-46ca-ad91-49847420c359","prompt_id":"44b6c953-c2f8-4273-8491-8b120f2a8610","hook_event_name":"SessionEnd","reason":"clear"}

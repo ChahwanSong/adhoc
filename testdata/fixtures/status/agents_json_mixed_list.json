@@ -1,0 +1,58 @@
+[
+  {
+    "pid": 716372,
+    "id": "<redacted>",
+    "cwd": "<redacted-cwd>",
+    "kind": "background",
+    "startedAt": 1795850488167,
+    "sessionId": "<redacted>",
+    "name": "<redacted-name>",
+    "status": "busy",
+    "state": "working"
+  },
+  {
+    "pid": 1059102,
+    "cwd": "<redacted-cwd>",
+    "kind": "interactive",
+    "startedAt": 1795876429090,
+    "sessionId": "<redacted>",
+    "name": "<redacted-name>",
+    "status": "idle"
+  },
+  {
+    "pid": 1089292,
+    "cwd": "<redacted-cwd>",
+    "kind": "interactive",
+    "startedAt": 1795876970516,
+    "sessionId": "<redacted>",
+    "name": "<redacted-name>",
+    "status": "idle"
+  },
+  {
+    "pid": 1090722,
+    "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-status/work",
+    "kind": "interactive",
+    "startedAt": 1795876998732,
+    "sessionId": "e4880930-29bd-4efc-a5e6-ed3bfe2aec9b",
+    "name": "spike-status-kb",
+    "status": "idle"
+  },
+  {
+    "pid": 1093912,
+    "cwd": "<redacted-cwd>",
+    "kind": "interactive",
+    "startedAt": 1795877066094,
+    "sessionId": "<redacted>",
+    "name": "<redacted-name>",
+    "status": "idle"
+  },
+  {
+    "pid": 1096642,
+    "cwd": "<redacted-cwd>",
+    "kind": "interactive",
+    "startedAt": 1795877110296,
+    "sessionId": "<redacted>",
+    "name": "<redacted-name>",
+    "status": "busy"
+  }
+]

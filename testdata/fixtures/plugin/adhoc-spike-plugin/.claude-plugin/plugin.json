@@ -1,0 +1,5 @@
+{
+  "name": "adhoc-spike",
+  "version": "0.0.1",
+  "description": "adhoc spike plugin: hook logger, role subagents, orchestrate skill"
+}

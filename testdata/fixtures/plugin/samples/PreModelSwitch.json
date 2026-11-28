@@ -1,0 +1,59 @@
+{
+  "event": "PreModelSwitch",
+  "ts": 1795877019.563974032,
+  "te": 1795877019.611941598,
+  "stdin": {
+    "session_id": "5ef2b756-4fd5-46ca-ad91-49847420c359",
+    "transcript_path": "/home/user/.claude/projects/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/5ef2b756-4fd5-46ca-ad91-49847420c359.jsonl",
+    "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "scratchpad_dir": "/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/5ef2b756-4fd5-46ca-ad91-49847420c359/scratchpad",
+    "prompt_id": "9951763b-4843-461a-a54f-54117c089f31",
+    "hook_event_name": "PreModelSwitch",
+    "from_model": "claude-haiku-5-5",
+    "to_model": "claude-sonnet-5-5",
+    "requested_model": "sonnet",
+    "source": "command",
+    "context_tokens": 56943,
+    "prompt_cache_warm": true,
+    "cache_ttl": "1h",
+    "estimated_cache_write_usd": 0.2278,
+    "pricing": "catalog"
+  },
+  "proc": {
+    "pid": "1091892",
+    "ppid": "1089292",
+    "pcomm": "claude",
+    "gpid": "1066043",
+    "gcomm": "bash",
+    "stdin_tty": "no"
+  },
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "CLAUDE_PLUGIN_ROOT": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/adhoc-spike",
+    "CLAUDE_PLUGIN_DATA": "/home/user/.claude/plugins/data/adhoc-spike-inline",
+    "CLAUDE_SESSION_ID": null,
+    "CLAUDE_CODE_SESSION_ID": "5ef2b756-4fd5-46ca-ad91-49847420c359",
+    "CLAUDE_EFFORT": null,
+    "CLAUDE_CODE_ENTRYPOINT": "cli",
+    "CLAUDECODE": "1",
+    "CLAUDE_PID": "1089292",
+    "ADHOC_SID": "spike-run3",
+    "TMUX_PANE": "%0",
+    "TMUX": "/tmp/tmux-1000/spike-plugin,1066042,0",
+    "PWD": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "claude_like_names": [
+      "CLAUDECODE",
+      "CLAUDE_CODE_CHILD_NOTES_DIR",
+      "CLAUDE_CODE_CHILD_SESSION",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CODE_MESSAGING_SOCKET",
+      "<redacted-name>",
+      "CLAUDE_CODE_SESSION_ATTENDED",
+      "CLAUDE_CODE_SESSION_ID",
+      "CLAUDE_PID",
+      "CLAUDE_PLUGIN_DATA",
+      "CLAUDE_PLUGIN_ROOT",
+      "CLAUDE_PROJECT_DIR"
+    ]
+  }
+}

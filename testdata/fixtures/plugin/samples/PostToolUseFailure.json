@@ -1,0 +1,64 @@
+{
+  "event": "PostToolUseFailure",
+  "ts": 1795876991.858834675,
+  "te": 1795876991.902611297,
+  "stdin": {
+    "session_id": "5ef2b756-4fd5-46ca-ad91-49847420c359",
+    "transcript_path": "/home/user/.claude/projects/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/5ef2b756-4fd5-46ca-ad91-49847420c359.jsonl",
+    "cwd": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "scratchpad_dir": "/tmp/claude-UID/-home-user--claude-jobs-1eda59e7-tmp-spike-plugin-proj/5ef2b756-4fd5-46ca-ad91-49847420c359/scratchpad",
+    "prompt_id": "10b0d33a-1c6b-4ba1-b700-68f0d60ffa09",
+    "permission_mode": "bypassPermissions",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PostToolUseFailure",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cat /nonexistent/file",
+      "description": "Attempt to read a nonexistent file"
+    },
+    "tool_use_id": "toolu_01QXm7AnuuTg1EBkG4Mpf8qs",
+    "error": "Exit code 1\ncat: /nonexistent/file: No such file or directory",
+    "is_interrupt": false,
+    "duration_ms": 28
+  },
+  "proc": {
+    "pid": "1090306",
+    "ppid": "1089292",
+    "pcomm": "claude",
+    "gpid": "1066043",
+    "gcomm": "bash",
+    "stdin_tty": "no"
+  },
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "CLAUDE_PLUGIN_ROOT": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/adhoc-spike",
+    "CLAUDE_PLUGIN_DATA": "/home/user/.claude/plugins/data/adhoc-spike-inline",
+    "CLAUDE_SESSION_ID": null,
+    "CLAUDE_CODE_SESSION_ID": "5ef2b756-4fd5-46ca-ad91-49847420c359",
+    "CLAUDE_EFFORT": "medium",
+    "CLAUDE_CODE_ENTRYPOINT": "cli",
+    "CLAUDECODE": "1",
+    "CLAUDE_PID": "1089292",
+    "ADHOC_SID": "spike-run3",
+    "TMUX_PANE": "%0",
+    "TMUX": "/tmp/tmux-1000/spike-plugin,1066042,0",
+    "PWD": "/home/user/.claude/jobs/1eda59e7/tmp/spike-plugin/proj",
+    "claude_like_names": [
+      "CLAUDECODE",
+      "CLAUDE_CODE_CHILD_NOTES_DIR",
+      "CLAUDE_CODE_CHILD_SESSION",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CODE_MESSAGING_SOCKET",
+      "<redacted-name>",
+      "CLAUDE_CODE_SESSION_ATTENDED",
+      "CLAUDE_CODE_SESSION_ID",
+      "CLAUDE_EFFORT",
+      "CLAUDE_PID",
+      "CLAUDE_PLUGIN_DATA",
+      "CLAUDE_PLUGIN_ROOT",
+      "CLAUDE_PROJECT_DIR"
+    ]
+  }
+}

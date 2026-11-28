@@ -1,0 +1,53 @@
+%begin 1795877855 3341 0
+%end 1795877855 3341 0
+%session-changed $0 adhoc
+=== (initial output after attach above)
+>>> refresh-client -B 'titles:%*:#{pane_title}'
+%begin 1795877856 3347 1
+%end 1795877856 3347 1
+>>> refresh-client -B 'opt:%*:#{@adhoc_state}'
+%begin 1795877856 3348 1
+%end 1795877856 3348 1
+>>> display -p hello
+%begin 1795877857 3349 1
+hello
+%end 1795877857 3349 1
+%subscription-changed opt $0 @0 0 %0 : 
+%subscription-changed opt $0 @0 0 %1 : 
+%subscription-changed opt $0 @1 1 %2 : 
+%subscription-changed opt $0 @2 2 %3 : 
+%subscription-changed opt $0 @3 3 %4 : 
+%subscription-changed titles $0 @0 0 %0 : host
+%subscription-changed titles $0 @0 0 %1 : host
+%subscription-changed titles $0 @1 1 %2 : host
+%subscription-changed titles $0 @2 2 %3 : host
+%subscription-changed titles $0 @3 3 %4 : 
+>>> swap-pane -d -s %2 -t %1
+%begin 1795877857 3350 1
+%end 1795877857 3350 1
+%window-pane-changed @1 %1
+%window-pane-changed @0 %2
+%layout-change @1 d47e,169x49,0,0,1 d47e,169x49,0,0,1 
+%layout-change @0 c747,200x49,0,0{30x49,0,0,0,169x49,31,0,2} c747,200x49,0,0{30x49,0,0,0,169x49,31,0,2} *
+>>> swap-pane -d -s %2 -t %1
+%begin 1795877857 3357 1
+%end 1795877857 3357 1
+%window-pane-changed @0 %1
+%window-pane-changed @1 %2
+%layout-change @0 4747,200x49,0,0{30x49,0,0,0,169x49,31,0,1} 4747,200x49,0,0{30x49,0,0,0,169x49,31,0,1} *
+%layout-change @1 d47f,169x49,0,0,2 d47f,169x49,0,0,2 
+>>> new-window -d -t adhoc -n probe 'bash'
+%begin 1795877858 3364 1
+%end 1795877858 3364 1
+%window-add @29
+=== external: printf OSC2 title in %30, set @adhoc_state on it, rename, kill (from another client)
+%subscription-changed opt $0 @29 4 %30 : 
+%subscription-changed titles $0 @29 4 %30 : ✳ working title
+%subscription-changed opt $0 @29 4 %30 : working
+%window-renamed @29 probe2
+%unlinked-window-close @29
+>>> bogus-command
+%begin 1795877863 3383 1
+parse error: unknown command: bogus-command
+%error 1795877863 3383 1
+%exit

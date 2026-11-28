@@ -1,0 +1,19 @@
+{
+  "_setup": "Claude Code 2.1.332 in pane %3 of tmux 3.4 server `-L spike-status` (-f /dev/null). A second tmux server `-L spike-status-outer` runs `tmux -L spike-status attach` in its pane and acts as the user's terminal (client TERM=tmux-256color, termtype 'tmux 3.4'). Method: type 'aa', send key, type 'bb', inspect prompt. 'outer' = key pressed at the simulated terminal (goes through tmux client input parsing, i.e. the real typing path); 'raw' = literal bytes injected as terminal input (what a Windows Terminal sendInput action produces); 'inner' = `send-keys` directly into the claude pane (bypasses the terminal path; NOT representative of typing).",
+  "claude_requests": "ESC[>4;2m (modifyOtherKeys 2) and ESC[>5u (kitty, ignored by tmux 3.4)",
+  "default_tmux_3.4": {"extended-keys": "off", "client extkeys feature": false, "results": {
+    "inner C-j": "NEWLINE",
+    "inner M-Enter (ESC CR)": "NEWLINE",
+    "raw ESC CR": "NEWLINE",
+    "raw ESC[13;2u": "NEWLINE (tmux parses CSI-u input from the terminal and forwards it because the pane asked for modifyOtherKeys)",
+    "outer S-Enter": "NOT A NEWLINE: client did not negotiate extended keys, outer could not encode S-Enter (send-keys fell back to typing the literal text 'S-Enter'); a real terminal would send plain CR = submit",
+    "inner S-Enter": "NEWLINE (pane receives ESC[13;2u even with extended-keys off: send-keys artifact)"
+  }},
+  "claude_docs_tmux_config": {"extended-keys": "on", "terminal-features": "'xterm*:extkeys' (+ 'tmux*:extkeys' for the nested simulation)", "requires": "client detach/re-attach for the feature to apply", "results": {
+    "outer S-Enter": "NEWLINE (pane received ESC[13;2u, verified with od: 033 [ 1 3 ; 2 u)",
+    "outer M-Enter": "NEWLINE",
+    "raw ESC[13;2u": "NEWLINE",
+    "outer C-Enter": "SUBMIT (chat:sendNow submits the draft when idle)"
+  }},
+  "bytes_seen_by_plain_app_with_modifyOtherKeys": {"ext off, inner send-keys S-Enter, app sent ESC[>4;1m": "033 [ 1 3 ; 2 u", "ext off, app did not request": "send-keys falls back to literal 'S-Enter' text", "M-Enter": "033 \\r", "C-j": "\\n"}
+}

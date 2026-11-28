@@ -1,0 +1,109 @@
+{
+  "duration_api_ms": 5742,
+  "stop_reason": "end_turn",
+  "session_id": "3a2fa163-069d-4d01-af1c-af0a00048b71",
+  "total_cost_usd": 0.007900585000000002,
+  "usage": {
+    "input_tokens": 4,
+    "cache_creation_input_tokens": 584,
+    "cache_read_input_tokens": 35179,
+    "output_tokens": 42,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 584,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 4,
+        "output_tokens": 42,
+        "cache_read_input_tokens": 35179,
+        "cache_creation_input_tokens": 584,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 584
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-haiku-5-5": {
+      "inputTokens": 10,
+      "outputTokens": 522,
+      "cacheReadInputTokens": 84131,
+      "cacheCreationInputTokens": 41627,
+      "webSearchRequests": 0,
+      "costUSD": 0.007900585000000002,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 226,
+      "cacheCreationEphemeral5mInputTokens": 20375,
+      "cacheCreationEphemeral1hInputTokens": 21252,
+      "canonicalModel": "claude-haiku-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "origin": {
+    "kind": "task-notification",
+    "producer": "session-task",
+    "runId": "0mx0iou8q-c8ba2a70"
+  },
+  "subagent_stats": {
+    "spawned": 1,
+    "requested": {
+      "background": 1,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 1,
+    "max_depth": 1,
+    "spawned_by_subagents": 0,
+    "completed": 1,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {
+      "tester": 1
+    }
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 1,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "FINAL: Yes, 5 is prime. It is greater than 1, and its only positive divisors are 1 and 5.",
+  "ttft_ms": 1048,
+  "type": "result",
+  "duration_ms": 1202,
+  "uuid": "a2b50f10-2d40-4c95-bb05-76a82665b93c",
+  "ttft_stream_ms": 881,
+  "time_to_request_ms": 121,
+  "first_content_frame_ms": 882,
+  "queued_turn_count": 0,
+  "result_index": 1,
+  "credential_expires_at": "<redacted>"
+}
