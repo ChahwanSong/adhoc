@@ -172,7 +172,7 @@ func TestExecCLIHuman(t *testing.T) {
 	runDir := filepath.Join(ea.vars["ADHOC_HOME"], "run")
 	for _, want := range []string{
 		"-F " + ea.sshConfig, "-o BatchMode=yes", "-o ConnectTimeout=5",
-		"-o ControlMaster=auto", "-o ControlPath=" + runDir + "/ssh-%C", "-o ControlPersist=10m",
+		"-o ControlMaster=no", "-o ControlPath=" + runDir + "/ssh-%C",
 		"-T -- ok1 uptime -p",
 	} {
 		if !strings.Contains(argv, want) {

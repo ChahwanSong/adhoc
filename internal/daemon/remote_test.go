@@ -374,7 +374,7 @@ func TestSSHWindow(t *testing.T) {
 	e.sendKeys(p.ID, "Enter")
 	e.waitState("gpu1 disconnected", 10*time.Second, sshState("gpu1", rpc.SSHDisconnected))
 	waitFor(t, 5*time.Second, "reconnect prompt", func() bool {
-		return strings.Contains(e.capture(p.ID), "disconnected from gpu1: connection lost or refused (exit 255)")
+		return strings.Contains(e.capture(p.ID), "disconnected from gpu1: ssh exited 255")
 	})
 	e.sendKeys(p.ID, "Enter")
 	e.waitState("gpu1 reconnected", 10*time.Second, sshState("gpu1", rpc.SSHConnected))
@@ -415,12 +415,15 @@ func TestSSHWindow(t *testing.T) {
 		t.Errorf("focus = %q after closing the shown SSH window", s.Focus)
 	}
 
-	// ssh.close closes an open window; closing again is a no-op.
+	// ssh.close closes an open window, its name matched ignoring case as
+	// ssh.open matches it; closing again says there is no window.
 	e.mustCall(rpc.MethodSSHOpen, rpc.SSHParams{Host: "gpu1"}, nil)
 	e.waitState("gpu1 reopened", 10*time.Second, sshState("gpu1", rpc.SSHConnected))
-	e.mustCall(rpc.MethodSSHClose, rpc.SSHParams{Host: "gpu1"}, nil)
+	e.mustCall(rpc.MethodSSHClose, rpc.SSHParams{Host: "GPU1"}, nil)
 	e.waitState("gpu1 closed by rpc", 10*time.Second, sshState("gpu1", ""))
-	e.mustCall(rpc.MethodSSHClose, rpc.SSHParams{Host: "gpu1"}, nil)
+	if err := e.call(rpc.MethodSSHClose, rpc.SSHParams{Host: "gpu1"}, nil); err == nil || !strings.Contains(err.Error(), "no SSH window") {
+		t.Errorf("closing a closed window: %v", err)
+	}
 
 	// A dead ssh-loop (killed from outside) is reaped.
 	e.mustCall(rpc.MethodSSHOpen, rpc.SSHParams{Host: "gpu1"}, nil)

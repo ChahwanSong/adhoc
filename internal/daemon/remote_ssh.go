@@ -124,13 +124,25 @@ func (d *Daemon) showPane(ctx context.Context, pane string) error {
 	return d.putInSlot(ctx, pane, true)
 }
 
-// closeSSH kills host's SSH window. A shown one first gives the slot back
-// to the placeholder and the focus to the sidebar, in the same tmux call.
-// Closing a host without a window is a no-op.
+// closeSSH kills host's SSH window (the host name matched ignoring case,
+// as openSSH and ssh do). A shown one first gives the slot back to the
+// placeholder and the focus to the sidebar, in the same tmux call. A host
+// without a window is an error, so `adhoc ssh --close` never reports a
+// close that did not happen.
 func (d *Daemon) closeSSH(ctx context.Context, host string) error {
-	p, ok := d.sshPanes()[strings.TrimSpace(host)]
+	host = strings.TrimSpace(host)
+	panes := d.sshPanes()
+	p, ok := panes[host]
 	if !ok {
-		return nil
+		for h, x := range panes {
+			if strings.EqualFold(h, host) {
+				p, ok = x, true
+				break
+			}
+		}
+	}
+	if !ok {
+		return fmt.Errorf("no SSH window for %q", host)
 	}
 	return d.killSSHPane(ctx, p)
 }

@@ -387,14 +387,19 @@ SSH 창이 연결되거나 끊기면 바로 다시 확인합니다.
 
 SSH 창에서 ssh가 끝나면 `── disconnected from gpu1: … ──  Enter reconnect · q close`가 나옵니다. Enter(또는
 `r`)는 다시 접속하고(그 사이 고친 `hosts.toml`·ssh 설정을 다시 읽음), `q`는 창을 닫습니다. `config.toml`의
-`[remote] auto_reconnect = "5s"`를 두면 연결이 끊긴 경우(ssh 종료 코드 255) 그 시간 뒤 자동으로 다시 접속합니다
-(아무 키나 누르면 멈춤). 인벤토리에 없는 호스트의 SSH 창(`adhoc ssh <와일드카드로 맞는 호스트>`)은
-`(open windows)` 그룹에 나타납니다. SSH 창 수는 탭 이름 옆(`Hosts 5/9 · 2 ssh`)에 보입니다.
+`[remote] auto_reconnect = "5s"`(1초~1시간)를 두면 접속해 있던 세션이 끊긴 경우(10초 넘게 돈 뒤 ssh 종료 코드
+255) 그 시간 뒤 자동으로 다시 접속합니다(아무 키나 누르면 멈춤). 실패한 재접속마다 기다리는 시간이 두 배가
+되고(최대 5분) 5번 실패하면 다시 묻습니다. 처음부터 접속하지 못한 창(로그인 거부, 바뀐 호스트 키 등)은 자동으로
+재시도하지 않으므로, TACACS·fail2ban이 있는 장비에서 계정이 잠기지 않습니다. `hosts.toml`에 오류가 있으면 SSH
+창은 그 호스트의 주소·사용자·포트를 모르므로 접속하지 않고 오류를 보여 줍니다(재접속은 마지막으로 성공한 명령을
+그대로 씀). 인벤토리에 없는 호스트의 SSH 창(`adhoc ssh <와일드카드로 맞는 호스트>`)은
+`(open windows)` 그룹에 나타나며 탐지하지 않고 호스트 수에도 넣지 않습니다. SSH 창 수는 탭 이름 옆(`Hosts 5/9 ·
+2 ssh`)에 보입니다. `adhoc ssh --close <호스트>`는 이름의 대소문자를 가리지 않고, 창이 없으면 오류로 끝납니다.
 
 빠른 실행 팝업은 명령을 받아 가드로 검사하고(위험하거나 critical 호스트의 쓰기 명령이면 전체 사유를 보여 주고
-확인), `adhoc exec`로 실행합니다. 결과가 끝나면 Enter는 다음 명령, `v`는 출력 전체를 `less`로 스크롤해 보기
-(`~/.local/state/adhoc/exec-last.log`에도 저장), `q`/`Esc`는 닫기입니다. 30초가 지나면 기다리기를 멈출 뿐
-명령은 호스트에서 계속 돌 수 있습니다.
+확인할 때 걸린 규칙을 모두 나열), `adhoc exec`로 실행합니다. 결과가 끝나면 Enter는 다음 명령, `v`는 출력 전체를
+`$PAGER`(없으면 `less`, `more`)로 스크롤해 보기(팝업마다 `~/.local/state/adhoc/exec-last-<pid>.log`에 저장하고
+닫으면 지움), `q`/`Esc`는 닫기입니다. 30초가 지나면 기다리기를 멈출 뿐 명령은 호스트에서 계속 돌 수 있습니다.
 
 ### 인벤토리: `~/.ssh/config` + `hosts.toml`
 
@@ -492,25 +497,35 @@ adhoc exec -g gpu --json -- 'df -h /data' | jq '.results[] | {host, err_class, s
   adhoc은 기다리기를 그만둘 뿐이며, pty 없이 실행된 원격 명령은 호스트에서 끝까지 돌 수 있습니다(멱등이 아닌 명령은
   다시 실행하기 전에 확인하세요). 실패는 `timeout`, `dns`, `auth`, `hostkey`, `exit`, `connect`, `canceled`,
   `cli-error`로 분류해 해결 방법과 함께 보여 줍니다.
-- 터미널에서 직접 실행할 때 가드가 물을 명령(위험 패턴, critical 호스트의 쓰기)이면 사유를 보여 주고 `y`를
-  기다립니다(`--yes`로 생략). 스크립트·파이프나 `--json`에서는 묻지 않습니다(claude의 Bash는 가드 hook이 검사).
+- 터미널에서 직접 실행할 때 가드가 물을 명령(위험 패턴, critical 호스트의 쓰기)이면 사유와 걸린 규칙 전체를
+  보여 주고 `y`를 기다립니다(`--yes`로 생략). 질문은 stderr로, 답은 stdin에서 받으므로 출력을 파이프로 넘기거나
+  (`| tee log`) `--json`이어도 묻습니다. stdin이나 stderr가 터미널이 아니면(스크립트, claude의 Bash) 묻지 않습니다
+  (claude의 Bash는 가드 hook이 검사).
 - 출력은 호스트·스트림마다 `--max-output`(기본 64k)에서 UTF-8 문자를 깨지 않게 자르고 표시를 남기며, 제어
   문자와 터미널 escape 시퀀스는 지웁니다.
 - 스위치: Arista·Cisco·Juniper는 `ssh -tt`로 CLI를 열어 페이징 끄기(`terminal length 0`,
   `set cli screen-length 0`)와 명령을 입력하므로 출력에 프롬프트와 입력한 명령이 함께 보입니다. CLI 세션은
-  명령이 틀려도 0으로 끝나므로, 출력에 장비의 오류 표시(`% Invalid input`, `% Incomplete command`,
-  `syntax error` 등)가 있으면 `cli-error`(실패)로 보고합니다. SONiC·Cumulus는 리눅스처럼 실행합니다.
+  명령이 틀려도 0으로 끝나므로, 줄 첫머리(프롬프트 뒤 포함)에 장비의 오류 표시(`% Invalid input`,
+  `% Incomplete command`, `syntax error` 등)가 있으면 `cli-error`(실패)로 보고합니다. 줄 중간의 같은 글자(로그
+  메시지, `| match "error: "` 검색 결과)는 오류로 보지 않습니다. SONiC·Cumulus는 리눅스처럼 실행합니다.
 - `--json`은 에이전트용입니다: `{command, total, ok, failed, results[]}`, 결과마다 `host`, `err_class`,
   `exit_code`, `stdout`, `stderr`, `truncated`, `duration_ms`, 실패 시 `error`·`hint`, 인벤토리에 없는 호스트는
   `note: "not in inventory"`.
 
 ### OTP·비밀번호 호스트: ControlMaster 재사용
 
-`adhoc exec`과 adhoc의 SSH 창은 같은 ControlMaster 옵션을 씁니다:
+adhoc의 SSH 창은 ControlMaster로 접속하고, `adhoc exec`은 그 연결을 재사용합니다. SSH 창:
 `-o ControlMaster=auto -o ControlPath=<런타임 디렉터리>/ssh-%C -o ControlPersist=10m
--o ServerAliveInterval=15 -o ServerAliveCountMax=3`
+-o ServerAliveInterval=15 -o ServerAliveCountMax=3`(ssh 설정의 ControlMaster·ControlPath·ControlPersist보다
+우선하고, `ConnectTimeout`은 ssh 설정 그대로라 OTP를 묻는 bastion도 기다림). exec: 같은 ControlPath에
+`ControlMaster=no` — 열린 연결이 있으면 쓰고, 없으면 직접 접속할 뿐 스스로 마스터가 되지 않습니다(exec가 만든
+마스터는 에이전트·X11 포워딩이 꺼져 있어, 나중에 연 SSH 창까지 포워딩 없이 붙게 되므로). 창의 연결을 쓰는 exec는
+그 연결의 설정을 따릅니다: ssh 설정이 그 호스트로 에이전트를 포워딩하면(sshd는 포워딩을 연결 단위로 유지)
+exec가 실행한 명령도 그 에이전트를 볼 수 있으며, 이는 같은 호스트에 plain `ssh 호스트 명령`을 실행할 때와
+같습니다. 원치 않으면 그 호스트의 `ForwardAgent`를 끄세요.
 (런타임 디렉터리는 `$XDG_RUNTIME_DIR/adhoc`, 없으면 `~/.local/state/adhoc/run`; `ControlPersist`는 `config.toml`의
-`[remote] control_persist`로 바꿈). keepalive 덕분에 PC 절전이나 VPN 끊김으로 상대가 조용히 사라진 연결은 약
+`[remote] control_persist`로 바꿈: `"30s"`, `"no"`, 무기한은 `"yes"`; `"0"`은 ssh에서 무기한이라 `"no"`로 바꾸고
+경고). keepalive 덕분에 PC 절전이나 VPN 끊김으로 상대가 조용히 사라진 연결은 약
 45초 안에 스스로 닫히고, 다음 exec나 재접속은 새로 연결합니다. 그래서 OTP나 비밀번호만
 받는 호스트도 다음처럼 쓸 수 있습니다.
 
@@ -538,12 +553,19 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   `ipmitool -H` 등. `sudo`·`bash -c`·`env`·`timeout`·`xargs` 같은 감싸기, 따옴표·공백 장난, `for h in gpu{1..4}`
   반복, base64·`printf` escape로 만든 명령, 중첩 ssh도 풀어서 봅니다. ssh의 표준 입력으로 들어가는 스크립트
   (`ssh h sudo -i <<EOF`, `cat x.sh | ssh h bash`, `ssh h 'cd /x && bash -s' < x.sh`)는 원격에서 처음 읽는 명령의
-  입력으로 보고 검사하며, 로컬 스크립트 파일은 hook의 작업 폴더 기준으로 읽습니다(최대 64 KB; 같은 명령줄에서
-  heredoc으로 쓴 파일 포함). 읽을 수 없는 로컬 스크립트를 원격 셸에 넣으면 일반 호스트에서도 확인합니다.
-  `python -c`·`perl -e`·`awk`·heredoc 인터프리터 코드, `tmux new`·`screen`·`expect`, `git -c core.sshCommand`,
-  `GIT_SSH_COMMAND`·`RSYNC_RSH`, ssh의 `-o ProxyCommand`/`LocalCommand`, `rsync -e`, 이름을 알 수 없는 로컬
+  입력으로 보고 검사하며, 로컬 스크립트 파일은 hook의 작업 폴더 기준으로 읽습니다(파일당 최대 64 KB, 합계
+  128 KB; 같은 명령줄에서 heredoc으로 쓴 파일 포함; `/dev/null`은 빈 스크립트). 디스크의 파일은 앞선 명령이
+  파일을 바꿀 수 없을 때만 믿습니다: 원격 셸 명령보다 앞에 `echo`·`printf`·`cat`·`test`·`chmod`·`mkdir` 같은
+  명령과 추적되는 `>`·`tee` 쓰기만 있을 때입니다. 그 밖의 명령(`cp`, `sed -i`, `curl -o`, 다른 ssh 등)이 앞에
+  있거나 `cd`로 작업 폴더가 바뀐 뒤의 상대 경로면 읽을 수 없는 것으로 봅니다. 심볼릭 링크는 따라간 뒤
+  `/dev`·`/proc`·`/sys` 아래이거나 일반 파일이 아니면 열지 않습니다. 읽을 수 없는 로컬 스크립트를 원격 셸에
+  넣으면 일반 호스트에서도 확인하며, 사유에 파일 이름과 이유(없음, 64 KB 초과 등)를 보여 줍니다. 로컬 파일을
+  읽었다면 사유에 그 내용을 인용하지 않고 입력한 명령줄만 보여 줍니다(거부 사유는 claude가 읽으므로).
+  `python -c`·`perl -e`·`awk`·heredoc 인터프리터 코드, `tmux new`·`screen`·`expect`, `git -c core.sshCommand`·
+  `--config-env`·`GIT_CONFIG_KEY_n`, `GIT_SSH_COMMAND`·`GIT_SSH`(스크립트 파일이면 읽음)·`RSYNC_RSH`·
+  `RSYNC_CONNECT_PROG`, ssh의 `-o ProxyCommand`/`LocalCommand`, `rsync -e`, 이름을 알 수 없는 로컬
   명령(`$x stor1 ...`) 안의 ssh도 보수적으로 검사합니다. `-o HostName=…`으로 바꾼 목적지와 `-F`로 다른 설정을
-  주는 경우도 따집니다.
+  주는 경우, `HOME`·`ADHOC_HOSTS`·`ADHOC_SSH_CONFIG`·`ADHOC_HOME`을 바꾼 `adhoc exec`도 따집니다.
 - 위험 패턴 — 리눅스: `rm -rf`, `mkfs`, `dd of=/dev/…`, `wipefs`, `parted`, `reboot`, `shutdown`, `poweroff`,
   `systemctl stop|restart|disable <중요 서비스>`(sshd, network, docker, kubelet, ceph, zfs, lustre, slurmd…),
   `fast-reboot`·`warm-reboot`, `systemctl isolate|rescue|emergency`, `/proc/sysrq-trigger` 쓰기, 디스크 장치로
@@ -554,8 +576,10 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   `vtysh -c "conf t"` 등.
 - `risk = "critical"` 호스트: 읽기 전용으로 알려진 명령(상태 조회, `show …`, `ceph -s`, `zpool status`,
   `nvidia-smi` 조회 등)이 아니면 모두 확인합니다. 읽을 수 없는(해석 불가) 원격 명령, 입력 없이 여는 셸
-  (`ssh stor1 bash`, `sudo -i`, `su -`), 대화형 `sftp`도 확인합니다. 같은 주소(HostName)를 가리키는 다른 별칭과
-  IP로 접속해도(`ssh s1`, `ssh 10.0.1.11`) critical로 봅니다.
+  (`ssh stor1 bash`, `sudo -i`, `su -`), 대화형 `sftp`도 확인합니다. 같은 주소·포트(HostName, Port)를 가리키는
+  다른 별칭과 IP로 접속해도(`ssh s1`, `ssh 10.0.1.11`, `ssh stor1.example.net.`, `ssh 0x0a00010b`) critical로
+  봅니다. 같은 주소라도 포트가 다른 호스트(콘솔 서버 뒤의 스위치들)는 따로 봅니다. Hosts 탭과 빠른 실행 팝업도
+  이 실제 위험도를 보여 줍니다.
 - 결과: 대화형 세션에서는 Claude Code가 **확인을 묻고**(`permissionDecision: "ask"`, 호스트와 패턴을 사유로
   표시), 아무도 답할 수 없는 실행(`claude -p`, flow 작업, tmux pane 밖에서 실행된 claude)에서는 **거부**합니다(`deny`;
   사유는 claude에게 전달). 그 밖의 명령에는 아무것도 출력하지 않으므로 평소 권한 규칙과 확인 창이 그대로
@@ -564,13 +588,18 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   ssh 설정이 더 새롭거나 1분이 지났으면 원본을 다시 읽어 갱신합니다. p95 20 ms 미만. `hosts.toml`이 깨져 있으면
   마지막으로 읽은 인벤토리를 계속 써서 critical 호스트가 조용히 normal이 되지 않습니다.
 - 사유는 `adhoc guard:`로 시작하고, 다른 발견이 있으면 `Also: …`로 하나 더 보여 줍니다. 입력 JSON을 읽을 수
-  없는데 원격 도구가 보이면 확인합니다(fail closed).
+  없는데 원격 도구가 보이면 확인합니다(fail closed). 검사에는 작업 예산(정규식 검사량, 로컬 파일 바이트, 2초)이
+  있어, 다 쓰면 더 검사하지 않고 "too complex to check"로 확인합니다. hook 전체도 3초 안에 답하지 못하면
+  확인(무인 실행은 거부)으로 답하므로, Claude Code의 hook 시간 제한(5초)에 걸려 검사 없이 실행되는 일이 없습니다.
 - 한계: 원격에 이미 있는 스크립트(`ssh gpu1 ./wipe.sh`, `ssh gpu1 'bash < /tmp/x.sh'`), 원격 셸의 함수·alias,
   문자열을 이어 붙여 숨긴 인터프리터 코드는 일반 호스트에서는 잡지 못합니다(critical 호스트는 읽기 전용이
   아니므로 확인). 가드 입력(`config.toml`의 `[guard]`, `hosts.toml`)은 Edit/Write 도구로 바뀔 수 있으니 중요한
   설정 파일은 권한 규칙으로 보호하세요. 가드는 사고를 막는 안전망이지 권한 경계가 아닙니다.
 
-`config.toml`의 `[guard]`로 조정합니다(다음 Bash 명령부터 적용).
+`config.toml`의 `[guard]`로 조정합니다(다음 Bash 명령부터 적용). `read_only`에 다른 명령을 실행하는 명령
+(`sudo`, `bash`, `env`, `timeout` 등)으로 시작하는 접두어를 넣으면 무시합니다(경고는 `adhoc doctor`와 `adhoc
+exec`이 보여 줌). `[remote.vendors.<이름>]`은 보호를 더할 수만 있습니다: 내장 벤더의 `linux_shell = false`는
+무시하고, 내장 표에 없는 벤더는 자기 패턴에 더해 모든 내장 벤더와 리눅스의 위험 패턴으로 검사합니다.
 
 ```toml
 [guard]

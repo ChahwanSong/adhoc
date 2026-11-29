@@ -19,7 +19,7 @@ func TestHostsExecGroupHonoursFilter(t *testing.T) {
 		}
 	}
 	spec := popupExec(s, hdr, rows, true)
-	if got := strings.Join(spec.steps[0], " "); got != "exec-popup -H gpu1" {
+	if got := strings.Join(spec.steps[0], " "); got != "exec-popup -title gpu (1 shown) -H gpu1" {
 		t.Errorf("filtered group exec = %q", got)
 	}
 	if got := strings.Join(popupExec(s, hdr, hostRowsOf(s, "", nil), false).steps[0], " "); got != "exec-popup -g gpu" {
@@ -27,8 +27,14 @@ func TestHostsExecGroupHonoursFilter(t *testing.T) {
 	}
 	s.Hosts = append(s.Hosts, rpc.HostView{Name: "typo-host", Group: rpc.GroupOpenWindows, Type: "linux", SSH: rpc.SSHConnected})
 	rows = hostRowsOf(s, "", nil)
-	if got := strings.Join(popupExec(s, hostRow{group: rpc.GroupOpenWindows, host: -1}, rows, false).steps[0], " "); got != "exec-popup -H typo-host" {
+	if got := strings.Join(popupExec(s, hostRow{group: rpc.GroupOpenWindows, host: -1}, rows, false).steps[0], " "); got != "exec-popup -title (open windows) -H typo-host" {
 		t.Errorf("open-windows group exec = %q", got)
+	}
+	// Folded, the group shows no host rows, but it still runs on its hosts
+	// (it is not an inventory group exec -g could name).
+	rows = hostRowsOf(s, "", map[string]bool{rpc.GroupOpenWindows: true})
+	if got := strings.Join(popupExec(s, hostRow{group: rpc.GroupOpenWindows, host: -1}, rows, false).steps[0], " "); got != "exec-popup -title (open windows) -H typo-host" {
+		t.Errorf("folded open-windows group exec = %q", got)
 	}
 }
 

@@ -32,7 +32,30 @@ func (a *app) cmdSSH(args []string) error {
 	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
 		return usagef("ssh: want a host name (adhoc ssh [--close] <host>)")
 	}
+	if method == rpc.MethodSSHOpen {
+		a.noteNotInInventory(args[0])
+	}
 	return a.call(method, rpc.SSHParams{Host: args[0]}, nil)
+}
+
+// noteNotInInventory says so when host is not in the inventory (a typo
+// opens a window whose ssh then fails to resolve it), as exec does.
+func (a *app) noteNotInInventory(host string) {
+	p, err := a.paths()
+	if err != nil {
+		return
+	}
+	sshCfg, hostsTOML, err := remote.InventoryPaths(p, a.getenv)
+	if err != nil {
+		return
+	}
+	inv, err := remote.LoadInventory(sshCfg, hostsTOML)
+	if err != nil {
+		return
+	}
+	if h, ok := remote.FindHost(inv, host); ok && h.Source == remote.SourceCommandLine {
+		fmt.Fprintf(a.stderr, "adhoc: note: %s is not in the inventory; ssh resolves it from its own config\n", cleanErrorText(host))
+	}
 }
 
 // cmdSSHLoop implements `adhoc ssh-loop [--auto-reconnect D] [--] <host>`
@@ -56,6 +79,7 @@ func (a *app) cmdExecPopup(args []string) error {
 	fs.Var(&groups, "g", "host group")
 	fs.Var(&hosts, "H", "host name")
 	fs.Var(&tags, "t", "host tag")
+	title := fs.String("title", "", "what the prompt says the command runs on (default: the selectors)")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
@@ -87,18 +111,33 @@ func (a *app) cmdExecPopup(args []string) error {
 		return a.holdError(err)
 	}
 	names := make([]string, len(selected))
+	// The guard's view of risk: an alias of a critical host (same
+	// address and port) is critical too.
+	effective := map[string]bool{}
+	for _, h := range remote.ShareCriticalRisk(inv) {
+		if h.IsCritical() {
+			effective[strings.ToLower(h.Name)] = true
+		}
+	}
 	critical := 0
 	for i, h := range selected {
 		names[i] = h.Name
-		if h.IsCritical() {
+		if effective[strings.ToLower(h.Name)] {
 			critical++
 		}
 	}
 	target := execTarget(groups, hosts, tags)
-	note := ""
-	if critical > 0 {
-		note = fmt.Sprintf("%d critical host(s): anything but read-only commands asks first", critical)
+	if *title != "" {
+		target = *title
 	}
+	var notes []string
+	if critical > 0 {
+		notes = append(notes, fmt.Sprintf("%d critical host(s): anything but read-only commands asks first", critical))
+	}
+	if ws := remoteConfigWarnings(cfg); len(ws) > 0 {
+		notes = append(notes, fmt.Sprintf("config: %d warning(s) about [guard]/[remote], see adhoc doctor", len(ws)))
+	}
+	note := strings.Join(notes, " · ")
 	// The selectors as `adhoc exec` takes them (also what the guard reads).
 	var sel []string
 	for _, g := range groups {
@@ -111,10 +150,14 @@ func (a *app) cmdExecPopup(args []string) error {
 		sel = append(sel, "-t", t)
 	}
 	shownHosts := names
-	if len(names) == 1 && len(groups)+len(tags) == 0 {
-		shownHosts = nil // the title already names the one host
+	if len(groups)+len(tags) == 0 && *title == "" {
+		shownHosts = nil // the title already names the hosts
 	}
-	logFile := filepath.Join(p.StateDir, execLogName)
+	// One log per popup: two popups (two clients, the palette and the
+	// Hosts tab) must not show each other's output.
+	logFile := filepath.Join(p.StateDir, fmt.Sprintf("exec-last-%d.log", os.Getpid()))
+	defer os.Remove(logFile)
+	color := a.useColor()
 	last := ""
 	for {
 		cmd, ok, err := execprompt.Run(execprompt.Options{Theme: th, Target: target, Hosts: shownHosts, Value: last, Note: note})
@@ -124,9 +167,9 @@ func (a *app) cmdExecPopup(args []string) error {
 		last = cmd
 		line := claude.ShellQuote(append(append([]string{"adhoc", "exec"}, sel...), "--", cmd))
 		if d := remote.Check(line, inv, false, cfg.Guard); d.Action != remote.ActionAllow {
-			// The whole reason, wrapped by the form: this is where a human
-			// confirms a dangerous remote command.
-			yes, err := form.RunConfirm(oneLineText(d.Reason, 1200) + "\nRun anyway?")
+			// The whole reason and every finding, wrapped by the form:
+			// this is where a human confirms a dangerous remote command.
+			yes, err := form.RunConfirm(oneLineText(d.Reason, 1200) + "\n" + findingsText(d, cmd) + "Run anyway?")
 			if err != nil {
 				return err
 			}
@@ -140,10 +183,13 @@ func (a *app) cmdExecPopup(args []string) error {
 		w := io.MultiWriter(a.stdout, &out)
 		fmt.Fprintf(w, "$ %s   %s\n", cleanErrorText(cmd), cleanErrorText(target))
 		fmt.Fprintf(a.stdout, "\x1b[2mrunning on %s… C-c stops waiting\x1b[0m\n\n", plural(len(names), "host"))
-		stdout := a.stdout
-		a.stdout = w
+		// Notes and warnings on stderr belong in the saved log too; the
+		// colours follow the popup's terminal, not the tee.
+		stdout, stderr := a.stdout, a.stderr
+		a.stdout, a.stderr = w, io.MultiWriter(a.stderr, &out)
+		a.color = &color
 		err = a.cmdExec(append(append(append([]string{"--popup"}, sel...), "--"), cmd))
-		a.stdout = stdout
+		a.stdout, a.stderr, a.color = stdout, stderr, nil
 		var ee exitError
 		if err != nil && !errors.As(err, &ee) {
 			fmt.Fprintf(w, "\nadhoc: %s\n", cleanErrorText(err.Error()))
@@ -155,20 +201,49 @@ func (a *app) cmdExecPopup(args []string) error {
 	}
 }
 
-// execLogName is the file under StateDir that keeps the last quick-exec
-// output, so it can be paged (a popup has no scrollback).
-const execLogName = "exec-last.log"
-
+// writeExecLog saves a quick-exec round's output (owner-only, replaced
+// atomically, so a pager never reads half of it).
 func writeExecLog(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(path), ".exec-last-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(data)
+	if err := errors.Join(werr, f.Chmod(0o600), f.Close()); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// pagerCommand is the pager for the saved output: $PAGER, else less (with
+// colours, from the end), else more; nil when none is installed.
+func (a *app) pagerCommand(logFile string) *exec.Cmd {
+	if p := strings.Fields(a.getenv("PAGER")); len(p) > 0 {
+		if bin, err := exec.LookPath(p[0]); err == nil {
+			return exec.Command(bin, append(p[1:], logFile)...)
+		}
+	}
+	if bin, err := exec.LookPath("less"); err == nil {
+		return exec.Command(bin, "-R", "-S", "+G", "--", logFile)
+	}
+	if bin, err := exec.LookPath("more"); err == nil {
+		return exec.Command(bin, logFile)
+	}
+	return nil
 }
 
 // afterExec waits for the user's choice after a quick-exec round: Enter
-// starts another command (true), v pages the output with less (the popup
-// cannot scroll), q, Esc or Ctrl+C closes (false). Other keys, scrolling
+// starts another command (true), v pages the output (the popup cannot
+// scroll), q, Esc or Ctrl+C closes (false). Other keys, scrolling
 // attempts included, do nothing, so the results are never lost by
 // accident.
 func (a *app) afterExec(logFile string, saved bool) bool {
@@ -176,35 +251,33 @@ func (a *app) afterExec(logFile string, saved bool) bool {
 	if !ok {
 		return false
 	}
+	canView := saved && a.pagerCommand(logFile) != nil
+	hint := "\nenter: another command · q/esc: close"
+	if canView {
+		hint = "\nenter: another command · v: view output (scroll) · q/esc: close"
+	}
+	// Once: a pager on the alternate screen leaves this screen as it was.
+	fmt.Fprint(a.stdout, hint)
 	for {
-		hint := "\nenter: another command · q/esc: close"
-		if saved {
-			hint = "\nenter: another command · v: view output (scroll) · q/esc: close"
+		key, ok := readKey(in)
+		if !ok {
+			return false
 		}
-		fmt.Fprint(a.stdout, hint)
-		for {
-			key, ok := readKey(in)
-			if !ok {
-				return false
-			}
-			switch key {
-			case "\r", "\n":
-				return true
-			case "q", "Q", "ㅂ", "\x1b", "\x03", "\x04":
-				return false
-			case "v", "V", "ㅍ":
-				if !saved {
-					continue
-				}
-				pager := exec.Command("less", "-R", "-S", "+G", "--", logFile)
-				pager.Stdin, pager.Stdout, pager.Stderr = in, a.stdout, a.stderr
-				if err := pager.Run(); err != nil {
-					fmt.Fprintf(a.stdout, "\nadhoc: less: %s (output saved in %s)", cleanErrorText(err.Error()), logFile)
-				}
-			default:
+		switch key {
+		case "\r", "\n":
+			return true
+		case "q", "Q", "ㅂ", "\x1b", "\x03", "\x04":
+			return false
+		case "v", "V", "ㅍ":
+			pager := a.pagerCommand(logFile)
+			if !canView || pager == nil {
 				continue
 			}
-			break
+			pager.Stdin, pager.Stdout, pager.Stderr = in, a.stdout, a.stderr
+			if err := pager.Run(); err != nil {
+				fmt.Fprintf(a.stdout, "\r\x1b[2K\nadhoc: %s: %s (output saved in %s)%s", filepath.Base(pager.Path),
+					cleanErrorText(err.Error()), logFile, hint)
+			}
 		}
 	}
 }

@@ -39,14 +39,29 @@ const (
 	closeTimeout = 3 * time.Second
 	pollInterval = 200 * time.Millisecond
 	maxAuto      = time.Hour
+	minAuto      = time.Second
+)
+
+// Auto-reconnect limits. A run of ssh that lasted minSession counts as a
+// session that connected and was lost; only that starts automatic
+// reconnects. Each failed attempt doubles the wait (up to maxBackoff),
+// and after maxAutoTries the window asks again. So a host that refuses
+// the login (wrong key, changed host key, an account a TACACS server
+// locks after a few failures) is never retried in a loop.
+var (
+	minSession   = 10 * time.Second
+	maxBackoff   = 5 * time.Minute
+	maxAutoTries = 5
 )
 
 // Config is one ssh-loop run.
 type Config struct {
 	Host string   // canonical host name (for messages and ssh.close)
 	Argv []string // the ssh command line, program first
-	// AutoReconnect, when > 0, reconnects that long after ssh lost the
-	// connection (exit status 255) unless a key is pressed first.
+	// AutoReconnect, when > 0, reconnects that long after a connected
+	// session was lost (ssh exit status 255 after at least minSession)
+	// unless a key is pressed first; failed attempts back off and stop
+	// after maxAutoTries.
 	AutoReconnect time.Duration
 	// Refresh, when set, rebuilds Argv before each reconnect, so a fixed
 	// hosts.toml or ssh config applies without reopening the window. An
@@ -66,8 +81,8 @@ func Main(args []string, in *os.File, out, errOut io.Writer, getenv func(string)
 	fs := flag.NewFlagSet("ssh-loop", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	auto := fs.Duration("auto-reconnect", -1, "reconnect this long after a lost connection (0 = ask; default: config remote.auto_reconnect)")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 1 || *auto < -1 || *auto > maxAuto {
-		fmt.Fprintln(errOut, "usage: adhoc ssh-loop [--auto-reconnect 5s] [--] <host>")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 1 || *auto < -1 || *auto > maxAuto || (*auto > 0 && *auto < minAuto) {
+		fmt.Fprintln(errOut, "usage: adhoc ssh-loop [--auto-reconnect 5s] [--] <host> (auto-reconnect: 0, or 1s to 1h)")
 		return 2
 	}
 	cfg, err := Prepare(fs.Arg(0), getenv)
@@ -106,9 +121,14 @@ func Prepare(name string, getenv func(string) string) (Config, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		// A malformed hosts.toml must not lock the user out of a host:
-		// fall back to ssh's own resolution of the alias.
-		inv, _ := remote.LoadInventory(sshCfg, hostsTOML)
+		// A malformed hosts.toml may hold this host's address, user and
+		// port: connecting by the bare alias could reach another machine
+		// as another user. Say so instead (a reconnect keeps the last good
+		// command, see Run).
+		inv, err := remote.LoadInventory(sshCfg, hostsTOML)
+		if err != nil {
+			return "", nil, fmt.Errorf("%w\nthe SSH window does not connect until it is fixed (adhoc doctor shows the problem); plain ssh still works", err)
+		}
 		h, ok := remote.FindHost(inv, name)
 		if !ok {
 			return "", nil, fmt.Errorf("invalid host name %q", name)
@@ -163,13 +183,25 @@ func Run(ctx context.Context, c Config) error {
 		signal.Notify(sigs, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTSTP)
 		defer signal.Stop(sigs)
 	}
+	tries := -1 // auto-reconnects since the last connected session (-1: none allowed)
 	for {
 		fmt.Fprintf(c.Out, "\r\n\x1b[2m── ssh %s ──\x1b[0m\r\n", c.Host)
+		start := time.Now()
 		code := runSSH(c, tty)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		switch prompt(ctx, c, tty, code) {
+		var auto time.Duration
+		var gaveUp bool
+		auto, tries, gaveUp = nextAuto(c.AutoReconnect, tries, code, time.Since(start))
+		if gaveUp {
+			fmt.Fprintf(c.Out, "\r\nadhoc ssh-loop: %d automatic reconnects failed; reconnecting asks now\r\n", maxAutoTries)
+		}
+		act := prompt(ctx, c, tty, code, auto)
+		if act != actionAutoReconnect {
+			tries = -1 // the user decides from here
+		}
+		switch act {
 		case actionClose:
 			fmt.Fprintf(c.Out, "\r\nclosing%s\r\n", "…")
 			if c.Close != nil {
@@ -178,7 +210,7 @@ func Run(ctx context.Context, c Config) error {
 				_ = c.Close()
 			}
 			return nil
-		case actionReconnect:
+		case actionReconnect, actionAutoReconnect:
 			if c.Refresh != nil {
 				if argv, err := c.Refresh(); err == nil && len(argv) > 0 {
 					c.Argv = argv
@@ -188,6 +220,27 @@ func Run(ctx context.Context, c Config) error {
 			}
 		}
 	}
+}
+
+// nextAuto decides the automatic reconnect after a run of ssh that ended
+// with code after ran: the wait (0 = ask), the new attempt count (-1 =
+// none allowed until a session connects again), and whether the attempts
+// just ran out. Only a lost session that had connected (status 255 after
+// minSession) starts attempts; each failed one doubles the wait.
+func nextAuto(base time.Duration, tries, code int, ran time.Duration) (wait time.Duration, next int, gaveUp bool) {
+	switch {
+	case base <= 0 || code != 255:
+		return 0, -1, false
+	case ran >= minSession:
+		tries = 0 // a session that connected was lost
+	}
+	switch {
+	case tries < 0:
+		return 0, -1, false
+	case tries >= maxAutoTries:
+		return 0, -1, true
+	}
+	return min(base<<tries, maxBackoff), tries + 1, false
 }
 
 // runSSH runs ssh in the foreground of the terminal and returns its exit
@@ -230,13 +283,14 @@ type action int
 const (
 	actionReconnect action = iota
 	actionClose
+	actionAutoReconnect // the countdown ran out
 )
 
 // prompt shows the disconnect line and waits for the user's choice:
 // Enter or r reconnects, q (ㅂ in Hangul mode), Q, Ctrl+D or the end of
-// input closes. With AutoReconnect after a lost connection (status 255) it
-// counts down and reconnects unless a key other than Enter/q stops it.
-func prompt(ctx context.Context, c Config, tty bool, code int) action {
+// input closes. With auto > 0 (see Run) it counts down and reconnects
+// unless a key other than Enter/q stops it.
+func prompt(ctx context.Context, c Config, tty bool, code int, auto time.Duration) action {
 	what := fmt.Sprintf("disconnected from %s (exit %d)", c.Host, code)
 	switch {
 	case code < 0:
@@ -244,7 +298,7 @@ func prompt(ctx context.Context, c Config, tty bool, code int) action {
 	case code == 0:
 		what = fmt.Sprintf("disconnected from %s: session ended", c.Host)
 	case code == 255:
-		what = fmt.Sprintf("disconnected from %s: connection lost or refused (exit 255)", c.Host)
+		what = fmt.Sprintf("disconnected from %s: ssh exited 255 (connection or login failed)", c.Host)
 	}
 	fmt.Fprintf(c.Out, "\r\n\x1b[1m── %s ──\x1b[0m  Enter reconnect · q close\r\n", what)
 	if !tty {
@@ -257,9 +311,9 @@ func prompt(ctx context.Context, c Config, tty bool, code int) action {
 	}
 	defer term.Restore(fd, st)
 	var deadline time.Time
-	if c.AutoReconnect > 0 && code == 255 {
-		deadline = time.Now().Add(c.AutoReconnect)
-		fmt.Fprintf(c.Out, "reconnecting in %s (any other key waits)\r\n", c.AutoReconnect.Round(time.Second))
+	if auto > 0 {
+		deadline = time.Now().Add(auto)
+		fmt.Fprintf(c.Out, "reconnecting in %s (any other key waits)\r\n", auto.Round(time.Second))
 	}
 	buf := make([]byte, 64)
 	for {
@@ -267,7 +321,7 @@ func prompt(ctx context.Context, c Config, tty bool, code int) action {
 			return actionClose
 		}
 		if !deadline.IsZero() && time.Now().After(deadline) {
-			return actionReconnect
+			return actionAutoReconnect
 		}
 		ready, err := readable(fd, pollInterval)
 		if err != nil {

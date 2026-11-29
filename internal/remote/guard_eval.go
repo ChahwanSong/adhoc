@@ -89,15 +89,22 @@ func (g *guardRun) script(s *shScript, at *target, env *evalEnv, depth int) {
 			if g.exhausted {
 				return
 			}
+			last := i == len(pl.elems)-1
 			if el.sub != nil {
 				g.script(el.sub, at, env, depth+1)
 				if at != nil && g.critical(at) && writeRedirect(g.expandRedirs(el.redirs, env, at, depth)) {
 					g.add(finding{kind: findWrite, host: at.label, pattern: PatternCriticalWrite,
 						cmd: "( ... ) > file", note: unresolvedNote(at)})
 				}
+				if at == nil {
+					g.localEffects(nil, el.redirs, last)
+				}
 				continue
 			}
 			g.command(el.cmd, pl.elems[:i], at, env, depth)
+			if at == nil {
+				g.localEffects(el.cmd.words, el.cmd.redirs, last)
+			}
 		}
 		if at == nil {
 			g.recordWrites(pl, env, depth)
@@ -265,20 +272,27 @@ func (g *guardRun) command1(cmd *shCmd, upstream []shElem, at *target, env, stor
 		return
 	}
 	adhocEnv := false
+	var prefix map[string]eword
 	for _, w := range words[:i] { // prefix assignments: still evaluate $(...)
 		name, value, _ := assignment(w)
 		vals := g.expandWord(value, env, at, depth, false)
 		adhocEnv = adhocEnv || adhocEnvVars[name]
+		v := eword{}
 		if len(vals) > 0 {
+			v = vals[0]
 			g.commandVar(name, vals[0], at, env, depth)
 		}
+		if prefix == nil {
+			prefix = map[string]eword{}
+		}
+		prefix[name] = v
 	}
 	var av []eword
 	for _, w := range words[i:] {
 		av = append(av, g.expandWord(w, env, at, depth, true)...)
 	}
 	ci := &cmdInfo{g: g, redirs: g.expandRedirs(cmd.redirs, env, at, depth), src: cmd, upstream: upstream, env: env,
-		depth: depth, local: at == nil, adhocEnv: adhocEnv}
+		depth: depth, local: at == nil, adhocEnv: adhocEnv, prefix: prefix}
 	if len(upstream) == 0 {
 		ci.inherit = g.inherit
 	}
@@ -426,9 +440,10 @@ type cmdInfo struct {
 	upstream []shElem
 	env      *evalEnv
 	depth    int
-	local    bool       // runs on this machine: "<" files can be read
-	inherit  *stdinInfo // the stdin the enclosing remote script was given
-	adhocEnv bool       // the command sets ADHOC_HOSTS/ADHOC_SSH_CONFIG/ADHOC_HOME
+	local    bool             // runs on this machine: "<" files can be read
+	inherit  *stdinInfo       // the stdin the enclosing remote script was given
+	adhocEnv bool             // the command sets one of adhocEnvVars
+	prefix   map[string]eword // NAME=value words before the command
 
 	in *stdinInfo
 }
@@ -438,7 +453,9 @@ type stdinInfo struct {
 	text  string
 	kind  staticKind
 	file  bool
-	local bool // comes from this machine (a local file or program)
+	local bool   // comes from this machine (a local file or program)
+	path  string // the "<" file as written ("" for a pipeline)
+	why   string // why its content is unknown (readLocalWhy)
 }
 
 // stdin returns what the command reads on standard input: its own
@@ -465,11 +482,15 @@ func (c *cmdInfo) stdin() stdinInfo {
 				in.kind = stUnknown
 			}
 		case "<":
-			in = stdinInfo{has: true, kind: stUnknown, file: true, local: c.local}
-			if c.local && !r.dynamic {
-				if text, ok := c.g.readLocal(r.target); ok {
+			in = stdinInfo{has: true, kind: stUnknown, file: true, local: c.local, path: r.target}
+			if r.dynamic {
+				in.why = "its name is not known before it runs"
+			} else if c.local {
+				text, ok, why := c.g.readLocalWhy(r.target)
+				if ok {
 					in.text, in.kind = text, stStatic
 				}
+				in.why = why
 			}
 		}
 	}
@@ -518,6 +539,11 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 		}
 		name := cmdName(w0.text)
 		args := av[1:]
+		if at == nil && (name == "cd" || name == "pushd" || name == "popd") {
+			// Relative local paths are no longer known (a subshell's cd
+			// would not even last): they count as unreadable from now on.
+			g.cwd = ""
+		}
 		if !w0.quoted {
 			switch name {
 			case "if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "fi", "done", "esac", "coproc":
@@ -571,7 +597,7 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 			continue
 		}
 		if shells[name] {
-			g.shell(args, ci, at, env, depth)
+			g.shell(name, args, ci, at, env, depth)
 			return
 		}
 		if interpreters[name] && at != nil && interpreterReadsStdin(args) {
@@ -699,7 +725,8 @@ func (g *guardRun) remoteFallback(at *target, text string) {
 }
 
 // shell handles sh/bash/...: -c scripts, script files and stdin scripts.
-func (g *guardRun) shell(args []eword, ci *cmdInfo, at *target, env *evalEnv, depth int) {
+func (g *guardRun) shell(name string, args []eword, ci *cmdInfo, at *target, env *evalEnv, depth int) {
+	self := []eword{{text: name}}
 	cmode, smode := false, false
 	i := 0
 	for i < len(args) {
@@ -733,13 +760,13 @@ func (g *guardRun) shell(args []eword, ci *cmdInfo, at *target, env *evalEnv, de
 		g.nestedScript(args[i:i+1], at, env, depth)
 	case cmode:
 	case smode: // bash -s arg...: the script is stdin, the words are its arguments
-		g.shellStdin(append([]eword{{text: "sh"}}, args...), ci, at, env, depth)
+		g.shellStdin(append(self, args...), ci, at, env, depth)
 	case i < len(args) && stdinPaths[args[i].text]: // bash /dev/stdin
-		g.shellStdin(append([]eword{{text: "sh"}}, args...), ci, at, env, depth)
+		g.shellStdin(append(self, args...), ci, at, env, depth)
 	case i < len(args): // a script file: its content is unknown
 		g.leaf(append([]eword{{text: "sh"}}, args...), ci, at)
 	default:
-		g.shellStdin(append([]eword{{text: "sh"}}, args...), ci, at, env, depth)
+		g.shellStdin(append(self, args...), ci, at, env, depth)
 	}
 }
 
@@ -775,7 +802,12 @@ func (g *guardRun) unreadableScript(at *target, in stdinInfo, cmd string) {
 	case in.kind == stDecoder:
 		g.add(finding{kind: findObfuscated, host: at.label, pattern: PatternObfuscated, cmd: cmd})
 	case in.local:
-		g.add(finding{kind: findObfuscated, host: at.label, pattern: PatternUnreadableScript, cmd: cmd + " < (script)"})
+		src := " < (local command output)"
+		if in.path != "" {
+			src = " < " + in.path
+		}
+		g.add(finding{kind: findObfuscated, host: at.label, pattern: PatternUnreadableScript, cmd: cmd + src,
+			path: in.path, why: in.why})
 	case g.critical(at):
 		g.add(finding{kind: findOpaque, host: at.label, pattern: PatternOpaque, cmd: cmd + " < (script)", note: unresolvedNote(at)})
 	}
@@ -850,6 +882,9 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 	switch name {
 	case "sudo":
 		rest, mode := skipOpts(args, "ughpCDrtUTR", []string{"--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--role", "--type", "--other-user", "--command-timeout"})
+		if at == nil && (strings.Contains(mode, "D") || hasFlagPrefix(texts(args[:len(args)-len(rest)]), "--chdir")) {
+			g.cwd = "" // sudo -D: relative paths are no longer known
+		}
 		rest = skipAssignments(rest)
 		switch {
 		case len(rest) > 0:
@@ -873,6 +908,9 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 		i := 0
 		for i < len(args) {
 			a := args[i].text
+			if at == nil && (a == "-C" || strings.HasPrefix(a, "--chdir") || (strings.HasPrefix(a, "-C") && !strings.HasPrefix(a, "--"))) {
+				g.cwd = "" // env -C: relative paths are no longer known
+			}
 			switch {
 			case a == "--":
 				i++

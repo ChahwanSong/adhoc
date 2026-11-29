@@ -66,9 +66,10 @@ func TestExecArgv(t *testing.T) {
 		want := map[string]string{
 			"BatchMode":      "yes",
 			"ConnectTimeout": "5",
-			"ControlMaster":  "auto",
+			// A window's master is reused, but exec never becomes one.
+			"ControlMaster":  "no",
 			"ControlPath":    ctl + "/ssh-%C",
-			"ControlPersist": "10m",
+			"ControlPersist": "",
 		}
 		for k, v := range want {
 			if o[k] != v {
@@ -139,7 +140,7 @@ func TestExecArgv(t *testing.T) {
 	t.Run("connect timeout and persist", func(t *testing.T) {
 		args, _ := ExecArgs(linuxHost("h"), "true", ExecOpts{ConnectTimeout: 1500 * time.Millisecond, ControlDir: ctl, ControlPersist: "30s"})
 		o := optValues(args)
-		if o["ConnectTimeout"] != "2" || o["ControlPersist"] != "30s" {
+		if o["ConnectTimeout"] != "2" || o["ControlPersist"] != "" {
 			t.Errorf("opts = %v", o)
 		}
 	})
@@ -289,7 +290,7 @@ func TestExecUsesExistingMaster(t *testing.T) {
 		t.Fatalf("with a master: %+v", r)
 	}
 	for _, c := range fakeCalls(t, rec, "otp1") {
-		if c.Opts["BatchMode"] != "yes" || c.Opts["ControlMaster"] != "auto" {
+		if c.Opts["BatchMode"] != "yes" || c.Opts["ControlMaster"] != "no" {
 			t.Errorf("call %+v", c)
 		}
 	}

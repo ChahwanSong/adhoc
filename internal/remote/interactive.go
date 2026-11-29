@@ -5,9 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 )
 
 // InteractiveArgs returns the ssh argument list (without the program
@@ -15,17 +13,19 @@ import (
 // unlike ExecArgs no BatchMode (password and OTP prompts work, which is
 // the point: the ControlMaster this login creates under opts.ControlDir
 // then serves `adhoc exec` without prompting) and no -T/-tt (ssh
-// allocates a pty because its stdin is the window's terminal). Hosts from
-// hosts.toml pass their address, user and port explicitly, as in
-// ExecArgs; ssh-config hosts are left to ssh by alias (ProxyJump, Match).
+// allocates a pty because its stdin is the window's terminal), and no
+// ConnectTimeout: the user's own setting applies, so a bastion that asks
+// for a password or OTP before the banner has all the time it needs.
+// Hosts from hosts.toml pass their address, user and port explicitly, as
+// in ExecArgs; ssh-config hosts are left to ssh by alias (ProxyJump,
+// Match). ControlMaster, ControlPath and ControlPersist are adhoc's
+// (MuxOptions), whatever the ssh config says.
 func InteractiveArgs(h Host, opts ExecOpts) []string {
 	opts = opts.withDefaults()
 	var args []string
 	if opts.SSHConfig != "" {
 		args = append(args, "-F", opts.SSHConfig)
 	}
-	secs := max(1, int((opts.ConnectTimeout+time.Second-1)/time.Second))
-	args = append(args, "-o", "ConnectTimeout="+strconv.Itoa(secs))
 	args = append(args, MuxOptions(opts.ControlDir, opts.ControlPersist)...)
 	args = append(args, explicitConnArgs(h)...)
 	return append(args, "--", h.Name)

@@ -45,7 +45,7 @@ const (
 	MaxExecParallel        = 256
 	MaxOutputLimit         = 64 << 20
 	controlSocketPrefix    = "ssh-"
-	execWaitDelay          = 2 * time.Second
+	execWaitDelay          = 300 * time.Millisecond
 	maxErrorLen            = 240
 	truncatedMarkerPattern = "\n[adhoc: output truncated: first %d of %d bytes shown]"
 )
@@ -274,12 +274,12 @@ func ControlDirUsable(dir string) error {
 	return nil
 }
 
-// MuxOptions returns the ssh options that share one connection per host
-// through a ControlMaster socket in dir: ControlMaster=auto (reuse a
-// master if one exists, else become one), ControlPath=<dir>/ssh-%C and
-// ControlPersist, plus a keepalive (ServerAliveInterval). adhoc's SSH
-// windows and exec use the same options, so a
-// connection opened interactively (password/OTP) serves later execs. It
+// MuxOptions returns the ssh options of an SSH window's connection, which
+// later execs share: ControlMaster=auto (reuse a master if one exists,
+// else become one), ControlPath=<dir>/ssh-%C and ControlPersist, plus a
+// keepalive (ServerAliveInterval). A connection opened interactively
+// (password/OTP) thus serves later execs. These override the user's
+// ControlMaster/ControlPath/ControlPersist settings for the window. It
 // returns nil when dir is unusable (see ControlDirUsable).
 func MuxOptions(dir, persist string) []string {
 	if ControlDirUsable(dir) != nil {
@@ -288,11 +288,9 @@ func MuxOptions(dir, persist string) []string {
 	if persist == "" {
 		persist = DefaultControlPersist
 	}
-	// '%' starts an ssh token; a literal one is written "%%".
-	path := strings.ReplaceAll(filepath.Clean(dir), "%", "%%") + "/" + controlSocketPrefix + "%C"
 	return []string{
 		"-o", "ControlMaster=auto",
-		"-o", "ControlPath=" + path,
+		"-o", "ControlPath=" + controlPath(dir),
 		"-o", "ControlPersist=" + persist,
 		// A master whose peer went silent (sleep, VPN drop) must notice
 		// and exit, or every later exec and reconnect attaches to it and
@@ -300,6 +298,30 @@ func MuxOptions(dir, persist string) []string {
 		"-o", "ServerAliveInterval=" + strconv.Itoa(serverAliveInterval),
 		"-o", "ServerAliveCountMax=" + strconv.Itoa(serverAliveCountMax),
 	}
+}
+
+// MuxClientOptions returns the ssh options exec uses: an SSH window's
+// connection in dir is reused when there is one (ControlMaster=no still
+// connects to an existing ControlPath), but exec never becomes a master
+// itself. A master started by exec (agent and X11 forwarding off) would
+// otherwise serve the user's later SSH windows, which then silently lack
+// the forwarding their ssh config asks for. nil when dir is unusable.
+func MuxClientOptions(dir string) []string {
+	if ControlDirUsable(dir) != nil {
+		return nil
+	}
+	return []string{
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=" + controlPath(dir),
+		"-o", "ServerAliveInterval=" + strconv.Itoa(serverAliveInterval),
+		"-o", "ServerAliveCountMax=" + strconv.Itoa(serverAliveCountMax),
+	}
+}
+
+// controlPath is the ControlPath of the shared connections in dir.
+func controlPath(dir string) string {
+	// '%' starts an ssh token; a literal one is written "%%".
+	return strings.ReplaceAll(filepath.Clean(dir), "%", "%%") + "/" + controlSocketPrefix + "%C"
 }
 
 // Keepalive of the shared connections: a master gives up on a peer that
@@ -346,8 +368,12 @@ func switchScript(h Host) (noPaging string, ok bool) {
 // (see switchScript). Connection fields hosts.toml sets (address, user,
 // port) are passed explicitly; everything else ssh resolves from the
 // alias with its own config (Match, ProxyJump, /etc/ssh/ssh_config).
-// Agent, X11 and port forwarding and LocalCommand are turned off: a batch
-// run started by an agent never needs them.
+// Agent, X11 and port forwarding and LocalCommand are turned off for
+// connections exec opens itself: a batch run started by an agent never
+// needs them. Over an SSH window's connection (MuxClientOptions) the
+// window's settings apply instead: sshd keeps a forwarded agent per
+// connection, so if the user's config forwards the agent to that host,
+// commands exec runs there see it too, as with a plain `ssh host cmd`.
 func ExecArgs(h Host, cmd string, opts ExecOpts) (args []string, stdin string) {
 	opts = opts.withDefaults()
 	if opts.SSHConfig != "" {
@@ -360,7 +386,7 @@ func ExecArgs(h Host, cmd string, opts ExecOpts) (args []string, stdin string) {
 		"-a", "-x",
 		"-o", "ClearAllForwardings=yes",
 		"-o", "PermitLocalCommand=no")
-	args = append(args, MuxOptions(opts.ControlDir, opts.ControlPersist)...)
+	args = append(args, MuxClientOptions(opts.ControlDir)...)
 	args = append(args, explicitConnArgs(h)...)
 	if h.IsSwitch() {
 		args = append(args, "-tt")
@@ -445,10 +471,11 @@ func runOne(ctx context.Context, h Host, cmd string, opts ExecOpts) ExecResult {
 	// On timeout ssh gets SIGTERM so it can shut down cleanly; WaitDelay
 	// later it is killed and our pipe ends are closed regardless. That
 	// bound matters: a ControlMaster client hands its stdout/stderr to the
-	// master, which keeps them until the remote command ends, and a
-	// ProxyCommand child may inherit them too. (Without a pty, sshd does
-	// not stop the remote command when the client goes away; it runs to
-	// completion on the host, as with plain ssh.)
+	// master, which keeps them until the remote command ends (and does not
+	// exit on SIGTERM), and a ProxyCommand child may inherit them too. It
+	// is short, so a timeout reports soon after the limit. (Without a pty,
+	// sshd does not stop the remote command when the client goes away; it
+	// runs to completion on the host, as with plain ssh.)
 	c.Cancel = func() error { return c.Process.Signal(syscall.SIGTERM) }
 	c.WaitDelay = execWaitDelay
 	err := c.Run()

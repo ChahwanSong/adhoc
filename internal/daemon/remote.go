@@ -174,9 +174,12 @@ func (h *hostsState) setReach(r map[string]remote.Reach) {
 // rebuildLocked recomputes views and groups. Callers hold h.mu.
 func (h *hostsState) rebuildLocked() {
 	views := make([]rpc.HostView, 0, len(h.inv.Hosts))
-	for _, x := range h.inv.Hosts {
+	// The risk the guard applies: an alias of a critical host (same
+	// address and port) shows as critical too.
+	effective := remote.ShareCriticalRisk(h.inv.Hosts)
+	for i, x := range h.inv.Hosts {
 		v := rpc.HostView{
-			Name: x.Name, Group: x.Group, Type: x.Type, Vendor: x.Vendor, Risk: x.Risk,
+			Name: x.Name, Group: x.Group, Type: x.Type, Vendor: x.Vendor, Risk: effective[i].Risk,
 			Address: x.Address, User: x.User, Port: x.Port, Tags: slices.Clone(x.Tags),
 			Notes: capRunes(cleanLine(x.Notes), maxHostNotes), Proxy: x.Proxy,
 		}

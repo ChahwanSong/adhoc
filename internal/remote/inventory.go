@@ -180,10 +180,13 @@ func load(sshConfigPath, hostsTOMLPath, home string) (Inventory, error) {
 		h.Tags, h.Notes = th.Tags, th.Notes
 	}
 
-	// Aliases declared on the same ssh Host line name the same machine:
-	// one annotated in hosts.toml lends its type, vendor and risk to the
-	// others that have no entry of their own (Host stor1 s1 + risk =
-	// "critical" on stor1 makes `ssh s1` critical too).
+	// Aliases declared on the same ssh Host line may name the same
+	// machine (Host stor1 s1), or different machines that only share
+	// settings (Host core-sw1 gpu1 / User admin). A critical one makes the
+	// others that have no hosts.toml entry of their own critical too
+	// (asking more is the safe mistake), but type and vendor are never
+	// copied: a Linux host taken for a switch would lose the Linux
+	// dangerous patterns.
 	annotated := map[string]bool{}
 	for _, th := range hf.Hosts {
 		annotated[strings.ToLower(th.Name)] = true
@@ -195,10 +198,8 @@ func load(sshConfigPath, hostsTOMLPath, home string) (Inventory, error) {
 			if !ok || annotated[mate] {
 				continue
 			}
-			m := &hosts[j]
-			m.Type, m.Vendor = src.Type, src.Vendor
 			if src.IsCritical() {
-				m.Risk = RiskCritical
+				hosts[j].Risk = RiskCritical
 			}
 		}
 	}

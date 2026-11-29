@@ -69,7 +69,7 @@ func TestInteractiveArgs(t *testing.T) {
 	toml := Host{Name: "gpu1", Address: "10.0.0.5", User: "ops", Port: 2222, Source: SourceHostsTOML,
 		explicit: connFields{Address: "10.0.0.5", User: "ops", Port: 2222}}
 	got := InteractiveArgs(toml, ExecOpts{SSHConfig: "/tmp/cfg", ControlDir: dir})
-	want := []string{"-F", "/tmp/cfg", "-o", "ConnectTimeout=5",
+	want := []string{"-F", "/tmp/cfg",
 		"-o", "ControlMaster=auto", "-o", "ControlPath=" + dir + "/ssh-%C", "-o", "ControlPersist=10m",
 		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
 		"-o", "HostName=10.0.0.5", "-l", "ops", "-p", "2222", "--", "gpu1"}
@@ -84,7 +84,8 @@ func TestInteractiveArgs(t *testing.T) {
 	// ssh-config hosts are left to ssh (ProxyJump, Match): alias only.
 	cfg := Host{Name: "bastion-gpu", Address: "10.9.9.9", User: "x", Port: 22, Source: SourceSSHConfig, Proxy: "bastion"}
 	got = InteractiveArgs(cfg, ExecOpts{})
-	if !slices.Equal(got, []string{"-o", "ConnectTimeout=5", "--", "bastion-gpu"}) {
+	// No ConnectTimeout: the user's own applies (password/OTP bastions).
+	if !slices.Equal(got, []string{"--", "bastion-gpu"}) {
 		t.Errorf("ssh-config host: %q", got)
 	}
 	// The same ControlPath as exec, so exec reuses the window's master.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/config"
 	"github.com/ChahwanSong/adhoc/internal/orchestrate"
+	"github.com/ChahwanSong/adhoc/internal/remote"
 	"github.com/ChahwanSong/adhoc/internal/tmux"
 	"github.com/ChahwanSong/adhoc/internal/ui/theme"
 )
@@ -20,6 +21,7 @@ import (
 // doctor reports them (checks "keys" and "theme").
 func ConfigProblems(cfg config.Config, keyErrs []error) []string {
 	ws := append([]string(nil), cfg.Warnings...)
+	ws = append(ws, remote.VendorConfigWarnings(cfg.Remote.Vendors)...)
 	for _, err := range keyErrs {
 		ws = append(ws, err.Error())
 	}

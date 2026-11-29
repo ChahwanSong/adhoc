@@ -180,8 +180,11 @@ var vendorTable atomic.Pointer[map[string]Vendor]
 // ConfigureVendors merges config.toml's [remote.vendors] tables over the
 // built-in vendor table for this process (LookupVendor, NoPagingCommand,
 // DangerousFor, the guard): an entry for a built-in vendor replaces its
-// no_paging/linux_shell when set and extends its other lists; other
-// entries add vendors. nil restores the built-in table.
+// no_paging (and linux_shell, except that a built-in Linux-shell vendor
+// stays one) when set and extends its other lists; other entries add
+// vendors. read_only prefixes that run other commands (sudo, bash, ...)
+// are dropped. Configuration can add protection, never remove a built-in
+// one. nil restores the built-in table.
 func ConfigureVendors(cfg map[string]config.RemoteVendor) {
 	if len(cfg) == 0 {
 		vendorTable.Store(nil)
@@ -203,10 +206,14 @@ func ConfigureVendors(cfg map[string]config.RemoteVendor) {
 		if c.NoPaging != nil {
 			v.NoPaging = *c.NoPaging
 		}
-		if c.LinuxShell != nil {
+		if c.LinuxShell != nil && (*c.LinuxShell || !v.LinuxShell) {
 			v.LinuxShell = *c.LinuxShell
 		}
-		v.ReadOnly = append(v.ReadOnly, c.ReadOnly...)
+		for _, p := range c.ReadOnly {
+			if !config.UnsafeReadOnly(strings.ToLower(p)) {
+				v.ReadOnly = append(v.ReadOnly, p)
+			}
+		}
 		for _, p := range c.Dangerous {
 			if _, err := regexp.Compile(p.Regexp); err == nil {
 				v.Dangerous = append(v.Dangerous, Pattern{Name: p.Name, Regexp: p.Regexp})
@@ -216,6 +223,27 @@ func ConfigureVendors(cfg map[string]config.RemoteVendor) {
 		t[name] = v
 	}
 	vendorTable.Store(&t)
+}
+
+// VendorConfigWarnings lists the settings in cfg that ConfigureVendors
+// ignores because they would weaken a built-in vendor (doctor and the
+// launcher show them; unsafe read_only entries are already in the config
+// warnings).
+func VendorConfigWarnings(cfg map[string]config.RemoteVendor) []string {
+	var out []string
+	names := make([]string, 0, len(cfg))
+	for n := range cfg {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		c := cfg[name]
+		key := strings.ToLower(strings.TrimSpace(name))
+		if b, builtin := builtinVendors[key]; builtin && b.LinuxShell && c.LinuxShell != nil && !*c.LinuxShell {
+			out = append(out, "[remote.vendors."+key+"] linux_shell = false is ignored: "+key+" runs a Linux shell, so the Linux dangerous patterns stay")
+		}
+	}
+	return out
 }
 
 func vendors() map[string]Vendor {
@@ -253,17 +281,33 @@ func Vendors() []Vendor {
 	return out
 }
 
-// cliError reports the first line of out holding one of h's vendor
-// error markers (the device rejected the command).
+// cliError reports the first line of out that begins with one of h's
+// vendor error markers (the device rejected the command): at the start of
+// the line, after leading blanks, a "^" caret line, or a CLI prompt
+// ("sw1#", "user@sw2> "). A marker inside a line (a log message that
+// says "error: ", a search for "% Invalid") does not count.
 func cliError(h Host, out string) (string, bool) {
 	v, ok := LookupVendor(h.Vendor)
 	if !ok || len(v.ErrorMarkers) == 0 {
 		return "", false
 	}
 	for _, line := range strings.Split(out, "\n") {
+		low := strings.ToLower(strings.TrimSpace(line))
+		heads := []string{low}
+		for rest, n := low, 0; n < 4; n++ { // after a prompt (or several: "sw1#sw1#% Invalid")
+			i := strings.IndexAny(rest, "#>")
+			if i <= 0 || i >= 64 || strings.ContainsAny(rest[:i], " \t") {
+				break
+			}
+			rest = strings.TrimSpace(rest[i+1:])
+			heads = append(heads, rest)
+		}
 		for _, m := range v.ErrorMarkers {
-			if strings.Contains(strings.ToLower(line), strings.ToLower(m)) {
-				return strings.TrimSpace(line), true
+			m = strings.ToLower(strings.TrimSpace(m))
+			for _, h := range heads {
+				if m != "" && strings.HasPrefix(h, m) {
+					return strings.TrimSpace(line), true
+				}
 			}
 		}
 	}
@@ -283,13 +327,14 @@ func NoPagingCommand(h Host) string {
 // DangerousFor returns the built-in dangerous patterns that apply to h:
 // LinuxDangerous for Linux hosts; the vendor's patterns for switches (plus
 // LinuxDangerous for Linux-shell switches). A switch with an unknown or
-// missing vendor gets every vendor's patterns and LinuxDangerous, so an
-// unrecognised device is guarded at least as strictly as a known one.
+// missing vendor, or a vendor only config.toml defines, gets every
+// vendor's patterns and LinuxDangerous, so an unrecognised device is
+// guarded at least as strictly as a known one.
 func DangerousFor(h Host) []Pattern {
 	if !h.IsSwitch() {
 		return LinuxDangerous()
 	}
-	if v, ok := LookupVendor(h.Vendor); ok {
+	if v, ok := LookupVendor(h.Vendor); ok && BuiltinVendor(h.Vendor) {
 		if v.LinuxShell {
 			return append(LinuxDangerous(), v.Dangerous...)
 		}

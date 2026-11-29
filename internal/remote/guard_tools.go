@@ -95,7 +95,7 @@ func (g *guardRun) cliRemote(t *target, text string, dangerOnly bool, depth int)
 			if dangerOnly && !strings.HasPrefix(r.re.String(), cliStart) {
 				continue
 			}
-			if r.re.MatchString(s) {
+			if g.spend(len(s)) && r.re.MatchString(s) {
 				g.add(finding{kind: findDanger, host: t.label, pattern: r.name, cmd: s})
 			}
 		}

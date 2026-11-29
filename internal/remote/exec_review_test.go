@@ -203,7 +203,7 @@ func TestConfigureVendors(t *testing.T) {
 	ConfigureVendors(map[string]config.RemoteVendor{
 		"dellos10": {NoPaging: &np, ReadOnly: []string{"show"}, ErrorMarkers: []string{"% Error"},
 			Dangerous: []config.GuardPattern{{Name: "write memory", Regexp: `(?i)^\s*wr(ite)?\s+mem`}}},
-		"arista": {ReadOnly: []string{"bash timeout 5 cat"}},
+		"arista": {ReadOnly: []string{"bash timeout 5 cat", "dir"}},
 	})
 	h := Host{Name: "d1", Type: TypeSwitch, Vendor: "dellos10"}
 	if got := NoPagingCommand(h); got != np {
@@ -216,13 +216,14 @@ func TestConfigureVendors(t *testing.T) {
 		t.Error("configured error marker not used")
 	}
 	hosts := []Host{{Name: "d1", Type: TypeSwitch, Vendor: "dellos10", Risk: RiskNormal}}
-	if d := Check(`ssh d1 'write memory'`, hosts, false, config.Guard{}); d.Action != ActionAsk || d.Pattern != "write memory" {
+	if d := Check(`ssh d1 'write memory'`, hosts, false, config.Guard{}); d.Action != ActionAsk || !slices.Contains(d.Findings, `d1 matches "write memory"`) {
 		t.Errorf("configured pattern: %+v", d)
 	}
 	if d := Check(`ssh d1 'show version'`, hosts, false, config.Guard{}); d.Action != ActionAllow {
 		t.Errorf("show on a configured vendor: %+v", d)
 	}
-	if v, _ := LookupVendor("arista"); !slices.Contains(v.ReadOnly, "bash timeout 5 cat") || !slices.Contains(v.ReadOnly, "show") {
+	// A prefix that runs other commands would make anything read-only.
+	if v, _ := LookupVendor("arista"); slices.Contains(v.ReadOnly, "bash timeout 5 cat") || !slices.Contains(v.ReadOnly, "dir") || !slices.Contains(v.ReadOnly, "show") {
 		t.Errorf("arista read-only = %q", v.ReadOnly)
 	}
 	ConfigureVendors(nil)

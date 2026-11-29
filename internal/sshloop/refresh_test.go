@@ -43,7 +43,7 @@ func TestRunRefreshesArgvOnReconnect(t *testing.T) {
 	if refreshed != 1 || !strings.Contains(text, "argv old -- gpu1") || !strings.Contains(text, "argv new -- gpu1") {
 		t.Errorf("refreshed %d times; output:\n%s", refreshed, text)
 	}
-	if !strings.Contains(text, "connection lost or refused") {
+	if !strings.Contains(text, "ssh exited 255 (connection or login failed)") {
 		t.Errorf("exit 255 not explained:\n%s", text)
 	}
 }

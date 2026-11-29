@@ -79,12 +79,15 @@ func (w shWord) anyQuoted() bool {
 // shRedir is one redirection. For here-documents body holds the text
 // (read at the next newline); for here-strings target is the word.
 type shRedir struct {
-	op      string // "<", ">", ">>", ">|", "<>", "<<", "<<-", "<<<", "<&", ">&", "&>", "&>>"
-	fd      string // explicit file descriptor digits, "" for the default
-	target  shWord
-	delim   string // here-document delimiter
-	body    string
-	hasBody bool
+	op     string // "<", ">", ">>", ">|", "<>", "<<", "<<-", "<<<", "<&", ">&", "&>", "&>>"
+	fd     string // explicit file descriptor digits, "" for the default
+	target shWord
+	delim  string // here-document delimiter
+	// delimQuoted: any part of the delimiter was quoted, so the body is
+	// literal; otherwise the shell expands $(...)/`...` in it.
+	delimQuoted bool
+	body        string
+	hasBody     bool
 }
 
 type shCmd struct {
@@ -139,7 +142,37 @@ func parseShellDepth(src string, depth int) (*shScript, error) {
 		return nil, p.err
 	}
 	p.readHeredocs() // a here-document ended by end of input
+	if p.err != nil {
+		return nil, p.err
+	}
 	return s, nil
+}
+
+// hasSubst reports whether raw shell text contains a command or process
+// substitution the shell would run ($(...), `...`, <(...), >(...)). The
+// parser keeps some constructs as opaque text (arithmetic, ${...} operands,
+// array assignments, case words and patterns, unquoted here-document
+// bodies); when such text holds a substitution, the parser gives up
+// (errShell) so the conservative text fallback checks the whole line —
+// otherwise a command hidden there would never be evaluated.
+func hasSubst(raw string) bool {
+	return strings.Contains(raw, "$(") || strings.ContainsRune(raw, '`') ||
+		strings.Contains(raw, "<(") || strings.Contains(raw, ">(")
+}
+
+// wordHasSubst reports whether a parsed word contains a substitution, as a
+// parsed part or inside opaque text.
+func wordHasSubst(w shWord) bool {
+	for _, part := range w.parts {
+		switch part.kind {
+		case partCmdSubst, partProcSubst:
+			return true
+		}
+		if hasSubst(part.text) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *shParser) fail() {
@@ -315,7 +348,12 @@ func (p *shParser) element(stop stopKind) (shElem, bool) {
 	p.skipBlanks()
 	switch {
 	case p.has("(("):
+		start := p.pos
 		p.skipArith(2)
+		if hasSubst(p.src[start:p.pos]) { // (( $(cmd) )) runs cmd
+			p.fail()
+			return shElem{}, false
+		}
 		p.redirsOnly()
 		return shElem{}, false
 	case p.peek() == '(':
@@ -460,7 +498,7 @@ func (p *shParser) condWords() []shWord {
 // "case" word; the lists become one compound element.
 func (p *shParser) caseClause() (shElem, bool) {
 	p.skipBlanks()
-	if len(p.word().parts) == 0 {
+	if w := p.word(); len(w.parts) == 0 || wordHasSubst(w) { // case $(cmd) in … runs cmd
 		p.fail()
 		return shElem{}, false
 	}
@@ -494,7 +532,7 @@ func (p *shParser) caseClause() (shElem, bool) {
 				p.pos++
 				continue
 			}
-			if len(p.word().parts) == 0 {
+			if w := p.word(); len(w.parts) == 0 || wordHasSubst(w) { // patterns are expanded too
 				p.fail()
 			}
 		}
@@ -565,6 +603,9 @@ func (p *shParser) redirect() *shRedir {
 		var b strings.Builder
 		for _, part := range r.target.parts {
 			b.WriteString(part.text)
+			if part.quoted {
+				r.delimQuoted = true
+			}
 		}
 		r.delim = b.String()
 		p.heredocs = append(p.heredocs, r)
@@ -600,6 +641,11 @@ func (p *shParser) readHeredocs() {
 			b.WriteByte('\n')
 		}
 		r.body, r.hasBody = b.String(), true
+		// An unquoted delimiter makes the shell expand the body like a
+		// double-quoted string: $(cmd) and `cmd` in it run locally.
+		if !r.delimQuoted && hasSubst(r.body) {
+			p.fail()
+		}
 	}
 }
 
@@ -622,9 +668,14 @@ func (p *shParser) word() shWord {
 			sub := p.subscript()
 			add(partProcSubst, p.src[start:p.pos], false, sub)
 		case c == '(' && len(w.parts) > 0 && p.wordEndsWith(w, "=", "?", "*", "+", "@", "!"):
-			// array assignment a=(...) or extglob @(...): keep the raw text.
+			// array assignment a=(...) or extglob @(...): keep the raw text,
+			// unless it holds a substitution the shell would run.
 			start := p.pos
 			p.skipArith(1)
+			if hasSubst(p.src[start:p.pos]) {
+				p.fail()
+				return w
+			}
 			add(partLit, p.src[start:p.pos], false, nil)
 		case isMeta(c):
 			return w
@@ -780,6 +831,10 @@ func (p *shParser) dollar(add addFunc, quoted bool) {
 	case p.has("$(("):
 		p.pos++
 		p.skipArith(2)
+		if hasSubst(p.src[start+1 : p.pos]) { // $(( $(cmd) )) runs cmd
+			p.fail()
+			return
+		}
 		add(partDynamic, p.src[start:p.pos], quoted, nil)
 	case n == '(':
 		p.pos += 2
@@ -812,9 +867,13 @@ func (p *shParser) dollar(add addFunc, quoted bool) {
 			p.pos++
 		}
 		inner := p.src[start+2 : p.pos-1]
-		if validVarName(inner) {
+		switch {
+		case validVarName(inner):
 			add(partParam, inner, quoted, nil)
-		} else {
+		case hasSubst(inner): // ${x:-$(cmd)}, ${a[`cmd`]} run cmd
+			p.fail()
+			return
+		default:
 			add(partDynamic, p.src[start:p.pos], quoted, nil)
 		}
 	case isNameByte(n, true):

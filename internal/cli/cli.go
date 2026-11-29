@@ -71,6 +71,9 @@ type app struct {
 	// questions do not lose input read ahead.
 	in    *bufio.Reader
 	inSrc io.Reader // the stdin in wraps
+	// color, when set, overrides useColor (the quick-exec popup tees
+	// stdout into its log but still draws on a terminal).
+	color *bool
 }
 
 // readLine reads one line of stdin (without the newline).

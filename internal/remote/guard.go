@@ -2,10 +2,14 @@ package remote
 
 import (
 	"fmt"
+	"net"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ChahwanSong/adhoc/internal/config"
@@ -28,6 +32,9 @@ type Decision struct {
 	Host    string `json:"host,omitempty"`    // affected host(s), comma-separated
 	Pattern string `json:"pattern,omitempty"` // the rule that fired, e.g. "rm -rf"
 	Reason  string `json:"reason,omitempty"`  // one line for the permission prompt
+	// Findings names every rule that fired (host and pattern, most severe
+	// first), for confirmations that can show more than one line.
+	Findings []string `json:"findings,omitempty"`
 }
 
 // Pattern names of the guard's own (non-pattern-table) rules.
@@ -39,6 +46,10 @@ const (
 	PatternDiskRedirect  = "> /dev/<disk>"
 	PatternSysrq         = "write to /proc/sysrq-trigger"
 	PatternTooLong       = "command too long to check"
+	// PatternTooComplex: the analysis ran out of its work budget (regexp
+	// scanning, local file bytes, wall-clock time) on a command line that
+	// uses a remote tool.
+	PatternTooComplex = "command too complex to check"
 	// PatternUnreadableScript: a remote shell reads a script on stdin
 	// that the guard cannot read (a missing local file, a program's
 	// output).
@@ -48,7 +59,18 @@ const (
 // Limits that keep Check fast (the hook's p95 budget is 20 ms) on hostile
 // input: longer commands go to the text fallback, and evaluation stops
 // after maxGuardSteps simple commands or maxEvalDepth nested evaluations.
+//
+// The work budget bounds the rest, so a crafted command line can never
+// keep the synchronous hook busy past its timeout (Claude Code runs the
+// tool when a hook times out): at most maxScanBytes of text run through
+// the dangerous-pattern regexps (counted once per regexp run), at most
+// maxLocalBytes of local script files are read, and the whole check stops
+// after guardDeadline. A check that runs out asks (PatternTooComplex)
+// instead of scanning further.
 const (
+	maxScanBytes    = 16 << 20
+	maxLocalBytes   = 128 << 10
+	guardDeadline   = 2 * time.Second
 	maxGuardInput   = 64 << 10
 	maxGuardSteps   = 4000
 	maxEvalDepth    = 24
@@ -130,6 +152,8 @@ type finding struct {
 	pattern string
 	cmd     string // excerpt of the offending command
 	note    string // extra context for the reason
+	path    string // PatternUnreadableScript: the local file ("" = a program's output)
+	why     string // PatternUnreadableScript: why it could not be read
 }
 
 // targetKind says how a remote command is interpreted.
@@ -176,8 +200,21 @@ type guardRun struct {
 	matchMemo   map[matchKey][]int
 	sawRemote   bool
 
+	deadline   time.Time // the check gives up after this (zero = never)
+	scanBytes  int       // text bytes run through regexps so far
+	overBudget bool      // the work budget ran out: stop scanning, ask
+
+	// Local files read as scripts: their content must never be quoted in
+	// a reason (the model reads deny reasons; the hook runs before Claude
+	// Code's own Read rules).
+	localReads int                  // contents taken from local files (or text derived from them)
+	localBytes int                  // bytes read from disk
+	localFiles []string             // their paths, for the reason
+	localCache map[string]localRead // absolute path -> what reading it gave
+	fsGen      int                  // local commands so far that may have changed files
+
 	raw     string               // the whole command line (for local fallbacks)
-	cwd     string               // the command's working directory ("" = unknown)
+	cwd     string               // the command's working directory ("" = unknown, e.g. after cd)
 	inherit *stdinInfo           // stdin of the remote script being evaluated
 	written map[string]*fileText // files the command line itself writes
 	rawDone bool                 // rawFallback ran
@@ -197,11 +234,11 @@ func newGuardRun(hosts []Host, cfg config.Guard) *guardRun {
 		seen:     map[string]bool{},
 	}
 	for i, h := range hosts {
-		name := strings.ToLower(h.Name)
+		name := normHost(h.Name)
 		if _, dup := g.byName[name]; !dup && name != "" {
 			g.byName[name] = i
 		}
-		if a := strings.ToLower(strings.Trim(h.Address, "[]")); a != "" {
+		if a := normHost(h.Address); a != "" {
 			// Several aliases may share an address: a critical one owns it.
 			if j, dup := g.byAddr[a]; !dup || (orig[i].IsCritical() && !orig[j].IsCritical()) {
 				g.byAddr[a] = i
@@ -228,29 +265,41 @@ func newGuardRun(hosts []Host, cfg config.Guard) *guardRun {
 	return g
 }
 
-// shareCriticalRisk returns hosts (a copy when anything changes) where
+// ShareCriticalRisk returns hosts (a copy when anything changes) where
 // every host that reaches the same machine as a risk = "critical" host is
-// critical too: a host whose address or name equals a critical host's
-// address or name (another ssh alias with the same HostName, or an alias
-// whose HostName is the critical host's name). Otherwise `ssh s1` or
-// `ssh 10.0.1.11` would bypass the rule that `ssh stor1` triggers.
+// critical too: another ssh alias with the same address and port, an alias
+// whose HostName is the critical host's name, or one named after the
+// critical host's address (same port). Otherwise `ssh s1` or `ssh
+// 10.0.1.11` would bypass the rule that `ssh stor1` triggers. Hosts on the
+// same address but another port (devices behind one console server) stay
+// as they are. Names and addresses compare as normHost does (case, one
+// trailing dot, legacy IPv4 forms). The Hosts tab and the exec popup show
+// this effective risk, so they agree with the guard.
+func ShareCriticalRisk(hosts []Host) []Host { return shareCriticalRisk(hosts) }
+
 func shareCriticalRisk(hosts []Host) []Host {
 	keys := map[string]bool{}
 	for _, h := range hosts {
 		if h.IsCritical() {
-			for _, k := range []string{h.Name, h.Address} {
-				if k = strings.ToLower(strings.Trim(k, "[]")); k != "" {
-					keys[k] = true
-				}
+			if k := normHost(h.Name); k != "" {
+				keys["n:"+k] = true
+			}
+			if k := normHost(h.Address); k != "" {
+				keys["a:"+k+":"+portKey(h.Port)] = true
 			}
 		}
 	}
 	if len(keys) == 0 {
 		return hosts
 	}
+	shares := func(h Host) bool {
+		name, addr, port := normHost(h.Name), normHost(h.Address), portKey(h.Port)
+		return keys["n:"+name] || (addr != "" && keys["n:"+addr]) ||
+			(addr != "" && keys["a:"+addr+":"+port]) || keys["a:"+name+":"+port]
+	}
 	var out []Host
 	for i, h := range hosts {
-		if h.IsCritical() || (!keys[strings.ToLower(h.Name)] && !keys[strings.ToLower(strings.Trim(h.Address, "[]"))]) {
+		if h.IsCritical() || !shares(h) {
 			continue
 		}
 		if out == nil {
@@ -262,6 +311,74 @@ func shareCriticalRisk(hosts []Host) []Host {
 		return hosts
 	}
 	return out
+}
+
+func portKey(p int) string {
+	if p <= 0 {
+		p = DefaultSSHPort
+	}
+	return strconv.Itoa(p)
+}
+
+// normHost is the form in which the guard compares host names and
+// addresses: lower case without brackets or one trailing dot (`ssh
+// stor1.example.net.` reaches the same machine), and IP addresses in
+// canonical form, including the legacy IPv4 notations getaddrinfo accepts
+// (0x0a00000b, 10.0.11, 012.0.0.11).
+func normHost(s string) string {
+	s = strings.ToLower(strings.Trim(strings.TrimSpace(s), "[]"))
+	if len(s) > 1 {
+		s = strings.TrimSuffix(s, ".")
+	}
+	if ip, ok := inetAton(s); ok {
+		return ip
+	}
+	if ip := net.ParseIP(s); ip != nil {
+		return ip.String()
+	}
+	return s
+}
+
+// inetAton parses s with inet_aton(3) rules (1 to 4 parts, each decimal,
+// octal with a leading 0, or hex with 0x) into a dotted quad.
+func inetAton(s string) (string, bool) {
+	if s == "" || len(s) > 64 {
+		return "", false
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) > 4 {
+		return "", false
+	}
+	vals := make([]uint64, len(parts))
+	for i, p := range parts {
+		base := 10
+		switch {
+		case p == "":
+			return "", false
+		case len(p) > 2 && p[:2] == "0x":
+			base, p = 16, p[2:]
+		case len(p) > 1 && p[0] == '0':
+			base, p = 8, p[1:]
+		}
+		v, err := strconv.ParseUint(p, base, 32)
+		if err != nil {
+			return "", false
+		}
+		vals[i] = v
+	}
+	var ip uint64
+	last := len(vals) - 1
+	for i := 0; i < last; i++ {
+		if vals[i] > 0xff {
+			return "", false
+		}
+		ip |= vals[i] << (24 - 8*uint(i))
+	}
+	if vals[last] >= 1<<(8*uint(4-last)) {
+		return "", false
+	}
+	ip |= vals[last]
+	return fmt.Sprintf("%d.%d.%d.%d", ip>>24, ip>>16&0xff, ip>>8&0xff, ip&0xff), true
 }
 
 // CheckOptions are the inputs of CheckWith besides the command line.
@@ -305,6 +422,7 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 	cfg, unattended := o.Config, o.Unattended
 	g := newGuardRun(hosts, cfg)
 	g.raw, g.cwd = command, o.Cwd
+	g.deadline = time.Now().Add(guardDeadline)
 	defer func() {
 		// A bug in the analysis must not take the hook down or wave the
 		// command through: fall back to the conservative text scan.
@@ -313,7 +431,10 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 				guardPanicHook(v)
 			}
 			g = newGuardRun(hosts, cfg)
+			g.raw = command
+			g.deadline = time.Now().Add(guardDeadline)
 			g.fallback(command)
+			g.budgetFinding(command)
 			d = g.decide(unattended)
 		}
 	}()
@@ -327,11 +448,34 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 		g.fallback(command)
 	} else {
 		g.script(s, nil, newEnv(), 0)
-		if g.exhausted {
+		if g.exhausted && !g.overBudget {
 			g.fallback(command)
 		}
 	}
+	g.budgetFinding(command)
 	return g.decide(unattended)
+}
+
+// budgetFinding asks when the work budget ran out on a command line that
+// uses a remote tool: the guard did not finish checking it.
+func (g *guardRun) budgetFinding(command string) {
+	if g.overBudget && (g.sawRemote || remoteToolRE.MatchString(command)) {
+		g.add(finding{kind: findOpaque, host: "?", pattern: PatternTooComplex, cmd: command})
+	}
+}
+
+// spend accounts for n bytes of regexp scanning and reports whether the
+// work budget still allows it.
+func (g *guardRun) spend(n int) bool {
+	if g.overBudget {
+		return false
+	}
+	g.scanBytes += n
+	if g.scanBytes > maxScanBytes || (!g.deadline.IsZero() && time.Now().After(g.deadline)) {
+		g.overBudget, g.exhausted = true, true
+		return false
+	}
+	return true
 }
 
 // guardPanicHook lets tests see panics Check recovers from.
@@ -342,9 +486,6 @@ func (g *guardRun) add(f finding) {
 	if g.quiet > 0 {
 		return
 	}
-	if f.kind == findWrite || f.kind == findOpaque {
-		f.note = g.dynamicNote(f)
-	}
 	key := fmt.Sprintf("%d\x00%s\x00%s", f.kind, f.host, f.pattern)
 	if g.seen[key] {
 		return
@@ -354,7 +495,7 @@ func (g *guardRun) add(f finding) {
 }
 
 func (g *guardRun) dynamicNote(f finding) string {
-	if !strings.HasPrefix(f.note, "unresolved") {
+	if f.kind != findWrite && f.kind != findOpaque || !strings.HasPrefix(f.note, "unresolved") {
 		return f.note
 	}
 	names := g.criticals
@@ -378,8 +519,8 @@ func (g *guardRun) decide(unattended bool) Decision {
 	}
 	var hosts []string
 	for _, f := range g.findings {
-		if f.kind == best.kind && f.pattern == best.pattern && !slices.Contains(hosts, f.host) {
-			hosts = append(hosts, f.host)
+		if h := g.showHost(f.host); f.kind == best.kind && f.pattern == best.pattern && !slices.Contains(hosts, h) {
+			hosts = append(hosts, h)
 		}
 	}
 	shown := hosts
@@ -388,9 +529,11 @@ func (g *guardRun) decide(unattended bool) Decision {
 		shown, more = shown[:maxShownHosts], fmt.Sprintf(" +%d more", len(hosts)-maxShownHosts)
 	}
 	hostList := strings.Join(shown, ", ") + more
-	reason := findingText(best, hostList)
-	if best.note != "" {
-		reason += " (" + best.note + ")"
+	reason := g.findingText(best, hostList)
+	shownBest := best
+	shownBest.host = g.showHost(best.host)
+	if note := g.dynamicNote(shownBest); note != "" {
+		reason += " (" + note + ")"
 	}
 	reason += "."
 	if others := len(g.findings) - len(hosts); others > 0 {
@@ -406,7 +549,7 @@ func (g *guardRun) decide(unattended bool) Decision {
 			}
 		}
 		if next != nil {
-			reason += " Also: " + shortFinding(*next) + "."
+			reason += " Also: " + g.shortFinding(*next) + "."
 			if others > 1 {
 				reason += fmt.Sprintf(" (+%d more finding(s))", others-1)
 			}
@@ -415,6 +558,15 @@ func (g *guardRun) decide(unattended bool) Decision {
 		}
 	}
 	d := Decision{Action: ActionAsk, Host: strings.Join(hosts, ","), Pattern: best.pattern}
+	// Every finding, most severe first, for the confirmations a human
+	// answers (exec, the quick-exec popup): the reason names two at most.
+	ordered := slices.Clone(g.findings)
+	slices.SortStableFunc(ordered, func(a, b finding) int { return int(a.kind) - int(b.kind) })
+	for _, f := range ordered {
+		if line := sanitizeText(g.shortFinding(f)); !slices.Contains(d.Findings, line) {
+			d.Findings = append(d.Findings, line)
+		}
+	}
 	if unattended {
 		d.Action = ActionDeny
 		reason = "unattended session, so not run: " + reason + " Run it from an interactive session to confirm it."
@@ -423,15 +575,62 @@ func (g *guardRun) decide(unattended bool) Decision {
 	return d
 }
 
+// showHost is the label a reason shows for a target. Once a local file was
+// read, a label that is not an inventory host name may come from the
+// file's content, so it is not shown.
+func (g *guardRun) showHost(label string) string {
+	if g.localReads == 0 || label == "?" {
+		return label
+	}
+	if i, ok := g.byName[normHost(label)]; ok && strings.EqualFold(sanitizeText(g.hosts[i].Name), label) {
+		return label
+	}
+	return "an unlisted host"
+}
+
+// shownCmd is the command a reason quotes for f: its excerpt, or, once a
+// local file was read (whose content may be secret, and which f.cmd may
+// be built from), the command line as typed and the files it read.
+func (g *guardRun) shownCmd(f finding) string {
+	if g.localReads == 0 {
+		return "`" + excerpt(f.cmd) + "`"
+	}
+	var files []string
+	for _, p := range g.localFiles {
+		if !strings.Contains(g.raw, p) && !strings.Contains(g.raw, filepath.Base(p)) {
+			p = "a local file"
+		}
+		if !slices.Contains(files, p) {
+			files = append(files, p)
+		}
+	}
+	more := ""
+	if len(files) > 3 {
+		files, more = files[:3], fmt.Sprintf(" +%d more", len(files)-3)
+	}
+	return "`" + excerpt(g.raw) + "` (script content read from " + strings.Join(files, ", ") + more + " is not shown)"
+}
+
 // findingText is the main sentence of a reason (without the final period).
-func findingText(f finding, hostList string) string {
-	cmd := "`" + excerpt(f.cmd) + "`"
+func (g *guardRun) findingText(f finding, hostList string) string {
+	cmd := g.shownCmd(f)
 	switch f.kind {
 	case findDanger:
 		return fmt.Sprintf("remote command on %s matches dangerous pattern %q: %s", hostList, f.pattern, cmd)
 	case findObfuscated:
 		if f.pattern == PatternUnreadableScript {
-			return fmt.Sprintf("a remote shell on %s reads a script the guard cannot read (%s): %s", hostList, f.pattern, cmd)
+			src := "the output of a local command"
+			if f.path != "" {
+				src = "a local file"
+				if strings.Contains(g.raw, f.path) {
+					src = "`" + excerpt(f.path) + "`"
+				}
+			}
+			why := ""
+			if f.why != "" {
+				why = " (" + f.why + ")"
+			}
+			return fmt.Sprintf("a remote shell on %s reads %s, a %s%s: %s", hostList, src, PatternUnreadableScript, why, cmd)
 		}
 		return fmt.Sprintf("remote command on %s builds or decodes what it runs (%s), so the guard cannot check it: %s",
 			hostList, f.pattern, cmd)
@@ -442,11 +641,15 @@ func findingText(f finding, hostList string) string {
 		return fmt.Sprintf("the command is too long (over %d KB) for the guard to check and it uses a remote tool: %s",
 			maxGuardInput>>10, cmd)
 	}
+	if f.pattern == PatternTooComplex {
+		return fmt.Sprintf("the command is too complex for the guard to finish checking in time and it uses a remote tool: %s", cmd)
+	}
 	return fmt.Sprintf("%s: critical host and the guard cannot read what runs there: %s", hostList, cmd)
 }
 
 // shortFinding is a few words about a secondary finding.
-func shortFinding(f finding) string {
+func (g *guardRun) shortFinding(f finding) string {
+	f.host = g.showHost(f.host)
 	switch f.kind {
 	case findDanger:
 		return fmt.Sprintf("%s matches %q", f.host, f.pattern)
@@ -454,6 +657,10 @@ func shortFinding(f finding) string {
 		return fmt.Sprintf("%s: %s", f.host, f.pattern)
 	case findWrite:
 		return fmt.Sprintf("%s is a critical host and the command is not read-only", f.host)
+	}
+	switch f.pattern {
+	case PatternTooLong, PatternTooComplex:
+		return f.pattern
 	}
 	return fmt.Sprintf("%s is a critical host and the guard cannot read what runs there", f.host)
 }
@@ -486,7 +693,7 @@ func (g *guardRun) rulesFor(t *target) []rule {
 		pats = DangerousFor(t.host)
 		if t.host.IsSwitch() {
 			v, ok := LookupVendor(t.host.Vendor)
-			linuxish = !ok || v.LinuxShell
+			linuxish = !ok || v.LinuxShell || !BuiltinVendor(t.host.Vendor)
 		}
 	}
 	if linuxish {
@@ -531,7 +738,7 @@ func (g *guardRun) userPatternApplies(tgt string, t *target, unknown bool) bool 
 			return true
 		}
 		v, ok := LookupVendor(t.host.Vendor)
-		return !ok || v.LinuxShell
+		return !ok || v.LinuxShell || !BuiltinVendor(t.host.Vendor)
 	case tgt == config.GuardTargetSwitch:
 		return t.host.IsSwitch()
 	}
@@ -541,7 +748,7 @@ func (g *guardRun) userPatternApplies(tgt string, t *target, unknown bool) bool 
 // allowed reports whether a configured allow regexp exempts text.
 func (g *guardRun) allowed(text string) bool {
 	for _, re := range g.allow {
-		if re.MatchString(text) {
+		if g.spend(len(text)) && re.MatchString(text) {
 			return true
 		}
 	}
@@ -554,7 +761,10 @@ func (g *guardRun) allowed(text string) bool {
 func (g *guardRun) matchRules(t *target, text string, anchored bool, suffix string) bool {
 	hit := false
 	for _, r := range g.rulesFor(t) {
-		loc := g.find(r.re, text)
+		loc, ok := g.find(r.re, text)
+		if !ok {
+			return hit // out of budget
+		}
 		if loc == nil || (anchored && loc[0] != 0) {
 			continue
 		}
@@ -570,21 +780,28 @@ type matchKey struct {
 }
 
 // find is re.FindStringIndex(text), memoized: targets share most rules,
-// and the fallback checks the same text for every host it names.
-func (g *guardRun) find(re *regexp.Regexp, text string) []int {
+// and the fallback checks the same text for every host it names. ok is
+// false when the work budget does not allow the run (spend).
+func (g *guardRun) find(re *regexp.Regexp, text string) (loc []int, ok bool) {
 	if len(text) < 256 {
-		return re.FindStringIndex(text)
+		if !g.spend(len(text)) {
+			return nil, false
+		}
+		return re.FindStringIndex(text), true
 	}
 	if g.matchMemo == nil {
 		g.matchMemo = map[matchKey][]int{}
 	}
 	k := matchKey{re, text}
 	if loc, ok := g.matchMemo[k]; ok {
-		return loc
+		return loc, true
 	}
-	loc := re.FindStringIndex(text)
+	if !g.spend(len(text)) {
+		return nil, false
+	}
+	loc = re.FindStringIndex(text)
 	g.matchMemo[k] = loc
-	return loc
+	return loc, true
 }
 
 // fallback is the conservative text scan for command lines the parser
@@ -634,6 +851,9 @@ func mentions(s, word string) bool {
 			return false
 		}
 		start, end := i+j, i+j+len(word)
+		if end < len(s) && s[end] == '.' && (end+1 == len(s) || !hostByte(s[end+1])) {
+			end++ // a fully qualified name's trailing dot
+		}
 		if (start == 0 || !hostByte(s[start-1])) && (end == len(s) || !hostByte(s[end])) {
 			return true
 		}
@@ -659,7 +879,9 @@ func (g *guardRun) knownTarget(i int) *target {
 	if h.IsSwitch() {
 		v, ok := LookupVendor(h.Vendor)
 		switch {
-		case !ok:
+		case !ok || !BuiltinVendor(h.Vendor):
+			// Unknown, or defined only in config.toml: checked both as a
+			// CLI and as a shell, with every vendor's patterns.
 			t.kind = tkUnknown
 		case !v.LinuxShell:
 			t.kind = tkCLI
@@ -699,7 +921,7 @@ func (g *guardRun) resolveHost(dest string, dynamic bool) *target {
 		}
 		return &target{label: label, dynamic: true, kind: tkUnknown}
 	}
-	lower := strings.ToLower(h)
+	lower := normHost(h)
 	if i, ok := g.byName[lower]; ok {
 		return g.knownTarget(i)
 	}

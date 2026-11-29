@@ -847,7 +847,12 @@ func (p painter) footerWith(flash string, hints []hint) []string {
 		out = append(out, p.line(nil, seg{text: strings.Repeat(p.ic.Border.Top, p.w), fg: p.th.Muted}))
 	}
 	if flash != "" {
-		return append(out, p.line(nil, seg{text: " " + flash, fg: p.th.Error}))
+		// Errors are flashed as "! ..."; anything else is information.
+		fg := p.th.Accent
+		if strings.HasPrefix(flash, "!") {
+			fg = p.th.Error
+		}
+		return append(out, p.line(nil, seg{text: " " + flash, fg: fg}))
 	}
 	segs := []seg{{text: " "}}
 	used := 1

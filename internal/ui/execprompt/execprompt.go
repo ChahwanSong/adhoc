@@ -104,15 +104,16 @@ func (m *Model) View() tea.View {
 	key := s.Foreground(th.Accent)
 	warn := s.Foreground(th.NeedsInput).Bold(true)
 	w := max(m.width-2, 10)
-	lines := []string{
-		title.Render("Run on " + Clean(m.o.Target)),
-		muted.Render(fitHosts(m.o.Hosts, w)),
+	lines := []string{title.Render("Run on " + Clean(m.o.Target))}
+	if len(m.o.Hosts) > 0 { // none when the title already names them
+		lines = append(lines, muted.Render(fitHosts(m.o.Hosts, w)))
 	}
 	if m.o.Note != "" {
 		lines = append(lines, warn.Render(truncate(Clean(m.o.Note), w)))
 	}
 	lines = append(lines, "", s.Foreground(th.Accent).Bold(true).Render("$ ")+m.in.View(), "",
-		key.Render("enter")+muted.Render(" run · ")+key.Render("esc")+muted.Render(" cancel · runs with adhoc exec (no prompts, 30s limit)"))
+		key.Render("enter")+muted.Render(" run · ")+key.Render("esc")+
+			muted.Render(" cancel · dangerous commands ask first · ssh never asks for passwords · 30s limit"))
 	v := tea.NewView("\n " + strings.Join(lines, "\n ") + "\n")
 	if c := m.in.Cursor(); c != nil {
 		c.X += 1 + 2 // margin, "$ "

@@ -23,15 +23,24 @@ import (
 //	dangerous = [{ name = "write memory", regexp = '(?i)^\s*wr(ite)?\s+mem' }]
 //
 //	[remote.vendors.arista]     # extends the built-in entry
-//	read_only = ["bash timeout 10 cat"]
+//	read_only = ["dir"]
+//
+// A vendor the built-in table lacks is guarded with every built-in
+// vendor's dangerous patterns (and the Linux ones) in addition to its
+// own, like a switch of unknown vendor. read_only entries that start with
+// a command running other commands (sudo, bash, env, ...) are ignored.
 type Remote struct {
 	// ControlPersist is ssh's ControlPersist for the shared connections
-	// of exec and SSH windows ("" = 10m). A duration such as "10m",
-	// "30s", or "yes"/"no".
+	// SSH windows open (and exec reuses): "" = 10m, a duration such as
+	// "10m" or "30s", "no", or "yes"/"0", which keep an idle connection
+	// up indefinitely (until `adhoc ssh --close` or ssh -O exit).
 	ControlPersist string `toml:"control_persist"`
-	// AutoReconnect, when set (e.g. "5s"), makes SSH windows reconnect
-	// that long after a lost connection unless a key is pressed. Empty or
-	// "0" asks (Enter reconnects, q closes).
+	// AutoReconnect, when set (e.g. "5s", at least 1s), makes an SSH
+	// window reconnect that long after a connected session was lost,
+	// unless a key is pressed; failed attempts back off (doubling up to
+	// 5m) and stop after a few, and a window that never connected (a
+	// refused login, a wrong host key) asks instead. Empty or "0" always
+	// asks (Enter reconnects, q closes).
 	AutoReconnect string `toml:"auto_reconnect"`
 	// Vendors extends or adds switch vendors, by lower-case name.
 	Vendors map[string]RemoteVendor `toml:"vendors"`
@@ -66,8 +75,12 @@ func (r Remote) AutoReconnectDuration() time.Duration {
 	return d
 }
 
-// MaxAutoReconnect bounds remote.auto_reconnect.
-const MaxAutoReconnect = time.Hour
+// MaxAutoReconnect and MinAutoReconnect bound remote.auto_reconnect (0
+// turns it off).
+const (
+	MaxAutoReconnect = time.Hour
+	MinAutoReconnect = time.Second
+)
 
 var (
 	controlPersistRE = regexp.MustCompile(`^(?:yes|no|\d+[smhdw]?(?:\d+[smhdw])*)$`)
@@ -83,10 +96,15 @@ func (r *Remote) normalize() []string {
 		warnings = append(warnings, fmt.Sprintf("[remote] control_persist %q: want a duration such as \"10m\"; using the default", r.ControlPersist))
 		r.ControlPersist = ""
 	}
+	if strings.Trim(r.ControlPersist, "0smhdw") == "" && r.ControlPersist != "" {
+		// ssh reads 0 as "forever", which nobody writing "0" means.
+		warnings = append(warnings, fmt.Sprintf("[remote] control_persist %q: ssh keeps such a connection open forever; using \"no\" (write \"yes\" for forever)", r.ControlPersist))
+		r.ControlPersist = "no"
+	}
 	if a := strings.TrimSpace(r.AutoReconnect); a != "" {
 		d, err := time.ParseDuration(a)
-		if err != nil || d < 0 || d > MaxAutoReconnect {
-			warnings = append(warnings, fmt.Sprintf("[remote] auto_reconnect %q: want a duration from 0 to 1h such as \"5s\"; reconnecting asks", a))
+		if err != nil || d < 0 || d > MaxAutoReconnect || (d > 0 && d < MinAutoReconnect) {
+			warnings = append(warnings, fmt.Sprintf("[remote] auto_reconnect %q: want 0 or a duration from 1s to 1h such as \"5s\"; reconnecting asks", a))
 			r.AutoReconnect = ""
 		}
 	}
@@ -111,7 +129,15 @@ func (r *Remote) normalize() []string {
 			np := strings.Join(strings.Fields(*v.NoPaging), " ")
 			v.NoPaging = &np
 		}
-		v.ReadOnly = cleanList(v.ReadOnly, true)
+		var ro []string
+		for _, p := range cleanList(v.ReadOnly, true) {
+			if UnsafeReadOnly(p) {
+				warnings = append(warnings, fmt.Sprintf("[remote.vendors.%s] read_only %q: it starts with a command that runs other commands; entry ignored", key, p))
+				continue
+			}
+			ro = append(ro, p)
+		}
+		v.ReadOnly = ro
 		var pats []GuardPattern
 		for i, p := range v.Dangerous {
 			p.Name = strings.TrimSpace(p.Name)

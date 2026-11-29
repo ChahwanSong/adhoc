@@ -124,6 +124,9 @@ func listSessionsForDoctor(p paths.Paths) func(ctx context.Context) ([]doctor.Se
 }
 
 func (a *app) useColor() bool {
+	if a.color != nil {
+		return *a.color
+	}
 	return isTerminal(a.stdout) && a.getenv("NO_COLOR") == "" && a.getenv("TERM") != "dumb"
 }
 

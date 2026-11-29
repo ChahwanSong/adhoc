@@ -118,18 +118,57 @@ func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now tim
 	if !guardTools[pl.ToolName] || strings.TrimSpace(cmd) == "" {
 		return
 	}
-	var (
-		hosts []remote.Host
-		guard config.Guard
-	)
-	// Without paths (no HOME) the guard still runs with no inventory:
-	// dangerous patterns apply to every remote target, no host is
-	// critical.
-	if p, err := paths.Resolve(getenv); err == nil {
-		hosts, guard = safeGuardInputs(p, getenv, now)
+	unattended := Unattended(getenv)
+	done := make(chan remote.Decision, 1)
+	go func() {
+		defer func() {
+			if recover() != nil {
+				done <- guardTimedOut(unattended, "failed")
+			}
+		}()
+		var (
+			hosts []remote.Host
+			guard config.Guard
+		)
+		// Without paths (no HOME) the guard still runs with no inventory:
+		// dangerous patterns apply to every remote target, no host is
+		// critical.
+		if p, err := paths.Resolve(getenv); err == nil {
+			hosts, guard = safeGuardInputs(p, getenv, now)
+		}
+		done <- guardCheck(cmd, hosts, remote.CheckOptions{Unattended: unattended, Config: guard, Cwd: pl.Cwd})
+	}()
+	// The check bounds its own work; this is the backstop for anything
+	// else (a hung file system under the inventory or a script file):
+	// Claude Code runs the tool when the hook times out, so the guard
+	// answers before that.
+	timer := time.NewTimer(guardTimeout)
+	defer timer.Stop()
+	select {
+	case d := <-done:
+		WriteGuardDecision(stdout, d)
+	case <-timer.C:
+		WriteGuardDecision(stdout, guardTimedOut(unattended, "did not finish"))
 	}
-	d := remote.CheckWith(cmd, hosts, remote.CheckOptions{Unattended: Unattended(getenv), Config: guard, Cwd: pl.Cwd})
-	WriteGuardDecision(stdout, d)
+}
+
+// guardCheck is the check runGuard runs (a variable for tests).
+var guardCheck = remote.CheckWith
+
+// guardTimeout is how long runGuard waits for the check: well inside the
+// hook's 5 s timeout (plugin hooks.json), process start included.
+var guardTimeout = 3 * time.Second
+
+// guardTimedOut is the decision when the check did not produce one: ask
+// (deny unattended), since the command was not checked.
+func guardTimedOut(unattended bool, what string) remote.Decision {
+	d := remote.Decision{Action: remote.ActionAsk, Pattern: "guard timeout",
+		Reason: "adhoc guard: the check of this command " + what + " in time, so it was not checked; confirm it yourself."}
+	if unattended {
+		d.Action = remote.ActionDeny
+		d.Reason = "adhoc guard: unattended session, so not run: the check of this command " + what + " in time. Run it from an interactive session to confirm it."
+	}
+	return d
 }
 
 // safeGuardInputs is loadGuardInputs that survives a panic (a bug in

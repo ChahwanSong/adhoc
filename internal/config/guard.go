@@ -101,9 +101,44 @@ func (g *Guard) normalize() []string {
 	g.Allow = allow
 
 	g.Disable = cleanList(g.Disable, true)
-	g.ReadOnly = cleanList(g.ReadOnly, true)
+	var ro []string
+	for _, p := range cleanList(g.ReadOnly, true) {
+		if UnsafeReadOnly(p) {
+			warnings = append(warnings, fmt.Sprintf("[guard] read_only %q: it starts with a command that runs other commands; entry ignored", p))
+			continue
+		}
+		ro = append(ro, p)
+	}
+	g.ReadOnly = ro
 	g.CriticalServices = cleanList(g.CriticalServices, false)
 	return warnings
+}
+
+// readOnlyWrappers are commands that run another command (wrappers,
+// shells, interpreters, switch CLI escapes to a shell): a read_only
+// prefix starting with one would exempt whatever follows it.
+var readOnlyWrappers = map[string]bool{
+	"sudo": true, "su": true, "doas": true, "pkexec": true, "runuser": true, "env": true, "exec": true, "eval": true,
+	"command": true, "builtin": true, "nohup": true, "setsid": true, "timeout": true, "nice": true, "ionice": true,
+	"xargs": true, "parallel": true, "watch": true, "time": true, "stdbuf": true, "chroot": true, "nsenter": true,
+	"sh": true, "bash": true, "dash": true, "zsh": true, "ksh": true, "mksh": true, "ash": true, "fish": true,
+	"busybox": true, "python": true, "python3": true, "perl": true, "ruby": true, "node": true, "awk": true,
+	"ssh": true, "run": true, "start": true, "vtysh": true, "source": true, ".": true,
+}
+
+// UnsafeReadOnly reports whether a read_only prefix (lower-case, as
+// normalized) starts with a command that runs other commands, so it
+// would make anything read-only ("sudo", "bash", "env").
+func UnsafeReadOnly(prefix string) bool {
+	f := strings.Fields(prefix)
+	if len(f) == 0 {
+		return false
+	}
+	name := f[0]
+	if i := strings.LastIndexByte(name, '/'); i >= 0 {
+		name = name[i+1:]
+	}
+	return readOnlyWrappers[name]
 }
 
 // cleanList trims entries, drops empty ones and collapses inner

@@ -128,7 +128,7 @@ func fakeSSH(args []string, dir string) int {
 	case strings.HasPrefix(d, "otp"):
 		// Password/OTP host: works only through an existing master.
 		cp := strings.ReplaceAll(call.Opts["ControlPath"], "%C", d)
-		if cp != "" && call.Opts["ControlMaster"] == "auto" {
+		if cp != "" && (call.Opts["ControlMaster"] == "auto" || call.Opts["ControlMaster"] == "no") {
 			if _, err := os.Stat(cp); err == nil {
 				fmt.Println("via master")
 				return 0

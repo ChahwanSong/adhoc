@@ -306,21 +306,33 @@ func popupCloseSSH(host string) popupSpec {
 }
 
 // popupExec opens the quick-exec popup on a host or a whole group. A
-// group with a filter active, or the open-windows group (not a
-// hosts.toml group), runs on the group's visible hosts only.
+// group with a filter active runs on the group's visible hosts only; the
+// open-windows group (not a hosts.toml group) on its hosts, folded or
+// not. The popup's heading names what the title names.
 func popupExec(s rpc.Snapshot, r hostRow, rows []hostRow, filtered bool) popupSpec {
 	args := []string{"exec-popup", "-g", r.group}
 	name := "group " + r.group
 	if r.host < 0 && (filtered || r.group == rpc.GroupOpenWindows) {
 		var names []string
-		for _, x := range rows {
-			if x.host >= 0 && x.group == r.group {
-				names = append(names, s.Hosts[x.host].Name)
+		if filtered {
+			for _, x := range rows {
+				if x.host >= 0 && x.group == r.group {
+					names = append(names, s.Hosts[x.host].Name)
+				}
+			}
+		} else {
+			for _, v := range s.Hosts {
+				if v.Group == r.group {
+					names = append(names, v.Name)
+				}
 			}
 		}
 		if len(names) > 0 {
-			args = []string{"exec-popup", "-H", strings.Join(names, ",")}
-			name = fmt.Sprintf("%s (%d shown)", r.group, len(names))
+			name = r.group
+			if filtered {
+				name = fmt.Sprintf("%s (%d shown)", r.group, len(names))
+			}
+			args = []string{"exec-popup", "-title", name, "-H", strings.Join(names, ",")}
 		}
 	}
 	if r.host >= 0 {
@@ -360,8 +372,12 @@ func (m *model) clickHost(i int) tea.Cmd {
 // tabLine draws " Sessions 3   Hosts 4/6" with the active tab
 // highlighted, and returns the click regions of both labels.
 func (p painter) tabLine(s rpc.Snapshot, tab string) (string, []hit) {
-	up, total := 0, len(s.Hosts)
+	up, total := 0, 0
 	for _, v := range s.Hosts {
+		if v.Group == rpc.GroupOpenWindows {
+			continue // a window's host outside the inventory (never probed)
+		}
+		total++
 		if v.Reach != nil && v.Reach.OK {
 			up++
 		}
@@ -614,6 +630,8 @@ func (p painter) hostPanel(s rpc.Snapshot, r hostRow, room int) []string {
 	var reach string
 	col := p.th.Muted
 	switch {
+	case v.Group == rpc.GroupOpenWindows:
+		reach = "not in the inventory (hosts.toml / ssh config): not probed"
 	case v.Reach == nil:
 		reach = "not probed yet"
 	case v.Reach.Skipped:

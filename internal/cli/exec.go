@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -123,7 +124,12 @@ func (a *app) cmdExec(args []string) error {
 			fmt.Fprintf(a.stderr, "adhoc: note: %s is not in the inventory; ssh resolves it from its own config\n", h.Name)
 		}
 	}
-	if !*asJSON && !*yes && !*popup {
+	if !*popup {
+		for _, w := range remoteConfigWarnings(cfg) {
+			fmt.Fprintf(a.stderr, "adhoc: warning: %s\n", w)
+		}
+	}
+	if !*yes && !*popup {
 		if ok, err := a.confirmExec(selected, inv, command, cfg); err != nil || !ok {
 			if err == nil {
 				fmt.Fprintln(a.stderr, "adhoc: not run")
@@ -191,15 +197,30 @@ func (a *app) cmdExec(args []string) error {
 	return nil
 }
 
+// remoteConfigWarnings are the config problems that weaken or change the
+// guard and exec ([guard], [remote], [remote.vendors]): exec prints them,
+// since only doctor shows the others.
+func remoteConfigWarnings(cfg config.Config) []string {
+	var out []string
+	for _, w := range append(slices.Clone(cfg.Warnings), remote.VendorConfigWarnings(cfg.Remote.Vendors)...) {
+		if strings.HasPrefix(w, "[guard") || strings.HasPrefix(w, "[remote") {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
 // confirmExec asks on a terminal before running a command the guard
 // would question (a dangerous pattern, or a non-read-only command on a
-// critical host), like the quick-exec popup does. It reports true without
-// asking when stdin or stdout is not a terminal (scripts, Claude's Bash
+// critical host), like the quick-exec popup does, also with --json and
+// when the output goes to a pipe (adhoc exec ... | tee log): the question
+// goes to stderr and the answer comes from stdin. It reports true without
+// asking when stdin or stderr is not a terminal (scripts, Claude's Bash
 // tool, which the PreToolUse guard covers) or the guard has no objection.
 func (a *app) confirmExec(selected, inv []remote.Host, command string, cfg config.Config) (bool, error) {
 	in, ok := a.stdin.(*os.File)
-	out, ok2 := a.stdout.(*os.File)
-	if !ok || !ok2 || !term.IsTerminal(int(in.Fd())) || !term.IsTerminal(int(out.Fd())) {
+	errOut, ok2 := a.stderr.(*os.File)
+	if !ok || !ok2 || !term.IsTerminal(int(in.Fd())) || !term.IsTerminal(int(errOut.Fd())) {
 		return true, nil
 	}
 	names := make([]string, len(selected))
@@ -211,13 +232,27 @@ func (a *app) confirmExec(selected, inv []remote.Host, command string, cfg confi
 	if d.Action == remote.ActionAllow {
 		return true, nil
 	}
-	fmt.Fprintf(a.stderr, "%s\nRun anyway? [y/N] ", cleanErrorText(d.Reason))
+	fmt.Fprintf(a.stderr, "%s\n%sRun anyway? [y/N] ", cleanErrorText(d.Reason), findingsText(d, command))
 	answer, _ := bufio.NewReader(in).ReadString('\n')
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "y", "yes", "ㅛ":
 		return true, nil
 	}
 	return false, nil
+}
+
+// findingsText lists every guard finding and the command, one per line,
+// for a human confirmation (the reason names two at most).
+func findingsText(d remote.Decision, command string) string {
+	var b strings.Builder
+	if len(d.Findings) > 1 {
+		b.WriteString("All findings:\n")
+		for _, f := range d.Findings {
+			b.WriteString("  - " + cleanErrorText(f) + "\n")
+		}
+	}
+	b.WriteString("Command: " + oneLineText(command, 400) + "\n")
+	return b.String()
 }
 
 // execSSHConfig is the `ssh -F` argument matching the inventory adhoc

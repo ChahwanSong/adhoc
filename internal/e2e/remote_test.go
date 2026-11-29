@@ -664,9 +664,10 @@ group = "lab"
 	h.WaitFor("the popup to close", 10*time.Second, func() bool {
 		return !strings.Contains(h.Screen(), "enter: another command")
 	})
-	// Each alias got its own ControlMaster (different addresses).
-	if m, _ := filepath.Glob(filepath.Join(runDir, "ssh-*")); len(m) != 2 {
-		t.Errorf("control sockets in %s: %v", runDir, m)
+	// exec reuses an SSH window's master but never becomes one (its
+	// master, without agent/X11 forwarding, would serve later windows).
+	if m, _ := filepath.Glob(filepath.Join(runDir, "ssh-*")); len(m) != 0 {
+		t.Errorf("exec left control sockets in %s: %v", runDir, m)
 	}
 }
 
