@@ -67,15 +67,16 @@ func TestSymlinkedRoots(t *testing.T) {
 	}
 
 	s := NewServer(ix, 0)
-	base0 := startServer(t, s)
-	addr := strings.TrimPrefix(base0, "http://")
+	startServer(t, s)
+	addr := s.ln.Addr().String()
+	tok := "/" + s.token
 	allowed := map[string]string{
 		filepath.Join(cfgRoot, "a.html"):           "WIN-REPORT",
 		filepath.Join(good, "reports", "g.html"):   "GOOD-REPORT",
 		filepath.Join(good, "reports", "nope.css"): "", // missing: 404 below
 	}
 	for target, want := range allowed {
-		code, body := rawGet(t, addr, target, addr)
+		code, body := rawGet(t, addr, tok+target, addr)
 		if want == "" {
 			if code != http.StatusNotFound {
 				t.Errorf("GET %q = %d, want 404", target, code)
@@ -97,7 +98,7 @@ func TestSymlinkedRoots(t *testing.T) {
 		filepath.Join(dotgit, "reports", "x.html"),
 		regLink,
 	} {
-		code, body := rawGet(t, addr, target, addr)
+		code, body := rawGet(t, addr, tok+target, addr)
 		if code != http.StatusNotFound || strings.Contains(body, "SECRET") || strings.Contains(body, "KEY") {
 			t.Errorf("GET %q = %d %q, want 404", target, code, body)
 		}

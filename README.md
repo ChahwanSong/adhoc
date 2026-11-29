@@ -854,13 +854,15 @@ claude가 만든 HTML 리포트를 모아 보고 Windows 브라우저로 여는 
   환경에 `ADHOC_OPENER=<절대 경로>`(그 프로그램을 `<경로> <파일>`로 실행; `adhoc`을 실행한 셸의 값이 서버로 넘어감).
   브라우저를 띄우지 못하면(wslview·interop·xdg-open 없음) 로컬 서버를 그 자리에서 켜고(기억하지 않음) URL을 보여 줍니다.
 - **로컬 서버** (`s`, `adhoc report serve [--stop]`): `127.0.0.1`에만 바인딩하는 정적 서버를 켜고
-  `http://127.0.0.1:7337/` 같은 URL을 보여 줍니다(포트가 쓰이면 다음 빈 포트). WSL2의 localhost 전달로 Windows
-  브라우저에서도 열립니다. `/`는 알려진 리포트 목록이고, 리포트 폴더 밖이나 `..`·폴더 밖을 가리키는 심볼릭 링크는
-  절대 내주지 않습니다. 리포트마다 sandbox CSP를 붙여 한 리포트의 스크립트가 다른 리포트를 읽지 못합니다. daemon이
-  끝나면 서버도 멈춥니다. 토큰 같은 접근 제어는 없으므로 서버가 켜져 있는 동안에는 이 컴퓨터의 다른 프로세스(WSL2라면
-  Windows 쪽 프로그램 포함)도 리포트 목록과 리포트를 읽을 수 있습니다. 민감한 리포트가 있으면 필요할 때만 켜세요.
+  `http://127.0.0.1:7337/<토큰>/` 같은 URL을 보여 줍니다(포트가 쓰이면 다음 빈 포트). WSL2의 localhost 전달로
+  Windows 브라우저에서도 열립니다. `<토큰>`은 서버를 켤 때마다 새로 만드는 128비트 무작위 값이고, 토큰이 없거나
+  틀린 요청은 403으로 거절하므로 adhoc이 보여 준 URL을 가진 사람만 리포트를 읽을 수 있습니다(같은 컴퓨터의 다른
+  사용자·프로세스, WSL2의 Windows 쪽 프로그램 포함). 서버를 다시 켜면 예전 URL은 더 이상 열리지 않습니다.
+  `/<토큰>/`은 알려진 리포트 목록이고, 리포트 폴더 밖이나 `..`·폴더 밖을 가리키는 심볼릭 링크는 절대 내주지
+  않습니다. 리포트마다 sandbox CSP를 붙여 한 리포트의 스크립트가 다른 리포트를 읽지 못합니다. daemon이 끝나면 서버도
+  멈춥니다.
 - **URL 복사** (`y`): 서버가 켜져 있으면 그 리포트의 URL을 OSC 52로 클립보드에 넣습니다(Windows Terminal 지원, tmux
-  `set-clipboard on`). 상세 패널은 퍼센트 인코딩된 긴 URL 대신 `http://127.0.0.1:7337/… · y copy`로 보여 줍니다.
+  `set-clipboard on`). 상세 패널은 토큰과 퍼센트 인코딩이 들어간 긴 URL 대신 `http://127.0.0.1:7337/… · y copy`로 보여 줍니다.
 
 **리포트 만들기**: 내장 `html-report` skill(`/adhoc:html-report <내용>`)과 `adhoc:reporter` 에이전트가 같은 템플릿을
 씁니다: 한 파일에 인라인 CSS만(외부 글꼴·스크립트·CDN 없음, 사내망·오프라인에서도 그대로 열림), `prefers-color-scheme`
@@ -1391,7 +1393,7 @@ Reports. The full tables are in the Korean [keys section](#전체-단축키) and
 - **Reports (v0.9):** the Reports tab (`M-e`) lists HTML reports from `~/reports` (`[reports] dirs`), each session's
   `reports/` and every `.html` a session wrote with Write/Edit; `Enter` opens one in the Windows browser (`wslview`, else
   `explorer.exe`; `xdg-open` on native Linux; `ADHOC_OPENER` overrides), `s` starts a 127.0.0.1-only static server
-  (port 7337 or the next free one; confined to report roots, no `..` or escaping symlinks), `y` copies the URL via
+  (port 7337 or the next free one; every URL carries a fresh 128-bit capability token, requests without it get 403; confined to report roots, no `..` or escaping symlinks), `y` copies the URL via
   OSC 52. The `/adhoc:html-report` skill and the reporter agent write self-contained single-file reports (inline CSS,
   light/dark, Korean font stack, print styles) to `~/reports/<date>-<slug>.html`.
 - **Usage (v0.9):** per-session token totals parsed incrementally from transcripts (O(new bytes), subagent and pre-

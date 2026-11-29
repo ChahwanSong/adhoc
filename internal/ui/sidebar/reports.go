@@ -413,6 +413,21 @@ func (p painter) reportsEmpty(budget int) []string {
 	return out
 }
 
+// serverDisplayURL is the report server's URL as shown on screen: scheme
+// and host:port only. The path is the server's capability token, a secret
+// that must not appear in screenshots or a shared screen; `y` copies the
+// full URL of a report instead.
+func serverDisplayURL(u, ellipsis string) string {
+	rest, ok := strings.CutPrefix(u, "http://")
+	if !ok {
+		return u
+	}
+	if i := strings.IndexByte(rest, '/'); i >= 0 && i+1 < len(rest) {
+		return "http://" + rest[:i] + "/" + ellipsis
+	}
+	return u
+}
+
 // reportsFooter is the key hints of the Reports tab.
 func (p painter) reportsFooter(s rpc.Snapshot, flash string, editing, haveRow bool) []string {
 	serve := "serve"
@@ -450,7 +465,7 @@ func reportsLayout(s rpc.Snapshot, rows []reportRow, cursor, height int, o rende
 	}
 	if s.ReportsURL != "" {
 		head = append(head, p.line(nil, seg{text: " " + p.ic.Dot + " ", fg: p.th.Done},
-			seg{text: truncate(cleanLine(s.ReportsURL), max(p.w-4, 1), p.ic.Ellipsis), fg: p.th.Done}))
+			seg{text: truncate(cleanLine(serverDisplayURL(s.ReportsURL, p.ic.Ellipsis)), max(p.w-4, 1), p.ic.Ellipsis), fg: p.th.Done}))
 	}
 	if o.filter != nil {
 		line, cx := p.filterLine(*o.filter)

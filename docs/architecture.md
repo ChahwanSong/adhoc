@@ -148,7 +148,7 @@ adhoc flow new ─▶ DB에 flow 행 ─▶ daemon이 flow-<id> 창에 adhoc flo
 리포트:  PostToolUse(Write|Edit|MultiEdit, *.html) ─▶ hook이 file_path 전달 ─▶ daemon이 등록 (KV에 저장)
          + 15초마다 [reports] dirs와 세션 cwd/reports 스캔 (깊이 3, 루트당 1000개)
          ─▶ 스냅샷(최대 200개) ─▶ Reports 탭 ─▶ reports.open: wslview | explorer.exe | xdg-open
-         ─▶ reports.serve: 127.0.0.1:7337.. 정적 서버 (등록된 파일과 루트 아래만)
+         ─▶ reports.serve: 127.0.0.1:7337../<토큰>/ 정적 서버 (토큰 필수, 등록된 파일과 루트 아래만)
 사용량:  Stop/SubagentStop/StopFailure 뒤, working 세션은 60초마다
          ─▶ transcript를 저장된 위치부터 새 바이트만 읽음 (세션당 최대 64개 transcript, 위치는 KV)
          ─▶ message.id로 응답당 한 번 ─▶ 스냅샷의 세션별 Usage, 오늘 합계

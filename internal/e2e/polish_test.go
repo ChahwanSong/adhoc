@@ -81,7 +81,12 @@ func TestReportsTabAndUsage(t *testing.T) {
 	// s starts the server; its URL shows and serves the report.
 	h.Keys("s")
 	s = h.WaitState(func(s rpc.Snapshot) bool { return strings.HasPrefix(s.ReportsURL, "http://127.0.0.1:") }, 10*time.Second)
-	h.WaitSidebar("the server URL", 10*time.Second, func(sb string) bool { return strings.Contains(sb, s.ReportsURL) })
+	// The sidebar shows only scheme and host:port: the URL's path is the
+	// server's capability token, never drawn on screen.
+	hostPort, token, _ := strings.Cut(strings.TrimPrefix(s.ReportsURL, "http://"), "/")
+	h.WaitSidebar("the server URL", 10*time.Second, func(sb string) bool {
+		return strings.Contains(sb, "http://"+hostPort+"/") && (token == "" || !strings.Contains(sb, token))
+	})
 	var url string
 	for _, r := range s.Reports {
 		if r.Path == report {

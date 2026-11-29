@@ -106,11 +106,29 @@ func TestReportServerConfinement(t *testing.T) {
 	must(t, ix.Register(f.regLink, "s1"))
 	s := NewServer(ix, 0)
 	base := startServer(t, s)
-	addr := strings.TrimPrefix(base, "http://")
+	addr := s.ln.Addr().String()
 	host := addr
+	tok := "/" + s.token
 
-	if !strings.HasPrefix(base, "http://127.0.0.1:") {
-		t.Fatalf("base URL %q is not 127.0.0.1", base)
+	if !strings.HasPrefix(base, "http://127.0.0.1:") || !strings.HasSuffix(base, tok) || len(s.token) != 2*tokenBytes {
+		t.Fatalf("base URL %q is not 127.0.0.1 with a capability token", base)
+	}
+
+	// The capability: no token, a wrong token, a token prefix or suffix
+	// trick, or the token in another place is refused, even for a report.
+	wrong := "/" + strings.Repeat("0", 2*tokenBytes)
+	for _, target := range []string{
+		f.root + "/ok.html",
+		"/",
+		wrong + f.root + "/ok.html",
+		tok + "x" + f.root + "/ok.html",
+		tok[:len(tok)-1] + f.root + "/ok.html",
+		f.root + tok + "/ok.html",
+		"/?t=" + s.token,
+	} {
+		if code, body := rawGet(t, addr, target, host); code != http.StatusForbidden || strings.Contains(body, "OK-REPORT") {
+			t.Errorf("GET %q without the capability = %d, want 403", target, code)
+		}
 	}
 	if la := s.ln.Addr().(*net.TCPAddr); !la.IP.Equal(net.IPv4(127, 0, 0, 1)) {
 		t.Fatalf("listening on %v, want 127.0.0.1 only", la)
@@ -123,7 +141,7 @@ func TestReportServerConfinement(t *testing.T) {
 		f.registered: "REGISTERED-REPORT",
 	}
 	for target, want := range allowed {
-		code, body := rawGet(t, addr, target, host)
+		code, body := rawGet(t, addr, tok+target, host)
 		if code != http.StatusOK || !strings.Contains(body, want) {
 			t.Errorf("GET %q = %d %q, want 200 with %q", target, code, body, want)
 		}
@@ -174,7 +192,7 @@ func TestReportServerConfinement(t *testing.T) {
 		"*",
 	}
 	for _, target := range denied {
-		code, body := rawGet(t, addr, target, host)
+		code, body := rawGet(t, addr, tok+target, host)
 		if code == http.StatusOK || strings.Contains(body, secret) {
 			t.Errorf("GET %q = %d (body %q): escaped confinement", target, code, body)
 		}
@@ -182,11 +200,11 @@ func TestReportServerConfinement(t *testing.T) {
 
 	// DNS rebinding: a foreign Host header is refused even for a report.
 	for _, h := range []string{"evil.example:" + strconv.Itoa(s.Port()), "127.0.0.1", "127.0.0.1:1"} {
-		if code, _ := rawGet(t, addr, f.root+"/ok.html", h); code != http.StatusForbidden {
+		if code, _ := rawGet(t, addr, tok+f.root+"/ok.html", h); code != http.StatusForbidden {
 			t.Errorf("Host %q: status %d, want 403", h, code)
 		}
 	}
-	if code, _ := rawGet(t, addr, f.root+"/ok.html", "localhost:"+strconv.Itoa(s.Port())); code != http.StatusOK {
+	if code, _ := rawGet(t, addr, tok+f.root+"/ok.html", "localhost:"+strconv.Itoa(s.Port())); code != http.StatusOK {
 		t.Errorf("Host localhost: status %d, want 200", code)
 	}
 
@@ -200,8 +218,8 @@ func TestReportServerConfinement(t *testing.T) {
 	}
 
 	// The index lists the reports but never the secrets.
-	code, body := rawGet(t, addr, "/", host)
-	if code != http.StatusOK || !strings.Contains(body, "ok.html") || !strings.Contains(body, "report.html") {
+	code, body := rawGet(t, addr, tok, host)
+	if code != http.StatusOK || !strings.Contains(body, "ok.html") || !strings.Contains(body, tok+"/") || !strings.Contains(body, "report.html") {
 		t.Errorf("index = %d %q", code, body)
 	}
 	if strings.Contains(body, "id_rsa") || strings.Contains(body, ".env") || strings.Contains(body, "sibling") {
@@ -290,7 +308,7 @@ func TestReportServerPortAndLifecycle(t *testing.T) {
 	if port <= busyPort || port >= busyPort+PortTries {
 		t.Errorf("port %d, want the next free one after busy %d", port, busyPort)
 	}
-	if base != "http://127.0.0.1:"+strconv.Itoa(port) || s.URL() != base {
+	if base != "http://127.0.0.1:"+strconv.Itoa(port)+"/"+s.token || s.URL() != base {
 		t.Errorf("base %q URL %q port %d", base, s.URL(), port)
 	}
 	again, err := s.Start()
@@ -313,6 +331,14 @@ func TestReportServerPortAndLifecycle(t *testing.T) {
 	if _, ok := s.URLFor("/x/y.html"); ok {
 		t.Error("URLFor on a stopped server")
 	}
+	// A restart gets a fresh capability: old URLs stop working.
+	oldTok := strings.TrimPrefix(base, "http://127.0.0.1:"+strconv.Itoa(port)+"/")
+	restarted, err := s.Start()
+	must(t, err)
+	if strings.HasSuffix(restarted, "/"+oldTok) || s.token == "" {
+		t.Errorf("restart reused the capability token: %q", restarted)
+	}
+	must(t, s.Stop(ctx))
 
 	// Restart works (ephemeral port this time).
 	s2 := NewServer(NewIndex(nil), 0)

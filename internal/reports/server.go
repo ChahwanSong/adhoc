@@ -2,6 +2,9 @@ package reports
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"fmt"
 	"html"
 	"io/fs"
@@ -77,6 +80,23 @@ type Server struct {
 	srv  *http.Server
 	ln   net.Listener
 	done chan struct{}
+	// token is a random capability generated at every Start: every URL
+	// begins with /<token>/, and a request without it is refused. Binding
+	// 127.0.0.1 alone does not stop other local users or processes (or,
+	// on WSL, Windows processes through localhost forwarding) from reading
+	// reports; only someone shown a URL by adhoc can.
+	token string
+}
+
+// tokenBytes is the size of the capability token (128 bits).
+const tokenBytes = 16
+
+func newToken() (string, error) {
+	b := make([]byte, tokenBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 
 // NewServer returns a stopped server for ix that prefers port (0 picks an
@@ -90,17 +110,23 @@ func NewServer(ix *Index, port int) *Server {
 
 // Start binds 127.0.0.1 on the preferred port, or the next free one of
 // PortTries, and serves in the background. It returns the base URL
-// ("http://127.0.0.1:<port>"); starting a running server returns its URL.
+// ("http://127.0.0.1:<port>/<token>", a fresh token per start); starting a
+// running server returns its URL.
 func (s *Server) Start() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ln != nil {
 		return s.baseLocked(), nil
 	}
+	token, err := newToken()
+	if err != nil {
+		return "", fmt.Errorf("reports: token: %w", err)
+	}
 	ln, err := listen(s.port)
 	if err != nil {
 		return "", err
 	}
+	s.token = token
 	srv := &http.Server{
 		Handler:           s,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -143,7 +169,7 @@ func listen(port int) (net.Listener, error) {
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	srv, done := s.srv, s.done
-	s.srv, s.ln, s.done = nil, nil, nil
+	s.srv, s.ln, s.done, s.token = nil, nil, nil, ""
 	s.mu.Unlock()
 	if srv == nil {
 		return nil
@@ -188,7 +214,30 @@ func (s *Server) Port() int {
 }
 
 func (s *Server) baseLocked() string {
-	return "http://" + s.ln.Addr().String()
+	return "http://" + s.ln.Addr().String() + "/" + s.token
+}
+
+// stripToken checks that request path p starts with the capability
+// (/<token>, then "/" or the end) and returns the rest ("/" for the index).
+// The comparison is constant-time.
+func (s *Server) stripToken(p string) (string, bool) {
+	s.mu.Lock()
+	token := s.token
+	s.mu.Unlock()
+	if token == "" || len(p) < 1+len(token) || p[0] != '/' {
+		return "", false
+	}
+	if subtle.ConstantTimeCompare([]byte(p[1:1+len(token)]), []byte(token)) != 1 {
+		return "", false
+	}
+	rest := p[1+len(token):]
+	switch {
+	case rest == "":
+		return "/", true
+	case rest[0] == '/':
+		return rest, true
+	}
+	return "", false // "/<token>x...": not this server's capability
 }
 
 // URLFor returns the URL that serves the report at the absolute path p;
@@ -234,7 +283,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	p := r.URL.Path
+	p, ok := s.stripToken(r.URL.Path)
+	if !ok {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if p == "/" {
 		s.serveIndex(w, r)
 		return
@@ -284,6 +337,13 @@ func validRequestPath(p string) bool {
 	return strings.HasPrefix(p, "/") && path.Clean(p) == p && !strings.ContainsAny(p, "\\\x00")
 }
 
+// tokenPrefix is "/<token>" (links in the index carry the capability).
+func (s *Server) tokenPrefix() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return "/" + s.token
+}
+
 // hostAllowed accepts only Host 127.0.0.1:<port> or localhost:<port>.
 func (s *Server) hostAllowed(host string) bool {
 	h, port, err := net.SplitHostPort(host)
@@ -310,7 +370,7 @@ func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			fmt.Fprintf(&b, `<li><a href="%s">%s</a> <small>%s · %s</small></li>`,
-				html.EscapeString((&url.URL{Path: rep.Path}).EscapedPath()),
+				html.EscapeString(s.tokenPrefix()+(&url.URL{Path: rep.Path}).EscapedPath()),
 				html.EscapeString(rep.Title),
 				html.EscapeString(Clean(rep.Path)),
 				rep.ModTime.Format("2006-01-02 15:04"))
