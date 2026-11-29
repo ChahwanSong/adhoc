@@ -161,6 +161,9 @@ var migrations = []string{
 		result_json  TEXT NOT NULL DEFAULT '',
 		PRIMARY KEY (flow_id, id)
 	);`,
+	// v0.8: what a flow's claude calls spent, and its liveness events
+	// (the flow package's Spend as JSON).
+	`ALTER TABLE flows ADD COLUMN spend_json TEXT NOT NULL DEFAULT '';`,
 }
 
 // sessionCols is the column order shared by insert, update and scan.

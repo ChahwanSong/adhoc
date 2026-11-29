@@ -31,6 +31,10 @@ const (
 	FlowFailed        = "failed"         // a task failed, integrate stopped, or a fatal error
 	FlowNeedsApproval = "needs_approval" // nothing failed, but a task waits for approval
 	FlowCancelled     = "cancelled"      // stopped by the user (set by the CLI)
+	// FlowBudgetExhausted: the flow's spending reached its budget
+	// (Options.BudgetUSD or BudgetTokens) before every task ran; resume
+	// it with a higher budget (Journal.ResumeWith).
+	FlowBudgetExhausted = "budget_exhausted"
 )
 
 // Task states (flow_tasks.state).
@@ -41,7 +45,7 @@ const (
 	TaskFailed        = "failed"
 	TaskBlocked       = "blocked"        // a dependency is not done
 	TaskNeedsApproval = "needs_approval" // the worker hit permission denials
-	TaskSkipped       = "skipped"        // remote-ops task without --allow-remote
+	TaskSkipped       = "skipped"        // remote-ops task without --allow-remote, or the budget ran out (Outcome.Skip)
 )
 
 // Stages of a flow. A worker gets its stage as $ADHOC_FLOW_STAGE.
@@ -95,6 +99,19 @@ type Options struct {
 	RoleAllow map[string][]string `json:"roleAllow,omitempty"`
 	// Verify is the flow's verify command (config flow.verify when "").
 	Verify string `json:"verify,omitempty"`
+	// BudgetUSD and BudgetTokens are the flow's spending ceilings over
+	// all its runs (0 = none; `flow new` fills in config flow.budget_usd
+	// and flow.budget_tokens): the cost claude reports, and every token
+	// (input, output, cache reads and writes; through a gateway that
+	// reports no cost, the tokens are what counts). Once one is reached no
+	// new claude call starts, the tasks that did not start are skipped and
+	// the flow ends budget_exhausted.
+	BudgetUSD    float64 `json:"budgetUsd,omitempty"`
+	BudgetTokens int64   `json:"budgetTokens,omitempty"`
+	// BudgetHard also stops the workers running when the ceiling is
+	// reached (they resume their sessions after the budget is raised)
+	// instead of letting them finish.
+	BudgetHard bool `json:"budgetHard,omitempty"`
 }
 
 // ParseOptions decodes flows.options_json ("" = zero Options).
@@ -128,7 +145,18 @@ type Update struct {
 	State  string    `json:"state"`
 	Detail string    `json:"detail,omitempty"`
 	At     time.Time `json:"at"`
+	// Event marks an update worth a notification on its own: EventStalled
+	// or EventTimeout (a worker was stopped and restarted or failed),
+	// EventBudget (the flow's budget was reached).
+	Event string `json:"event,omitempty"`
 }
+
+// Update.Event values (also LiveEvent.Kind for the first two).
+const (
+	EventStalled = "stalled"
+	EventTimeout = "timeout"
+	EventBudget  = "budget"
+)
 
 // Verdict is the reviewer's structured answer.
 type Verdict struct {
@@ -161,7 +189,21 @@ type Outcome struct {
 	// Base is the flow branch commit a write task's worktree started
 	// from: the reviewer sees the task branch's diff against it.
 	Base string `json:"base,omitempty"`
+	// MergeSeq is a write task's place in the flow's merge queue: the
+	// scheduler numbers the write tasks in the order their work finishes
+	// (ties by plan order; outcomes recorded without one are numbered
+	// after the others when a run finds them), and integrate merges them
+	// one at a time in that order. A resumed run merges the ones still
+	// waiting in the same order. 0 = never queued.
+	MergeSeq int `json:"mergeSeq,omitempty"`
+	// Skip is why a skipped task did not run when that is something a
+	// resume undoes: SkipBudget (the flow's budget ran out first).
+	Skip string `json:"skip,omitempty"`
 }
+
+// SkipBudget is Outcome.Skip of a task skipped because the flow's budget
+// was exhausted before it started.
+const SkipBudget = "budget"
 
 // OutcomeWorked is Outcome.Stage of a write task whose work is done but
 // not yet verified.
@@ -225,6 +267,26 @@ type Engine struct {
 	// holds the guard hook) every worker's init event must list: a worker
 	// without it is stopped at once and the flow fails.
 	RequirePlugin string
+
+	// WorkerBudgetUSD, when > 0, is passed to every worker (task workers,
+	// reviewers, resolvers, the reporter) as --max-budget-usd (config
+	// flow.worker_budget_usd). claude checks it after each turn, so it is
+	// a soft cap: a worker may overshoot by one turn.
+	WorkerBudgetUSD float64
+	// WorkerTimeout bounds one worker process's wall-clock time and
+	// StallTimeout the time it may go without printing a stream-json line
+	// (config flow.worker_timeout and flow.stall_timeout; 0 = no limit).
+	// A worker past either is stopped (SIGTERM to its process group,
+	// SIGKILL after KillGrace) and its session resumed, up to StallRetries
+	// times (config flow.stall_retries); then its task fails as stalled or
+	// timed out. These restarts are no review attempts.
+	WorkerTimeout time.Duration
+	StallTimeout  time.Duration
+	StallRetries  int
+	// PlannerTimeout bounds one planner call (config
+	// flow.planner_timeout; 0 = no limit): a planner past it fails the
+	// flow.
+	PlannerTimeout time.Duration
 
 	slotsOnce sync.Once
 	slots     slotter
@@ -400,7 +462,9 @@ func (e *Engine) Run(ctx context.Context, flowID string, events chan<- Update) e
 		events: events,
 		parent: ctx,
 		local:  newChanSlots(maxPar),
+		maxPar: maxPar,
 		tasks:  map[string]*store.FlowTask{},
+		spend:  DecodeSpend(f.SpendJSON),
 	}
 	if e.Dir != "" {
 		// A resumed flow appends to the logs of its earlier runs.
@@ -425,16 +489,34 @@ type run struct {
 	// cancel stops every worker of the run (fatal errors).
 	cancel context.CancelCauseFunc
 	logSeq int
-	// cost sums total_cost_usd of every claude call of this run (planner,
-	// workers, reviewers, resolvers, reporter). A resumed session reports
-	// its cumulative cost, so a resume may count earlier turns again.
-	cost float64
+	// spend is what the flow's claude calls spent over all its runs
+	// (flows.spend_json; account adds to it); live is the usage the
+	// assistant messages of the workers still running reported so far,
+	// which the budget counts until their results replace it.
+	spend Spend
+	live  Usage
+	// reserved is the sum of the --max-budget-usd caps of the inflight
+	// claude calls under a USD budget (reserveBudget); maxPar is the
+	// flow's worker slots. freed (nil = nobody waits) is closed when a
+	// reservation is released, for the calls waiting for one.
+	reserved float64
+	inflight int
+	maxPar   int
+	freed    chan struct{}
+	// budget is why the flow's budget stopped it ("" = it did not).
+	// workers is the context of task workers and reviewers, which
+	// stopWork cancels when the budget is reached under BudgetHard.
+	budget   string
+	workers  context.Context
+	stopWork context.CancelCauseFunc
+	// saveMu orders the flow row writes (saveFlow), so an older copy never
+	// overwrites a newer one.
+	saveMu sync.Mutex
 
 	// Git layout. repo is the base checkout's top level ("" when it is no
 	// git work tree); inPlace is the effective in-place mode.
 	repo    string
 	inPlace bool
-	writeMu sync.Mutex // serializes in-place write tasks
 	// check is the result of the latest verify command run (nil = none).
 	check *checkResult
 	// stop is why integrate stopped the flow ("" = it did not).
@@ -445,11 +527,20 @@ func (r *run) run(ctx context.Context) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	r.cancel = cancel
+	workers, stopWork := context.WithCancelCause(ctx)
+	defer stopWork(nil)
+	r.mu.Lock()
+	r.workers, r.stopWork = workers, stopWork
+	r.mu.Unlock()
 
 	tasks, err := r.e.Store.ListFlowTasks(ctx, r.flow.ID)
 	if err != nil {
 		return err
 	}
+	// A flow whose budget is already spent starts nothing (Journal.Resume
+	// refuses it until the budget is raised; an approval may still start
+	// a runner).
+	r.checkBudget()
 	if len(tasks) == 0 {
 		if err := r.plan(ctx); err != nil {
 			return r.finish(ctx, err)
@@ -470,16 +561,17 @@ func (r *run) run(ctx context.Context) error {
 		return r.finish(ctx, fmt.Errorf("journal plan: %w", err))
 	}
 	r.setFlow(ctx, FlowRunning, "", "")
+	if err := r.waitOrphanGits(ctx); err != nil {
+		return r.finish(ctx, err)
+	}
 	if err := r.prepareGit(ctx); err != nil {
 		return r.finish(ctx, err)
 	}
-	for i, level := range levels {
-		if ctx.Err() != nil || r.stopped() {
-			break
-		}
-		r.flowUpdate(FlowRunning, fmt.Sprintf("level %d/%d: %s", i+1, len(levels), strings.Join(level, ", ")))
-		r.runLevel(ctx, level)
+	var topo []string
+	for _, level := range levels {
+		topo = append(topo, level...)
 	}
+	r.schedule(ctx, topo)
 	return r.finish(ctx, nil)
 }
 
@@ -492,6 +584,13 @@ func (r *run) finish(ctx context.Context, err error) error {
 		// as it is so a later Run resumes.
 		return r.parent.Err()
 	}
+	budget := r.budgetReason()
+	if errors.Is(err, errBudgetStop) && budget != "" {
+		// The budget ran out while planning: no plan yet.
+		reason := "budget exhausted while planning: " + budget + "; resume with a higher budget"
+		r.setFlow(r.parent, FlowBudgetExhausted, reason, r.summary(FlowBudgetExhausted, reason))
+		return nil
+	}
 	if err != nil {
 		// Planning, git setup and fatal errors end the flow at once.
 		r.flow.Summary = r.summary(FlowFailed, err.Error())
@@ -501,9 +600,16 @@ func (r *run) finish(ctx context.Context, err error) error {
 		}
 		return nil
 	}
-	failed, approval := false, false
+	if budget != "" {
+		r.skipForBudget(ctx)
+	}
+	failed, approval, unfinished := false, false, false
 	for _, id := range r.order {
-		switch r.task(id).State {
+		t := r.task(id)
+		if budgetSkipped(t) || t.State == TaskRunning || t.State == TaskPending {
+			unfinished = true
+		}
+		switch t.State {
 		case TaskDone, TaskSkipped:
 		case TaskNeedsApproval:
 			approval = true
@@ -519,12 +625,19 @@ func (r *run) finish(ctx context.Context, err error) error {
 	}
 	state := FlowDone
 	switch {
+	case budget != "" && unfinished && r.stop == "":
+		// The budget stopped tasks that a resume with a higher budget
+		// runs (failed tasks start over then too).
+		state = FlowBudgetExhausted
 	case failed:
 		state = FlowFailed
 	case approval:
 		state = FlowNeedsApproval
 	}
 	reason := r.stop
+	if state == FlowBudgetExhausted {
+		reason = "budget exhausted: " + budget + "; resume with a higher budget (adhoc flow resume " + r.flow.ID + " --budget-usd N | --budget-tokens N)"
+	}
 	if state == FlowDone && r.lastCheck() == nil && r.hasWriteTasks() {
 		// Every write task was integrated by an earlier run (a resume, an
 		// approval re-run): its verify result died with that run, so the
@@ -583,128 +696,31 @@ func (r *run) blockedOnlyByApproval(id string) bool {
 	return true
 }
 
-// runLevel runs the tasks of one dependency level: work in parallel, then
-// integrate the write tasks in plan order, verify them, and retry the
-// ones the reviewer rejected once.
-func (r *run) runLevel(ctx context.Context, level []string) {
-	var runnable []string
-	for _, id := range level {
-		t := r.task(id)
-		switch t.State {
-		case TaskDone, TaskSkipped, TaskFailed, TaskNeedsApproval:
-			continue
-		}
-		if dep, state := r.unmetDep(t); dep != "" {
-			r.setTask(ctx, id, TaskBlocked, fmt.Sprintf("dependency %s is %s", dep, state), func(t *store.FlowTask) {
-				t.ResultJSON = outcomeJSON(Outcome{Note: fmt.Sprintf("blocked: dependency %s is %s", dep, state)})
-			})
-			continue
-		}
-		if CanonicalRole(t.Role) == remoteRole && !r.opts.AllowRemote {
-			r.setTask(ctx, id, TaskSkipped, "remote-ops tasks run only with --allow-remote", func(t *store.FlowTask) {
-				t.ResultJSON = outcomeJSON(Outcome{Note: "skipped: remote-ops tasks run only with --allow-remote"})
-			})
-			continue
-		}
-		runnable = append(runnable, id)
-	}
+// orphanGitWait bounds how long a run waits for the git processes an
+// earlier runner left (orphanGits) before it goes on without them.
+const orphanGitWait = 30 * time.Second
 
-	// A read task is done as soon as its worker succeeds: the journal (and
-	// the progress count) says so at once, and a runner stopped before
-	// the rest of the level finishes does not run it again.
-	worked := r.parallel(ctx, runnable, func(id string) bool {
-		ok := r.work(ctx, id, "")
-		if ok && r.task(id).Kind != KindWrite {
-			r.done(ctx, id, "")
-		}
-		return ok
-	})
-	var writes []string
-	for _, id := range runnable {
-		if worked[id] && r.task(id).Kind == KindWrite {
-			writes = append(writes, id)
+// waitOrphanGits waits until no git process an earlier runner started is
+// still working in the flow worktree or a task worktree (a runner killed
+// with SIGKILL mid-merge leaves its `git merge` running): integrate would
+// otherwise find that merge half done and conclude it a second time. One
+// still running after orphanGitWait is left to recoverMerge's checks.
+func (r *run) waitOrphanGits(ctx context.Context) error {
+	var dirs []string
+	if r.flow.Worktree != "" {
+		dirs = append(dirs, filepath.Clean(r.flow.Worktree))
+	}
+	for _, id := range r.order {
+		if wt := r.task(id).Worktree; wt != "" {
+			dirs = append(dirs, filepath.Clean(wt))
 		}
 	}
-	if len(writes) == 0 || ctx.Err() != nil {
-		return
+	if len(dirs) == 0 || len(orphanGits(dirs)) == 0 {
+		return nil
 	}
-
-	for attempt := 1; len(writes) > 0 && ctx.Err() == nil; attempt++ {
-		writes = r.integrate(ctx, writes)
-		if r.stopped() || ctx.Err() != nil {
-			return
-		}
-		if len(writes) > 0 {
-			r.runCheck(ctx)
-			if ctx.Err() != nil {
-				return
-			}
-		}
-		verdicts := r.verify(ctx, writes)
-		var retry []string
-		for _, id := range writes {
-			v, ok := verdicts[id]
-			switch {
-			case !ok:
-				// The reviewer failed; verify already set the state.
-			case v.Passed():
-				r.done(ctx, id, "verified")
-			case r.task(id).Attempt < maxAttempts:
-				retry = append(retry, id)
-			default:
-				r.setTask(ctx, id, TaskFailed, "review failed twice: "+firstLine(strings.Join(v.Issues, "; ")), func(t *store.FlowTask) {
-					// Failed for good: a resume works on it again.
-					o, _ := DecodeOutcome(t.ResultJSON)
-					o.Stage = ""
-					t.ResultJSON = outcomeJSON(o)
-				})
-			}
-		}
-		if len(retry) == 0 || ctx.Err() != nil {
-			return
-		}
-		redo := r.parallel(ctx, retry, func(id string) bool {
-			v := verdicts[id]
-			return r.work(ctx, id, retryNote(v))
-		})
-		writes = writes[:0]
-		for _, id := range retry {
-			if redo[id] {
-				writes = append(writes, id)
-			}
-		}
-	}
-}
-
-// parallel runs fn for every id concurrently and returns fn's results.
-func (r *run) parallel(ctx context.Context, ids []string, fn func(id string) bool) map[string]bool {
-	out := make(map[string]bool, len(ids))
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for _, id := range ids {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ok := fn(id)
-			mu.Lock()
-			out[id] = ok
-			mu.Unlock()
-		}()
-	}
-	wg.Wait()
-	return out
-}
-
-// unmetDep returns the first dependency of t that is not done or skipped.
-func (r *run) unmetDep(t *store.FlowTask) (id, state string) {
-	for _, d := range t.Deps {
-		switch s := r.task(d).State; s {
-		case TaskDone, TaskSkipped:
-		default:
-			return d, s
-		}
-	}
-	return "", ""
+	r.flowUpdate(FlowRunning, "waiting for the git commands an earlier runner left running")
+	waitUntil(ctx, orphanGitWait, func() bool { return len(orphanGits(dirs)) == 0 })
+	return context.Cause(ctx)
 }
 
 // prepareGit decides where write tasks run: per-task worktrees on the
@@ -785,12 +801,15 @@ func (r *run) prepareGit(ctx context.Context) error {
 	return nil
 }
 
-// task returns the journal row of task id (shared; mutate via setTask).
+// task returns a snapshot of the journal row of task id (change it with
+// setTask): the scheduler and the task goroutines read rows while others
+// change them.
 func (r *run) task(id string) *store.FlowTask {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if t, ok := r.tasks[id]; ok {
-		return t
+		cp := *t
+		return &cp
 	}
 	return &store.FlowTask{ID: id, State: TaskBlocked}
 }
@@ -854,6 +873,8 @@ func (r *run) setFlow(ctx context.Context, state, errText, summary string) {
 }
 
 func (r *run) saveFlow(ctx context.Context) error {
+	r.saveMu.Lock()
+	defer r.saveMu.Unlock()
 	r.mu.Lock()
 	cp := *r.flow
 	r.mu.Unlock()
@@ -892,32 +913,31 @@ func (r *run) fatalErr() error {
 	return r.fatal
 }
 
+// stopped reports whether the run starts nothing new: integrate stopped
+// the flow, a fatal error happened, or the budget is exhausted.
 func (r *run) stopped() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.stop != "" || r.fatal != nil
+	return r.stop != "" || r.fatal != nil || r.budget != ""
 }
 
-func (r *run) addCost(usd float64) {
-	r.mu.Lock()
-	r.cost += usd
-	r.mu.Unlock()
-}
-
-func (r *run) totalCost() float64 {
+// haltNote is the detail of a task left with its work done but not
+// verified when the run stopped (stopped).
+func (r *run) haltNote() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.cost
+	if r.stop == "" && r.fatal == nil && r.budget != "" {
+		return "not verified: the flow's budget is exhausted"
+	}
+	return "not verified: the flow stopped at integrate"
 }
 
-// readDir is where a read task runs: the flow worktree when the task
-// depends (transitively) on a write task, so it sees the integrated
-// changes; the base checkout otherwise.
-func (r *run) readDir(t *store.FlowTask) string {
-	if !r.inPlace && r.flow.Worktree != "" && r.hasWriteAncestor(t, map[string]bool{}) {
-		return r.flow.Worktree
-	}
-	return r.flow.Cwd
+// readsIntegrated reports whether read task t runs in a snapshot of the
+// flow branch (snapshot.go): it depends (transitively) on a write task,
+// so it must see the integrated changes. Other read tasks run in the base
+// checkout.
+func (r *run) readsIntegrated(t *store.FlowTask) bool {
+	return r.snapshots() && r.hasWriteAncestor(t, map[string]bool{})
 }
 
 func (r *run) hasWriteAncestor(t *store.FlowTask, seen map[string]bool) bool {
@@ -1254,9 +1274,9 @@ func (r *run) runCheck(ctx context.Context) {
 
 var errCheckTimeout = errors.New("the verify command timed out")
 
-// verifyNote tells a reviewer how the verify command did ("" = none ran).
-func (r *run) verifyNote() string {
-	c := r.lastCheck()
+// verifyNote tells a reviewer how the verify command c did (nil = none
+// ran).
+func verifyNote(c *checkResult) string {
 	if c == nil {
 		return ""
 	}
@@ -1282,8 +1302,9 @@ func tailBytes(s string, n int) string {
 
 // ---- cleanup ----
 
-// cleanTaskWorktrees removes, once the flow is done, the task worktrees
-// whose branch is merged into the flow branch, and those branches: never
+// cleanTaskWorktrees removes, once the flow is done, the tasks' snapshots,
+// the task worktrees whose branch is merged into the flow branch, and
+// those branches: never
 // by force (gitx.RemoveWorktree keeps a worktree with anything to lose,
 // `git branch -d` an unmerged branch). The flow worktree and branch stay
 // for the user to review and merge. Errors are reported, not fatal.
@@ -1292,6 +1313,9 @@ func (r *run) cleanTaskWorktrees(ctx context.Context) {
 		return
 	}
 	for _, id := range r.order {
+		// A snapshot (snapshot.go) goes unless a promoted session
+		// changed something in it.
+		r.dropSnapshot(id)
 		t := r.task(id)
 		if t.Kind != KindWrite || t.Worktree == "" || t.Branch == "" {
 			continue

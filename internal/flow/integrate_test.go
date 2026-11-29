@@ -66,9 +66,14 @@ func TestWriteTasksInWorktrees(t *testing.T) {
 		if _, err := gitErr(h.repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+tk.Branch); err == nil {
 			t.Errorf("%s branch kept after the flow is done", id)
 		}
+		// The reviewer runs in a snapshot of the flow branch next to the
+		// flow worktree, removed once the review ended.
 		rv := stageCalls(calls, StageVerify, id)
-		if len(rv) != 1 || rv[0].Cwd != flowWT {
-			t.Fatalf("%s reviews = %+v, want one in the flow worktree", id, rv)
+		if snap := SnapshotDir(f, id); len(rv) != 1 || rv[0].Cwd != snap || filepath.Dir(snap) != filepath.Dir(flowWT) {
+			t.Fatalf("%s reviews = %+v, want one in its snapshot %s", id, rv, snap)
+		}
+		if _, err := os.Stat(rv[0].Cwd); !os.IsNotExist(err) {
+			t.Errorf("%s review snapshot kept: %v", id, err)
 		}
 		j := slices.Index(rv[0].Argv, "--json-schema")
 		if j < 0 || rv[0].Argv[j+1] != VerdictSchema() || rv[0].Argv[slices.Index(rv[0].Argv, "--permission-mode")+1] != "default" ||
@@ -115,10 +120,11 @@ func TestIntegrateMergesInOrder(t *testing.T) {
 	}
 	f := h.wantFlowState("ord", FlowDone)
 
-	// "side" finishes first, but merges follow the plan order within a
-	// level and the dependency order across levels.
+	// Merges follow the order the work finished (the ready queue has no
+	// level barrier): "side" first, then "first", then "second", which
+	// started only once "first" was merged and verified.
 	subjects := strings.Split(git(t, h.repo, "log", "--first-parent", "--format=%s", f.Branch), "\n")
-	want := []string{"flow ord: merge second", "flow ord: merge side", "flow ord: merge first", "init"}
+	want := []string{"flow ord: merge second", "flow ord: merge first", "flow ord: merge side", "init"}
 	if !reflect.DeepEqual(subjects, want) {
 		t.Errorf("flow branch history = %q\nwant %q", subjects, want)
 	}
@@ -133,18 +139,20 @@ func TestIntegrateMergesInOrder(t *testing.T) {
 	if _, err := gitErr(h.repo, "cat-file", "-e", o.Base+":first.txt"); o.Base == "" || err != nil {
 		t.Errorf("second's worktree did not start from the integrated flow branch (base %q)", o.Base)
 	}
-	// The read task depending on a write task runs in the flow worktree
-	// and sees the dependency's report.
+	// The read task depending on a write task runs in a snapshot of the
+	// flow branch and sees the dependency's report.
 	c := stageCalls(h.fake.calls(t), StageWork, "check")
-	if len(c) != 1 || c[0].Cwd != f.Worktree || !strings.Contains(c[0].Prompt, "done: second") {
+	if len(c) != 1 || c[0].Cwd != SnapshotDir(f, "check") || !strings.Contains(c[0].Prompt, "done: second") {
 		t.Errorf("check call = %+v", c)
 	}
 }
 
 func TestIntegrateConflict(t *testing.T) {
+	// right finishes after left is merged and verified, so its merge is
+	// the one that conflicts.
 	plan := Plan{Tasks: []Task{
 		ptask("left", "implementer", KindWrite, "FAKE work write shared.txt left side", nil, "shared.txt"),
-		ptask("right", "implementer", KindWrite, "FAKE work write shared.txt right side", nil, "shared.txt"),
+		ptask("right", "implementer", KindWrite, "FAKE work sleep 600\nFAKE work write shared.txt right side", nil, "shared.txt"),
 		ptask("after", "explorer", KindRead, "x", []string{"right"}),
 	}}
 
@@ -189,9 +197,9 @@ func TestIntegrateConflict(t *testing.T) {
 			t.Errorf("error = %q", f.Error)
 		}
 		ts := h.tasks("cu")
-		// left is merged but not verified: it stays running with its work
-		// done, so a resume verifies it without running it again.
-		if ts["right"].State != TaskFailed || ts["left"].State != TaskRunning || ts["after"].State == TaskDone {
+		// left was merged and verified before right's merge stopped the
+		// flow; after, which needs right, never starts.
+		if ts["right"].State != TaskFailed || ts["left"].State != TaskDone || ts["after"].State == TaskDone {
 			t.Errorf("states left=%s right=%s after=%s", ts["left"].State, ts["right"].State, ts["after"].State)
 		}
 		for _, b := range []string{"adhoc/flow-cu", "adhoc/flow-cu-left", "adhoc/flow-cu-right"} {
@@ -203,7 +211,7 @@ func TestIntegrateConflict(t *testing.T) {
 			t.Error("the unresolved merge was not left in progress for the user")
 		}
 		calls := h.fake.calls(t)
-		if len(stageCalls(calls, StageVerify, "")) != 0 || len(stageCalls(calls, StageWork, "after")) != 0 {
+		if len(stageCalls(calls, StageVerify, "right")) != 0 || len(stageCalls(calls, StageWork, "after")) != 0 {
 			t.Error("the flow went on after integrate stopped")
 		}
 	})

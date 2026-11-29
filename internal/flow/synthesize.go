@@ -93,8 +93,11 @@ func (r *run) summary(state, reason string) string {
 	case hasWrite && r.inPlace:
 		fmt.Fprintf(&b, "Changes: uncommitted, in %s.\n", r.flow.Cwd)
 	}
-	if cost := r.totalCost(); cost > 0 {
-		fmt.Fprintf(&b, "Cost of this run: $%.4f (planner, workers, reviewers)\n", cost)
+	if s := r.spent(); s.Calls > 0 {
+		fmt.Fprintf(&b, "Spent: %s (%d claude calls over every run of the flow)\n", SpendText(r.opts, s), s.Calls)
+		if s.Stalls+s.Timeouts > 0 {
+			fmt.Fprintf(&b, "Liveness: %d stall(s), %d timeout(s); see adhoc flow show %s\n", s.Stalls, s.Timeouts, r.flow.ID)
+		}
 	}
 	return b.String()
 }

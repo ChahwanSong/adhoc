@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/google/uuid"
 
@@ -88,49 +87,68 @@ func mergeMessage(flowID string, t *store.FlowTask) string {
 	return fmt.Sprintf("flow %s: merge %s\n\n%s", flowID, t.ID, firstLine(t.Title))
 }
 
-// integrate merges the task branches of writes into the flow branch, one
-// at a time in the given (plan) order, with `git merge --no-ff`. A
-// conflict goes to an implementer worker in the flow worktree; when it is
-// not resolved, integrate stops the flow, leaving the merge in progress
-// and both branches as they are. A merge an earlier run left in progress
-// is finished first (recoverMerge). A branch already merged (a resume
-// after the merge) is a no-op. It returns the tasks that are now
-// integrated. In-place mode has nothing to merge.
-func (r *run) integrate(ctx context.Context, writes []string) []string {
+// integrate merges task id's branch into the flow branch with `git merge
+// --no-ff`. The scheduler calls it for one task at a time, in merge-queue
+// order (Outcome.MergeSeq), so the flow worktree never sees two merges at
+// once; the verify command runs afterwards (verifyMerged), once for the
+// tasks merged in a row. A conflict goes to an implementer worker in the
+// flow worktree; when it is not resolved, integrate stops the flow,
+// leaving the merge in progress and both branches as they are. A merge an
+// earlier run left in progress is finished first (recoverMerge; queued
+// are the other tasks waiting to merge, whose branch it may be). A branch
+// already merged (a resume after the merge) is a no-op. In-place mode has
+// nothing to merge.
+//
+// It returns whether the task is integrated and the flow branch's commit
+// right after its merge ("" in place).
+func (r *run) integrate(ctx context.Context, id string, queued []string) (bool, string) {
 	if r.inPlace {
-		return writes
+		return true, ""
 	}
-	if id, err := r.recoverMerge(ctx, writes); err != nil {
-		if ctx.Err() == nil {
-			r.stopIntegrate(ctx, id, writes, err)
+	if rid, err := r.recoverMerge(ctx, append([]string{id}, queued...)); err != nil {
+		if ctx.Err() == nil && !errors.Is(err, errBudgetStop) {
+			r.stopIntegrate(ctx, rid, err)
 		}
-		return nil
+		return false, ""
 	}
-	var merged []string
-	for _, id := range writes {
-		if ctx.Err() != nil {
-			return merged
-		}
-		t := r.task(id)
-		r.progress(id, StageIntegrate+": merging "+t.Branch)
-		msg := mergeMessage(r.flow.ID, t)
-		conflicts, err := gitx.Merge(ctx, r.flow.Worktree, t.Branch, msg)
-		if err == nil && len(conflicts) > 0 {
-			err = r.resolve(ctx, id, conflicts, msg)
-		}
-		if err == nil {
-			err = r.checkMerged(ctx, t)
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return merged
-			}
-			r.stopIntegrate(ctx, id, writes, err)
-			return nil
-		}
-		merged = append(merged, id)
+	t := r.task(id)
+	r.progress(id, StageIntegrate+": merging "+t.Branch)
+	msg := mergeMessage(r.flow.ID, t)
+	conflicts, err := gitx.Merge(ctx, r.flow.Worktree, t.Branch, msg)
+	if err == nil && len(conflicts) > 0 {
+		err = r.resolve(ctx, id, conflicts, msg)
 	}
-	return merged
+	if err == nil {
+		err = r.checkMerged(ctx, t)
+	}
+	head := ""
+	if err == nil {
+		head, err = gitx.Rev(ctx, r.flow.Worktree, "HEAD")
+	}
+	if err != nil {
+		// A conflict whose resolver the budget did not let start (or
+		// stopped) stays in progress: the next run resolves it
+		// (recoverMerge).
+		if ctx.Err() == nil && !errors.Is(err, errBudgetStop) {
+			r.stopIntegrate(ctx, id, err)
+		}
+		return false, ""
+	}
+	return true, head
+}
+
+// verifyMerged runs the flow's verify command on what is integrated so
+// far and returns its result (nil = no command) and the flow branch's
+// commit it ran on ("" in place). ok is false when ctx ended.
+func (r *run) verifyMerged(ctx context.Context) (check *checkResult, head string, ok bool) {
+	if r.snapshots() {
+		head, _ = gitx.Rev(ctx, r.flow.Worktree, "HEAD")
+	}
+	r.runCheck(ctx)
+	if ctx.Err() != nil {
+		return nil, "", false
+	}
+	return r.lastCheck(), head, true
 }
 
 // checkMerged makes sure task t's branch tip is in the flow branch.
@@ -180,6 +198,18 @@ func (r *run) recoverMerge(ctx context.Context, writes []string) (string, error)
 	}
 	t := r.task(id)
 	msg := mergeMessage(r.flow.ID, t)
+	if done, err := gitx.IsAncestor(ctx, wt, head, "HEAD"); err != nil {
+		return id, err
+	} else if done {
+		// git committed the merge but was killed before it removed
+		// MERGE_HEAD (SIGPIPE once the runner reading its output died):
+		// concluding it again would merge the task twice.
+		r.progress(id, StageIntegrate+": the merge of "+t.Branch+" an earlier run left was already committed")
+		if err := gitx.ForgetConcludedMerge(ctx, wt); err != nil {
+			return id, fmt.Errorf("the merge of %s an earlier run committed left its merge state behind: %w; %s", t.Branch, err, abort)
+		}
+		return id, nil
+	}
 	r.progress(id, StageIntegrate+": finishing the merge of "+t.Branch+" an earlier run left in progress")
 	conflicts, err := gitx.UnmergedFiles(ctx, wt)
 	if err != nil {
@@ -187,6 +217,14 @@ func (r *run) recoverMerge(ctx context.Context, writes []string) (string, error)
 	}
 	if len(conflicts) > 0 {
 		return id, r.resolve(ctx, id, conflicts, msg)
+	}
+	// git records a merge before it writes the index; one that could not
+	// (another git command held index.lock) applied nothing, and
+	// concluding it would record the branch as merged without its
+	// changes: forget it, and merge the task again.
+	if gitx.ForgetEmptyMerge(ctx, wt) == nil {
+		r.progress(id, StageIntegrate+": the merge of "+t.Branch+" an earlier run left had applied nothing; it is merged again")
+		return id, nil
 	}
 	dirty, err := gitx.UnstagedChanges(ctx, wt)
 	if err != nil {
@@ -215,11 +253,11 @@ func shortSHA(s string) string {
 }
 
 // stopIntegrate fails task id at integrate (id "" = no task to blame)
-// and stops the flow. The other tasks of the batch stay running with
-// their work done (Outcome.Stage worked): a resume integrates and
-// verifies them without running their workers again, and Journal.Resume
-// puts id back to integrate the same way.
-func (r *run) stopIntegrate(ctx context.Context, id string, batch []string, err error) {
+// and stops the flow. The tasks still waiting to merge stay running with
+// their work done (Outcome.Stage worked; the scheduler marks them): a
+// resume integrates and verifies them without running their workers
+// again, and Journal.Resume puts id back to integrate the same way.
+func (r *run) stopIntegrate(ctx context.Context, id string, err error) {
 	reason := fmt.Sprintf("integrate stopped: %v; branch %s is kept", err, r.flow.Branch)
 	if id != "" {
 		reason = fmt.Sprintf("integrate stopped at task %s: %v; branches %s and %s are kept", id, err, r.task(id).Branch, r.flow.Branch)
@@ -232,11 +270,6 @@ func (r *run) stopIntegrate(ctx context.Context, id string, batch []string, err 
 	if op, _ := gitx.InProgress(context.WithoutCancel(ctx), r.flow.Worktree); op == "merging" && !strings.Contains(reason, "merge --abort") {
 		reason += fmt.Sprintf(" (the merge is left in progress in %s: resolve and commit it, or abort it with `git -C %s merge --abort`, then resume the flow)",
 			r.flow.Worktree, r.flow.Worktree)
-	}
-	for _, other := range batch {
-		if other != id {
-			r.setTask(ctx, other, TaskRunning, "not verified: the flow stopped at integrate", nil)
-		}
 	}
 	r.mu.Lock()
 	r.stop = reason
@@ -253,7 +286,9 @@ func (r *run) resolve(ctx context.Context, id string, conflicts []string, msg st
 		Task: id, Stage: StageResolve, Role: "implementer", Dir: r.flow.Worktree,
 		Brief: resolveBrief(r.flow.Goal, t, r.flow.Branch, conflicts), SessionID: uuid.NewString(),
 	}
-	res, err := r.runWithRetry(ctx, spec)
+	// Under BudgetHard the budget stops the resolver too: the merge stays
+	// in progress and a resumed run resolves it again (recoverMerge).
+	res, err := r.runWithRetry(r.workerCtx(ctx), spec)
 	if err != nil {
 		return err
 	}
@@ -305,29 +340,37 @@ func hasMarkers(data []byte) bool {
 	return sc.Err() != nil
 }
 
-// verify runs a reviewer worker for every task of ids (in parallel) on
-// the integrated result and returns the verdicts it got. A task whose
-// reviewer gave no verdict is failed here and missing from the map.
-func (r *run) verify(ctx context.Context, ids []string) map[string]Verdict {
-	out := map[string]Verdict{}
-	var mu sync.Mutex
-	r.parallel(ctx, ids, func(id string) bool {
-		v, ok := r.review(ctx, id)
-		if ok {
-			mu.Lock()
-			out[id] = v
-			mu.Unlock()
-		}
-		return ok
-	})
-	return out
-}
-
-// review runs the reviewer for one task.
-func (r *run) review(ctx context.Context, id string) (Verdict, bool) {
+// review runs the reviewer for task id on the integrated result: in a
+// snapshot of the flow branch at head (the commit the verify command ran
+// on, after the task's merge; "" = the flow branch now), so merges that
+// go on meanwhile stay out of its view. check is the verify command's
+// result on head (nil = none). A task whose reviewer gave no verdict is
+// failed here.
+func (r *run) review(ctx context.Context, id string, check *checkResult, head string) (Verdict, bool) {
 	t := r.task(id)
 	r.progress(id, StageVerify)
 	dir := r.verifyDir()
+	if r.snapshots() {
+		var err error
+		if head == "" {
+			head, err = gitx.Rev(ctx, r.flow.Worktree, "HEAD")
+		}
+		if err == nil {
+			dir, err = r.snapshot(ctx, id, head)
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				note := "verify: snapshot of the flow branch: " + err.Error()
+				r.setTask(ctx, id, TaskFailed, firstLine(note), func(t *store.FlowTask) {
+					o, _ := DecodeOutcome(t.ResultJSON)
+					o.Note = note
+					t.ResultJSON = outcomeJSON(o)
+				})
+			}
+			return Verdict{}, false
+		}
+		defer r.dropSnapshot(id)
+	}
 	// The task's own changes: its branch against the flow branch commit
 	// its worktree started from (not the flow branch's history, which
 	// also holds the tasks merged beside it).
@@ -339,9 +382,9 @@ func (r *run) review(ctx context.Context, id string) (Verdict, bool) {
 	}
 	spec := workerSpec{
 		Task: id, Stage: StageVerify, Role: "reviewer", Kind: KindRead, Dir: dir,
-		Brief: reviewBrief(r.flow.Goal, t, diff, known, r.inPlace, r.verifyNote()), SessionID: uuid.NewString(), Schema: VerdictSchema(),
+		Brief: reviewBrief(r.flow.Goal, t, diff, known, r.inPlace, verifyNote(check)), SessionID: uuid.NewString(), Schema: VerdictSchema(),
 	}
-	res, err := r.runWithRetry(ctx, spec)
+	res, err := r.runWithRetry(r.workerCtx(ctx), spec)
 	if err != nil {
 		r.workStopped(ctx, id, err)
 		return Verdict{}, false

@@ -32,7 +32,7 @@ func TestRunReadOnlyParallel(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := h.wantFlowState("par1", FlowDone)
-	if f.Notes != "n" || !strings.Contains(f.Summary, "Tasks: 5/5 done") || !strings.Contains(f.Summary, "Cost of this run: $0.0070") {
+	if f.Notes != "n" || !strings.Contains(f.Summary, "Tasks: 5/5 done") || !strings.Contains(f.Summary, "Spent: $0.0070") {
 		t.Errorf("notes %q, summary:\n%s", f.Notes, f.Summary)
 	}
 	if f.Branch != "" || f.Worktree != "" {

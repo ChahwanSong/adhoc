@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -225,7 +227,42 @@ type FlowConfig struct {
 	// reviewers and the summary, and a flow whose last check failed ends
 	// failed. "" = none.
 	Verify string `toml:"verify"`
+	// BudgetUSD and BudgetTokens are the default budget of a new flow
+	// (`adhoc flow new --budget-usd/--budget-tokens` override them; 0 =
+	// none): once its claude calls reached either, no new worker starts
+	// and the flow ends budget_exhausted.
+	BudgetUSD    float64 `toml:"budget_usd"`
+	BudgetTokens int64   `toml:"budget_tokens"`
+	// WorkerBudgetUSD, when > 0, is every worker's --max-budget-usd (a
+	// soft cap claude checks after each turn).
+	WorkerBudgetUSD float64 `toml:"worker_budget_usd"`
+	// WorkerTimeout bounds one worker run's wall-clock time and
+	// StallTimeout how long it may print nothing (0 = no limit); a worker
+	// past either is stopped and its session resumed up to StallRetries
+	// times before its task fails. PlannerTimeout bounds the planner call.
+	// TOML strings such as "60m" or "90s".
+	WorkerTimeout  time.Duration `toml:"worker_timeout"`
+	StallTimeout   time.Duration `toml:"stall_timeout"`
+	StallRetries   int           `toml:"stall_retries"`
+	PlannerTimeout time.Duration `toml:"planner_timeout"`
 }
+
+// Defaults of the flow liveness settings.
+const (
+	DefaultFlowWorkerTimeout = 60 * time.Minute
+	// DefaultFlowStallTimeout is above the longest silent tool call claude
+	// allows (a 10-minute Bash timeout), so a long build or test run is not
+	// taken for a stall.
+	DefaultFlowStallTimeout   = 15 * time.Minute
+	DefaultFlowStallRetries   = 2
+	DefaultFlowPlannerTimeout = 10 * time.Minute
+	// MaxFlowStallRetries caps flow.stall_retries.
+	MaxFlowStallRetries = 5
+	// MinFlowTimeout is the shortest liveness limit Load accepts (other
+	// than 0): anything shorter is a mistake, often a bare TOML integer,
+	// which is nanoseconds.
+	MinFlowTimeout = 30 * time.Second
+)
 
 // Flow MCP settings (FlowConfig.MCP).
 const (
@@ -326,7 +363,8 @@ func Default() Config {
 		Notify:        NotifyConfig{Bell: true},
 		Orchestration: OrchestrationConfig{MaxParallel: DefaultMaxParallel},
 		Roles:         DefaultRoles(),
-		Flow:          FlowConfig{MaxPar: DefaultFlowMaxPar, MCP: FlowMCPNone},
+		Flow: FlowConfig{MaxPar: DefaultFlowMaxPar, MCP: FlowMCPNone, WorkerTimeout: DefaultFlowWorkerTimeout,
+			StallTimeout: DefaultFlowStallTimeout, StallRetries: DefaultFlowStallRetries, PlannerTimeout: DefaultFlowPlannerTimeout},
 	}
 }
 
@@ -345,6 +383,32 @@ type fileConfig struct {
 	Roles         map[string]toml.Primitive `toml:"roles"`
 	Flow          FlowConfig                `toml:"flow"`
 	Keys          map[string]any            `toml:"keys"`
+}
+
+// SetsFlowBudget reports whether the config file at path sets a [flow]
+// budget key (budget_usd, budget_tokens, worker_budget_usd), or might: a
+// file that is no valid TOML counts too. A caller that falls back to the
+// defaults because Load failed checks it before creating a flow, which
+// would otherwise get no ceiling at all.
+func SetsFlowBudget(path string) bool {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	var raw map[string]any
+	if _, err := toml.Decode(string(data), &raw); err != nil {
+		return true
+	}
+	flow, _ := raw["flow"].(map[string]any)
+	for _, k := range []string{"budget_usd", "budget_tokens", "worker_budget_usd"} {
+		if _, ok := flow[k]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Load reads the TOML file at path over Default(). A missing file yields
@@ -504,6 +568,46 @@ func (c *Config) normalize() (warnings []string) {
 		c.Flow.MCP = resolvePath(m, "/")
 	}
 	c.Flow.Verify = strings.TrimSpace(c.Flow.Verify)
+	for _, b := range []struct {
+		key string
+		v   *float64
+	}{{"budget_usd", &c.Flow.BudgetUSD}, {"worker_budget_usd", &c.Flow.WorkerBudgetUSD}} {
+		if *b.v < 0 || math.IsNaN(*b.v) || math.IsInf(*b.v, 0) {
+			warnings = append(warnings, fmt.Sprintf("flow.%s %v is not a cost; ignored", b.key, *b.v))
+			*b.v = 0
+		}
+	}
+	if c.Flow.BudgetTokens < 0 {
+		warnings = append(warnings, fmt.Sprintf("flow.budget_tokens %d is negative; ignored", c.Flow.BudgetTokens))
+		c.Flow.BudgetTokens = 0
+	}
+	for _, t := range []struct {
+		key string
+		v   *time.Duration
+		def time.Duration
+	}{
+		{"worker_timeout", &c.Flow.WorkerTimeout, d.Flow.WorkerTimeout},
+		{"stall_timeout", &c.Flow.StallTimeout, d.Flow.StallTimeout},
+		{"planner_timeout", &c.Flow.PlannerTimeout, d.Flow.PlannerTimeout},
+	} {
+		switch {
+		case *t.v < 0:
+			warnings = append(warnings, fmt.Sprintf("flow.%s %s is negative; using %s", t.key, *t.v, t.def))
+			*t.v = t.def
+		case *t.v > 0 && *t.v < MinFlowTimeout:
+			warnings = append(warnings, fmt.Sprintf("flow.%s %s is shorter than %s (a bare number is nanoseconds: write it like \"10m\"); using %s",
+				t.key, *t.v, MinFlowTimeout, t.def))
+			*t.v = t.def
+		}
+	}
+	switch r := c.Flow.StallRetries; {
+	case r < 0:
+		warnings = append(warnings, fmt.Sprintf("flow.stall_retries %d is negative; using %d", r, d.Flow.StallRetries))
+		c.Flow.StallRetries = d.Flow.StallRetries
+	case r > MaxFlowStallRetries:
+		warnings = append(warnings, fmt.Sprintf("flow.stall_retries %d is more than %d; using %d", r, MaxFlowStallRetries, MaxFlowStallRetries))
+		c.Flow.StallRetries = MaxFlowStallRetries
+	}
 	if c.Roles == nil {
 		c.Roles = d.Roles
 	}

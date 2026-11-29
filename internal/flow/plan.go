@@ -1,8 +1,9 @@
 // Package flow is adhoc's deterministic multi-agent flow engine (spec
 // §6.6(b), plan v0.8): a planner `claude -p` call returns a TaskPlan, the
-// plan is validated and ordered into dependency levels, headless workers
-// run the tasks, and their results are classified from the exit code and
-// the stream-json result event.
+// plan is validated and ordered by its dependencies, headless workers run
+// each task as soon as its dependencies are done (schedule.go), and their
+// results are classified from the exit code and the stream-json result
+// event.
 //
 // This file holds the plan schema, validation and topological ordering.
 package flow

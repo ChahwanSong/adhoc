@@ -22,9 +22,11 @@ const (
 	KindCrashed    = "crashed"     // the session exited abnormally
 
 	// Flow engine kinds (v0.8); their "session" is "flow:<id>".
-	KindFlowDone     = "flow_done"           // every task of the flow is done
-	KindFlowFailed   = "flow_failed"         // a task failed or the flow stopped with an error
-	KindFlowApproval = "flow_needs_approval" // a task waits for a permission approval
+	KindFlowDone     = "flow_done"             // every task of the flow is done
+	KindFlowFailed   = "flow_failed"           // a task failed or the flow stopped with an error
+	KindFlowApproval = "flow_needs_approval"   // a task waits for a permission approval
+	KindFlowBudget   = "flow_budget_exhausted" // the flow's budget ran out before every task ran
+	KindFlowStalled  = "flow_stalled"          // a worker was stopped for printing nothing (or running too long)
 )
 
 // DebounceWindow is the minimum gap between two notifications of the same

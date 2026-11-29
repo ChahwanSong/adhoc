@@ -135,6 +135,9 @@ type FlowUpdateParams struct {
 	State  string    `json:"state"`
 	Detail string    `json:"detail,omitempty"`
 	At     time.Time `json:"at"`
+	// Event marks an update worth a notification of its own: "stalled" or
+	// "timeout" (a worker the liveness watchdog stopped), "budget".
+	Event string `json:"event,omitempty"`
 }
 
 // SSHParams name a host of the inventory (Snapshot.Hosts[].Name).
@@ -188,6 +191,15 @@ type FlowView struct {
 	Created time.Time      `json:"created"`
 	Updated time.Time      `json:"updated"`
 	Tasks   []FlowTaskView `json:"tasks,omitempty"`
+	// CostUSD and Tokens are what the flow's claude calls spent over all its
+	// runs; BudgetUSD and BudgetTokens are its ceilings (0 = none).
+	CostUSD      float64 `json:"costUsd,omitempty"`
+	Tokens       int64   `json:"tokens,omitempty"`
+	BudgetUSD    float64 `json:"budgetUsd,omitempty"`
+	BudgetTokens int64   `json:"budgetTokens,omitempty"`
+	// Stalls and Timeouts count the workers the liveness watchdog stopped.
+	Stalls   int `json:"stalls,omitempty"`
+	Timeouts int `json:"timeouts,omitempty"`
 }
 
 // FlowTaskView is one task of a FlowView.

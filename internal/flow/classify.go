@@ -26,6 +26,11 @@ const (
 	// for ("No conversation found with session ID"); the task starts over
 	// in a fresh session.
 	ClassNoSession = "no_session"
+	// ClassStalled and ClassTimeout: the worker printed nothing for
+	// Engine.StallTimeout, or ran longer than Engine.WorkerTimeout, and
+	// still did after its restarts (the engine sets these, never Classify).
+	ClassStalled = "stalled"
+	ClassTimeout = "timeout"
 )
 
 // maxErrText bounds Result.Text when it is taken from stderr.
@@ -43,12 +48,17 @@ type Denial struct {
 // Text, SessionID, CostUSD and Denials are the verdict; the remaining
 // fields are the raw evidence it was judged from.
 type Result struct {
-	OK        bool     `json:"ok"`
-	Class     string   `json:"class"`
-	Text      string   `json:"text,omitempty"`
-	SessionID string   `json:"sessionId,omitempty"`
-	CostUSD   float64  `json:"costUsd,omitempty"`
-	Denials   []Denial `json:"denials,omitempty"`
+	OK        bool   `json:"ok"`
+	Class     string `json:"class"`
+	Text      string `json:"text,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	// CostUSD is the result's total_cost_usd, which claude reports for
+	// the whole session: after --resume it includes the earlier runs.
+	CostUSD float64 `json:"costUsd,omitempty"`
+	// Usage is this run's own token usage (the result's usage; for a run
+	// without a result event, its assistant messages').
+	Usage   Usage    `json:"usage,omitzero"`
+	Denials []Denial `json:"denials,omitempty"`
 
 	// Structured is the result's structured_output (planner and reviewer
 	// calls made with --json-schema), nil when absent.
@@ -86,7 +96,11 @@ func (r Result) Hint() string {
 	case ClassRate, ClassOverload:
 		return "the gateway is busy; the task is retried with backoff"
 	case ClassBudget:
-		return "the worker hit its --max-budget-usd cap"
+		return "the worker hit its --max-budget-usd cap ([flow] worker_budget_usd)"
+	case ClassStalled:
+		return "raise [flow] stall_timeout if its tools run that long without output"
+	case ClassTimeout:
+		return "raise [flow] worker_timeout for longer tasks"
 	case ClassDenied:
 		return "a tool call needed approval; approve it to add the allow rule and re-run the task"
 	}
@@ -125,7 +139,7 @@ func Classify(exitCode int, stdout []byte, stderr string) Result {
 func (r Result) WithExit(exitCode int, stderr string) Result {
 	if r.Results == 0 {
 		out := classifyNoResult(exitCode, stderr)
-		out.SessionID = r.SessionID
+		out.SessionID, out.Usage = r.SessionID, r.Usage
 		return out
 	}
 	r.ExitCode = exitCode

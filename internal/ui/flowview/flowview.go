@@ -26,9 +26,12 @@ import (
 // Flow is the view's data for one flow.
 type Flow struct {
 	ID, State, Goal, Error, Summary string
-	Done, Total                     int
-	Running                         bool // a runner is active
-	Tasks                           []Task
+	// Spend is a one-line account of what the flow spent against its
+	// budget and its liveness events ("" = nothing to show).
+	Spend       string
+	Done, Total int
+	Running     bool // a runner is active
+	Tasks       []Task
 }
 
 // Task is one task of a Flow.
@@ -240,6 +243,9 @@ func (m *Model) lines() []string {
 	}
 	out = append(out, fit(head))
 	out = append(out, fit(" "+m.style(th.Fg, false).Render(clean(f.Goal))))
+	if f.Spend != "" {
+		out = append(out, fit(" "+m.style(th.Muted, false).Render(clean(f.Spend))))
+	}
 	if f.Error != "" {
 		out = append(out, fit(" "+m.style(th.Error, false).Render("! "+clean(f.Error))))
 	}
@@ -345,6 +351,8 @@ func (m *Model) icon(state string) (string, color.Color) {
 		return "✗", th.Error
 	case "needs_approval":
 		return "!", th.NeedsInput
+	case "budget_exhausted":
+		return "$", th.NeedsInput
 	case "blocked":
 		return "⊘", th.Muted
 	case "skipped":
@@ -361,7 +369,7 @@ func stateColor(th theme.Theme, state string) color.Color {
 		return th.Done
 	case "failed":
 		return th.Error
-	case "needs_approval":
+	case "needs_approval", "budget_exhausted":
 		return th.NeedsInput
 	}
 	return th.Muted

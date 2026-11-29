@@ -494,7 +494,13 @@ EOF
 	grep -Eq '(^|[[:space:]])(function[[:space:]]+add[[:alnum:]_]*|add[[:alnum:]_]*[[:space:]]*\(\))' <<<"$addsh" ||
 		fail "add.sh on $branch defines no add function"
 	tests=$(g diff --name-only "$flow_base" "$branch" | grep -Ei 'test' || true)
-	[[ -n $tests ]] || fail "no test file changed on $branch"
+	# The goal ("add.sh에 … 함수와 테스트를 작성해") can also be read as tests
+	# inside add.sh itself, so accept test code there when no test file changed.
+	if [[ -z $tests ]]; then
+		grep -Eq '(^|[[:space:]])(function[[:space:]]+test[[:alnum:]_]*|test[[:alnum:]_]*[[:space:]]*\(\))|assert|expect' <<<"$addsh" ||
+			fail "no test file changed on $branch and add.sh holds no test code"
+		log "tests live inside add.sh (no separate test file)"
+	fi
 	log "---- add.sh ----"
 	head -n 40 <<<"$addsh" | sed 's/^/smoke:   | /'
 	for tf in $tests; do

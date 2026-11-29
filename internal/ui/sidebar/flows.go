@@ -391,6 +391,8 @@ func (p painter) flowIcon(state string) (string, color.Color) {
 		return p.ic.Error, p.th.Error
 	case flow.FlowNeedsApproval:
 		return g.approval, p.pulse()
+	case flow.FlowBudgetExhausted:
+		return "$", p.th.NeedsInput
 	case flow.FlowCancelled:
 		return g.cancelled, p.th.Exited
 	case flow.TaskBlocked:
@@ -412,8 +414,44 @@ func (p painter) stateColor(state string) color.Color {
 		return p.th.Error
 	case flow.FlowNeedsApproval:
 		return p.pulse()
+	case flow.FlowBudgetExhausted:
+		return p.th.NeedsInput
 	}
 	return p.th.Muted
+}
+
+// flowSpendChip is the short spend of flow v for its row: against the
+// cost budget ("$0.41/$1.00"), else the token budget ("182.4k/500k"), else
+// the cost or the tokens alone ("" before any claude call).
+func flowSpendChip(v rpc.FlowView) string {
+	switch {
+	case v.BudgetUSD > 0:
+		return flow.FormatUSD(v.CostUSD) + "/" + flow.FormatUSD(v.BudgetUSD)
+	case v.BudgetTokens > 0:
+		return flow.FormatTokens(v.Tokens) + "/" + flow.FormatTokens(v.BudgetTokens)
+	case v.CostUSD > 0:
+		return flow.FormatUSD(v.CostUSD)
+	case v.Tokens > 0:
+		return flow.FormatTokens(v.Tokens) + " tok"
+	}
+	return ""
+}
+
+// flowSpendLine is the detail panel's account of flow v's spending and
+// liveness events ("" when there is nothing to tell).
+func flowSpendLine(v rpc.FlowView) string {
+	if v.CostUSD == 0 && v.Tokens == 0 && v.BudgetUSD == 0 && v.BudgetTokens == 0 && v.Stalls+v.Timeouts == 0 {
+		return ""
+	}
+	o := flow.Options{BudgetUSD: v.BudgetUSD, BudgetTokens: v.BudgetTokens}
+	line := "spent " + flow.SpendText(o, flow.Spend{CostUSD: v.CostUSD, Usage: flow.Usage{Input: v.Tokens}})
+	if v.Stalls > 0 {
+		line += fmt.Sprintf(" · %d stalled", v.Stalls)
+	}
+	if v.Timeouts > 0 {
+		line += fmt.Sprintf(" · %d timed out", v.Timeouts)
+	}
+	return line
 }
 
 // progressBar draws "▰▰▰▱▱" for done of total tasks.
@@ -519,6 +557,14 @@ func (p painter) flowLines(s rpc.Snapshot, v rpc.FlowView, selected, expanded bo
 	}
 	if w := textWidth(sep) + textWidth(age); age != "" && w <= rest {
 		second = append(second, seg{text: sep, fg: p.th.Muted}, seg{text: age, fg: p.th.Muted})
+		rest -= w
+	}
+	if chip := flowSpendChip(v); chip != "" && textWidth(sep)+textWidth(chip) <= rest {
+		col := p.th.Muted
+		if v.State == flow.FlowBudgetExhausted {
+			col = p.th.NeedsInput
+		}
+		second = append(second, seg{text: sep, fg: p.th.Muted}, seg{text: chip, fg: col})
 	}
 	return []string{p.line(bg, first...), p.line(bg, second...)}
 }
@@ -613,11 +659,21 @@ func (p painter) flowPanel(s rpc.Snapshot, r flowRow, room int) []string {
 			state += " (runner stopping)"
 		}
 		out = append(out, text(fmt.Sprintf("%s %s %d/%d tasks %s %s", state, p.ic.Dot, v.Done, v.Total, p.ic.Dot, flowAge(v)), p.stateColor(v.State)))
+		if line := flowSpendLine(v); line != "" {
+			col := p.th.Muted
+			if v.State == flow.FlowBudgetExhausted || v.Stalls+v.Timeouts > 0 {
+				col = p.th.NeedsInput
+			}
+			out = append(out, wrapped(line, col, 2)...)
+		}
 		switch {
 		case v.Error != "":
 			col := p.th.Error
-			if v.State == flow.FlowNeedsApproval {
+			switch v.State {
+			case flow.FlowNeedsApproval:
 				col = p.pulse() // the runner's note, not a failure
+			case flow.FlowBudgetExhausted:
+				col = p.th.NeedsInput
 			}
 			out = append(out, wrapped(v.Error, col, max(room-len(out), 1))...)
 		case v.Detail != "":

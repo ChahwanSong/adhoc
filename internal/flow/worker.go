@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -45,6 +47,40 @@ type workerSpec struct {
 	// claude starts (again for each rate-limit retry). It may fill in
 	// Dir and Brief; an error ends the run without starting claude.
 	Start func(s *workerSpec) error
+	// Held, if set, is the worker slot the scheduler took for this run:
+	// the first runWorker call uses it instead of waiting for one.
+	Held *heldSlot
+	// MaxBudgetUSD, when > 0, is passed as --max-budget-usd
+	// (Engine.WorkerBudgetUSD; runWorker sets it).
+	MaxBudgetUSD float64
+
+	// restart is the brief of a liveness restart (runWithRetry): the
+	// worker resumes its session with it instead of Brief.
+	restart string
+}
+
+// heldSlot is a per-flow and global worker slot the scheduler acquired
+// for a task's first worker (so that ready tasks get slots in plan
+// order). It is used once; drop releases it if nobody used it.
+type heldSlot struct {
+	release func()
+	used    bool
+}
+
+// take hands the slot over (nil when there is none or it was used).
+func (h *heldSlot) take() func() {
+	if h == nil || h.used || h.release == nil {
+		return nil
+	}
+	h.used = true
+	return h.release
+}
+
+// drop releases the slot unless a worker took it.
+func (h *heldSlot) drop() {
+	if rel := h.take(); rel != nil {
+		rel()
+	}
 }
 
 // workerArgs is the worker command line (plan v0.8 Global Constraints):
@@ -52,7 +88,7 @@ type workerSpec struct {
 //	-p --output-format stream-json --verbose --include-hook-events
 //	--session-id <uuid> | --resume <uuid>
 //	--permission-mode <mode> --permission-prompts none
-//	--setting-sources user [<mcp flags>]
+//	--setting-sources user [<mcp flags>] [--max-budget-usd X]
 //	[--json-schema <schema>] [--allowedTools <rule>...]
 //	[--disallowedTools <rule>...] [--model M] -- <brief>
 //
@@ -67,6 +103,9 @@ func workerArgs(s workerSpec, mode string, allow, deny, mcp []string, model stri
 	args = append(args, "--permission-mode", mode, "--permission-prompts", "none")
 	args = append(args, settingSources...)
 	args = append(args, mcp...)
+	if s.MaxBudgetUSD > 0 {
+		args = append(args, "--max-budget-usd", strconv.FormatFloat(s.MaxBudgetUSD, 'f', -1, 64))
+	}
 	if s.Schema != "" {
 		args = append(args, "--json-schema", s.Schema)
 	}
@@ -181,10 +220,25 @@ func (r *run) execGroup(ctx context.Context, bin, dir string, args, env []string
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	grace := r.e.killGrace()
+	// The delayed SIGKILL is disarmed once the program has been waited
+	// for: its group id may be reused by then.
+	var killMu sync.Mutex
+	var killTimer *time.Timer
+	waited := false
 	cmd.Cancel = func() error {
 		pgid := cmd.Process.Pid
 		_ = syscall.Kill(-pgid, syscall.SIGTERM)
-		time.AfterFunc(grace, func() { killGroup(pgid) })
+		killMu.Lock()
+		if !waited {
+			killTimer = time.AfterFunc(grace, func() {
+				killMu.Lock()
+				defer killMu.Unlock()
+				if !waited {
+					killGroup(pgid)
+				}
+			})
+		}
+		killMu.Unlock()
 		return nil
 	}
 	cmd.WaitDelay = grace + time.Second
@@ -194,6 +248,12 @@ func (r *run) execGroup(ctx context.Context, bin, dir string, args, env []string
 	pgid := cmd.Process.Pid
 	err := cmd.Wait()
 	killGroup(pgid)
+	killMu.Lock()
+	waited = true
+	if killTimer != nil {
+		killTimer.Stop()
+	}
+	killMu.Unlock()
 	if ctx.Err() != nil {
 		return -1, stderr.String(), context.Cause(ctx)
 	}
@@ -234,16 +294,36 @@ func (r *run) acquire(ctx context.Context) (func(), error) {
 
 // runWorker runs one worker to completion and classifies its result.
 func (r *run) runWorker(ctx context.Context, s workerSpec) (Result, error) {
-	release, err := r.acquire(ctx)
-	if err != nil {
-		return Result{}, err
+	release := s.Held.take()
+	if release == nil {
+		var err error
+		if release, err = r.acquire(ctx); err != nil {
+			return Result{}, err
+		}
 	}
 	defer release()
+	if r.budgetReason() != "" {
+		// No claude call starts once the budget is exhausted (a retry, a
+		// restart, a reviewer or resolver of work in flight).
+		return Result{}, errBudgetStop
+	}
 	if s.Start != nil {
 		if err := s.Start(&s); err != nil {
 			return Result{}, err
 		}
 	}
+	if s.restart != "" {
+		s.Brief, s.Resume = s.restart, true
+	}
+	// --max-budget-usd: the configured per-worker cap, or this call's
+	// share of what is left of the flow's USD budget when that is less,
+	// reserved until the call is accounted, so the runs in flight cannot
+	// together spend past the ceiling by more than their last turns.
+	grant, err := r.reserveBudget(ctx, r.e.WorkerBudgetUSD)
+	if err != nil {
+		return Result{}, err
+	}
+	s.MaxBudgetUSD = grant.usd
 
 	mode, allow, deny := r.e.profile(s.Role, s.Kind, r.opts)
 	args := workerArgs(s, mode, allow, deny, r.e.mcpArgs(), r.opts.Model)
@@ -260,6 +340,13 @@ func (r *run) runWorker(ctx context.Context, s workerSpec) (Result, error) {
 	wctx, wcancel := context.WithCancelCause(ctx)
 	defer wcancel(nil)
 	initSeen, stopped := false, false
+	// started: claude got as far as its init event, so its session exists
+	// (a liveness restart resumes it). msgUsage is the usage each
+	// assistant message reported, live their sum (counted in r.live until
+	// the result replaces it).
+	started := false
+	msgUsage := map[string]Usage{}
+	var live Usage
 	noPlugin := func(why string) error {
 		err := fmt.Errorf("%w: the %s plugin (adhoc's guard hook) %s; check %s and run adhoc once to install it",
 			ErrFatal, r.e.RequirePlugin, why, "CLAUDE_CODE_PLUGIN_DIRS")
@@ -269,6 +356,15 @@ func (r *run) runWorker(ctx context.Context, s workerSpec) (Result, error) {
 		return err
 	}
 	onEvent := func(ev StreamEvent) {
+		if ev.Type == "system" && ev.Subtype == "init" {
+			started = true
+		}
+		if ev.MessageID != "" && ev.Usage != nil {
+			d := ev.Usage.Sub(msgUsage[ev.MessageID])
+			msgUsage[ev.MessageID] = *ev.Usage
+			live = live.Add(d)
+			r.addLive(d)
+		}
 		if r.e.RequirePlugin != "" && !stopped {
 			switch {
 			case ev.Type == "system" && ev.Subtype == "init":
@@ -292,19 +388,48 @@ func (r *run) runWorker(ctx context.Context, s workerSpec) (Result, error) {
 		res, err := ParseStream(pr, onEvent)
 		ch <- parsed{res, err}
 	}()
-	exit, stderr, err := r.execClaude(wctx, s.Dir, args, r.workerEnv(s.Task, s.Stage), &teeWriter{w: pw, log: logf})
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
+	endWatch := r.watch(wctx, wcancel, &last)
+	exit, stderr, err := r.execClaude(wctx, s.Dir, args, r.workerEnv(s.Task, s.Stage),
+		&activityWriter{w: &teeWriter{w: pw, log: logf}, last: &last})
+	endWatch()
 	pw.Close()
 	p := <-ch
 	if logf != nil && strings.TrimSpace(stderr) != "" {
 		fmt.Fprintf(logf, "{\"type\":\"adhoc_stderr\",\"text\":%q}\n", stderr)
 	}
+	le, stalled := errors.AsType[*livenessError](err)
+	exitCode := exit
+	if stalled && p.res.Results > 0 {
+		// The worker printed its result before the watchdog stopped it
+		// (claude lingering for a SessionEnd hook or a child that does
+		// not exit): the result counts, as if claude had exited.
+		err, stalled, exitCode = nil, false, 0
+	}
+	// Accounted however the run ended: a stopped worker spent tokens too.
+	res := p.res.WithExit(exitCode, stderr)
+	if res.SessionID == "" {
+		res.SessionID = s.SessionID
+	}
+	r.account(res, true, live, grant)
+	if stalled {
+		le.started = started
+		return res, le
+	}
 	if err != nil {
 		return Result{}, err
 	}
-	res := p.res.WithExit(exit, stderr)
-	r.addCost(res.CostUSD)
-	if res.SessionID == "" {
-		res.SessionID = s.SessionID
+	if grant.flowCap && res.Class == ClassBudget {
+		if grant.share && r.shareLeft() {
+			// Only its share: the run goes on with a new one.
+			return res, errShareSpent
+		}
+		// The run reached what was left of the flow's budget: the flow's
+		// budget is exhausted, and the task keeps its session for a
+		// resume with a higher budget.
+		r.exhaustBudget(fmt.Sprintf("a claude call reached the %s left of the flow's budget", FormatUSD(s.MaxBudgetUSD)))
+		return res, errBudgetStop
 	}
 	if r.e.RequirePlugin != "" && !initSeen && !stopped && res.OK {
 		return Result{}, noPlugin("could not be confirmed: a worker finished without an init event")
@@ -343,24 +468,175 @@ func (r *run) progressNB(id, detail string) {
 	}
 }
 
-// runWithRetry runs a worker and retries rate-limit and overload errors
-// (429/529) up to maxRateRetries times with Engine.Backoff, each time in a
-// fresh session (a failed --session-id run may already have claimed its
-// id; workerSpec.Start sees each one).
+// livenessError is the cause a worker is stopped with by its watchdog
+// (Engine.watch): no stream-json line for StallTimeout (EventStalled), or
+// running past WorkerTimeout (EventTimeout).
+type livenessError struct {
+	kind  string
+	limit time.Duration
+	// started: the worker had printed its init event (runWorker sets it),
+	// so its session exists and a restart resumes it.
+	started bool
+}
+
+func (e *livenessError) Error() string {
+	if e.kind == EventStalled {
+		return "no stream-json output for " + e.limit.String()
+	}
+	return "ran longer than " + e.limit.String()
+}
+
+// watch stops a worker (cancel with a *livenessError) once it printed
+// nothing (last: the time of its latest output, in Unix ns) for
+// Engine.StallTimeout or ran for Engine.WorkerTimeout. The returned func
+// ends the watch.
+func (r *run) watch(ctx context.Context, cancel context.CancelCauseFunc, last *atomic.Int64) func() {
+	stall, limit := r.e.StallTimeout, r.e.WorkerTimeout
+	if stall <= 0 && limit <= 0 {
+		return func() {}
+	}
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		timer := time.NewTimer(time.Hour)
+		defer timer.Stop()
+		for {
+			var next time.Time
+			var why *livenessError
+			if limit > 0 {
+				next, why = start.Add(limit), &livenessError{kind: EventTimeout, limit: limit}
+			}
+			if stall > 0 {
+				if at := time.Unix(0, last.Load()).Add(stall); next.IsZero() || at.Before(next) {
+					next, why = at, &livenessError{kind: EventStalled, limit: stall}
+				}
+			}
+			wait := time.Until(next)
+			if wait <= 0 {
+				cancel(why)
+				return
+			}
+			timer.Reset(wait)
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
+// activityWriter records the time of every write to w (a worker's
+// stdout) for the stall watchdog.
+type activityWriter struct {
+	w    io.Writer
+	last *atomic.Int64
+}
+
+func (a *activityWriter) Write(p []byte) (int, error) {
+	a.last.Store(time.Now().UnixNano())
+	return a.w.Write(p)
+}
+
+// restartBrief continues a worker its watchdog stopped.
+func restartBrief(task string, why *livenessError) string {
+	label := "adhoc flow"
+	if task != "" {
+		label += ", task " + task
+	}
+	cause := "it printed nothing for " + why.limit.String()
+	if why.kind == EventTimeout {
+		cause = "it ran longer than its " + why.limit.String() + " time limit"
+	}
+	return fmt.Sprintf("[%s] Your previous run was stopped because %s. Continue from where you left off and finish the task; "+
+		"do not repeat steps that already succeeded, and avoid commands that run for a long time without output.", label, cause)
+}
+
+// shareBrief continues a worker stopped at its share of the flow's
+// budget (errShareSpent).
+func shareBrief(task string) string {
+	label := "adhoc flow"
+	if task != "" {
+		label += ", task " + task
+	}
+	return fmt.Sprintf("[%s] Your previous run was stopped at its spending limit. Continue from where you left off and finish the task; "+
+		"do not repeat steps that already succeeded.", label)
+}
+
+// runWithRetry runs a worker. Rate-limit and overload errors (429/529)
+// are retried up to maxRateRetries times with Engine.Backoff, each time in
+// a fresh session (a failed --session-id run may already have claimed its
+// id; workerSpec.Start sees each one). A worker its watchdog stopped is
+// restarted up to Engine.StallRetries times: it resumes its session with
+// restartBrief (or, stopped before claude created the session, starts
+// over in a fresh one); after the last restart the result is a failure of
+// class ClassStalled or ClassTimeout. A worker stopped at its share of the
+// flow's USD budget (errShareSpent) resumes its session with shareBrief.
 func (r *run) runWithRetry(ctx context.Context, s workerSpec) (Result, error) {
-	for n := 0; ; n++ {
+	orig := s
+	restarts := 0
+	// created: some run of this spec printed its init event, so its
+	// session exists (a later restart that stalls before init does not
+	// change that).
+	created := false
+	for n := 0; ; {
 		res, err := r.runWorker(ctx, s)
+		if le, ok := errors.AsType[*livenessError](err); ok {
+			created = created || le.started
+			// A tool command claude ran in a session of its own survives a
+			// SIGKILL of claude's group: stop it before the session goes
+			// on beside it (or the task fails).
+			if s.Task != "" {
+				killGroups(ctx, taskGroups(r.flow.ID, s.Task, s.Stage), r.e.killGrace())
+			}
+			if restarts >= r.e.StallRetries {
+				text := fmt.Sprintf("%v; restarted %d times", le, restarts)
+				r.liveEvent(s.Task, s.Stage, le.kind, 0, fmt.Sprintf("%s: %s: %s; giving up", s.Stage, le.kind, text))
+				res.OK, res.Class, res.Text, res.SessionID = false, le.kind, text, s.SessionID
+				return res, nil
+			}
+			restarts++
+			r.liveEvent(s.Task, s.Stage, le.kind, restarts, fmt.Sprintf("%s: %s: %v; restarting (%d/%d)", s.Stage, le.kind, le, restarts, r.e.StallRetries))
+			if created || orig.Resume {
+				s.restart = restartBrief(s.Task, le)
+			} else {
+				s = orig
+				s.SessionID = uuid.NewString()
+			}
+			continue
+		}
+		if errors.Is(err, errShareSpent) {
+			// The run used up its share of the flow's budget, which still
+			// has more: it continues its session with a new share (each
+			// share is at least minShare of the budget, so this ends).
+			if s.Task != "" {
+				r.progress(s.Task, s.Stage+": reached its share of the flow's budget; continuing in its session with a new share")
+			}
+			s.restart = shareBrief(s.Task)
+			continue
+		}
+		if err == nil && s.restart != "" && !orig.Resume && res.Class == ClassNoSession {
+			// The session the restart resumed was never stored: over again.
+			s = orig
+			s.SessionID = uuid.NewString()
+			created = false
+			continue
+		}
 		if err != nil || !res.Retryable() || n >= maxRateRetries {
 			return res, err
 		}
-		d := r.e.backoff(n + 1)
+		n++
+		d := r.e.backoff(n)
 		if s.Task != "" {
-			r.progress(s.Task, fmt.Sprintf("%s: %s (HTTP %d); retry %d/%d in %s", s.Stage, res.Class, res.APIErrorStatus, n+1, maxRateRetries, d))
+			r.progress(s.Task, fmt.Sprintf("%s: %s (HTTP %d); retry %d/%d in %s", s.Stage, res.Class, res.APIErrorStatus, n, maxRateRetries, d))
 		}
 		if err := sleepCtx(ctx, d); err != nil {
 			return res, err
 		}
-		if !s.Resume {
+		if !s.Resume && s.restart == "" {
 			s.SessionID = uuid.NewString()
 		}
 	}
@@ -380,17 +656,11 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 // work runs task id's worker (extra, when set, is the reviewer feedback
 // of a retry) and judges the result. It reports whether the task's work
 // succeeded; for a write task in a worktree the changes are committed on
-// the task branch. A write task whose work an earlier run finished
-// (Outcome.Stage worked: committed, then stopped before it was verified)
-// is not run again: it goes straight on to integrate and verify.
-func (r *run) work(ctx context.Context, id, extra string) bool {
+// the task branch. held is the worker slot the scheduler took for it
+// (nil = wait for one). A write task whose work an earlier run finished
+// (workedBefore) is not run again: the scheduler queues it to integrate.
+func (r *run) work(ctx context.Context, id, extra string, held *heldSlot) bool {
 	t := r.task(id)
-	if extra == "" && t.Kind == KindWrite {
-		if o, err := DecodeOutcome(t.ResultJSON); err == nil && o.Stage == OutcomeWorked && o.Result.OK {
-			r.setTask(ctx, id, TaskRunning, StageWork+": done by an earlier run; integrating", nil)
-			return true
-		}
-	}
 	resume := t.State == TaskRunning && t.SessionUUID != "" && extra == ""
 	// An approved task continues its session: the worker already did the
 	// work up to the denied call.
@@ -401,10 +671,6 @@ func (r *run) work(ctx context.Context, id, extra string) bool {
 		}
 	}
 
-	if t.Kind == KindWrite && r.inPlace {
-		r.writeMu.Lock()
-		defer r.writeMu.Unlock()
-	}
 	sid := t.SessionUUID
 	if !resume {
 		sid = uuid.NewString()
@@ -427,7 +693,7 @@ func (r *run) work(ctx context.Context, id, extra string) bool {
 	// later Run would try to --resume it).
 	var dir, brief string
 	var prepErr error
-	spec := workerSpec{Task: id, Stage: StageWork, Role: t.Role, Kind: t.Kind, SessionID: sid, Resume: resume}
+	spec := workerSpec{Task: id, Stage: StageWork, Role: t.Role, Kind: t.Kind, SessionID: sid, Resume: resume, Held: held}
 	spec.Start = func(s *workerSpec) error {
 		if dir == "" {
 			if dir, prepErr = r.workDir(ctx, id); prepErr != nil {
@@ -463,7 +729,8 @@ func (r *run) work(ctx context.Context, id, extra string) bool {
 		s.Dir, s.Brief = dir, brief
 		return nil
 	}
-	res, err := r.runWithRetry(ctx, spec)
+	wctx := r.workerCtx(ctx)
+	res, err := r.runWithRetry(wctx, spec)
 	if err == nil && prepErr == nil && spec.Resume && res.Class == ClassNoSession {
 		// The journal names a session claude never stored (the runner
 		// stopped while the worker was starting): start the task over in
@@ -477,7 +744,7 @@ func (r *run) work(ctx context.Context, id, extra string) bool {
 		}
 		brief = r.taskBrief(r.task(id), note)
 		spec.Resume, spec.SessionID = false, uuid.NewString()
-		res, err = r.runWithRetry(ctx, spec)
+		res, err = r.runWithRetry(wctx, spec)
 	}
 	switch {
 	case prepErr != nil:
@@ -494,24 +761,62 @@ func (r *run) work(ctx context.Context, id, extra string) bool {
 	return r.judgeWork(ctx, id, dir, res)
 }
 
+// workedBefore reports whether write task t's work is done (committed on
+// its task branch in a worktree) but not yet verified: a later run
+// integrates and verifies it without running its worker again.
+func workedBefore(t *store.FlowTask) bool {
+	if t.Kind != KindWrite {
+		return false
+	}
+	o, err := DecodeOutcome(t.ResultJSON)
+	return err == nil && o.Stage == OutcomeWorked && o.Result.OK
+}
+
 // workDir is the directory task id's worker runs in: its worktree (made
-// on first use) for a write task, the base checkout in place.
+// on first use) for a write task, the base checkout in place; for a read
+// task a snapshot of the flow branch (readsIntegrated), else the base
+// checkout.
 func (r *run) workDir(ctx context.Context, id string) (string, error) {
 	t := r.task(id)
 	switch {
+	case t.Kind != KindWrite && r.readsIntegrated(t):
+		// A snapshot of the flow branch as it is now: it holds every
+		// dependency (they are done, so merged).
+		tip, err := gitx.Rev(ctx, r.flow.Worktree, r.flow.Branch)
+		if err != nil {
+			return "", err
+		}
+		return r.snapshot(ctx, id, tip)
 	case t.Kind != KindWrite:
-		return r.readDir(t), nil
+		return r.flow.Cwd, nil
 	case r.inPlace:
 		return r.flow.Cwd, nil
 	}
 	return r.taskWorktree(ctx, id)
 }
 
+// workerCtx is the context of a task's worker or reviewer: ctx, also
+// cancelled when the budget stops the running workers (BudgetHard).
+func (r *run) workerCtx(ctx context.Context) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.workers != nil {
+		return r.workers
+	}
+	return ctx
+}
+
 // workStopped handles a worker that did not finish: a fatal error
-// elsewhere puts the task back to pending, a cancelled run leaves it
-// running (a later Run resumes it), anything else fails it.
+// elsewhere puts the task back to pending, a cancelled run or the budget
+// leaves it as it is (a running task resumes its session in a later Run,
+// a task that never started is skipped for the budget), anything else
+// fails it.
 func (r *run) workStopped(ctx context.Context, id string, err error) {
 	switch {
+	case errors.Is(err, errBudgetStop):
+		if r.task(id).State == TaskRunning {
+			r.progress(id, "stopped: "+err.Error()+"; it continues when the flow is resumed with a higher budget")
+		}
 	case r.fatalErr() != nil:
 		r.setTask(ctx, id, TaskPending, "stopped: "+firstLine(r.fatalErr().Error()), nil)
 	case r.parent.Err() != nil:
@@ -560,6 +865,9 @@ func (r *run) judgeWork(ctx context.Context, id, dir string, res Result) bool {
 		msg := res.Class + ": " + firstLine(res.Text)
 		if h := res.Hint(); h != "" {
 			msg += " (" + h + ")"
+		}
+		if res.Class == ClassStalled || res.Class == ClassTimeout || res.Class == ClassBudget {
+			out.Note = msg
 		}
 		r.setTask(ctx, id, TaskFailed, msg, func(t *store.FlowTask) { t.ResultJSON = outcomeJSON(out) })
 	}
@@ -694,24 +1002,59 @@ func (r *run) callPlanner(ctx context.Context, prompt string) (Result, error) {
 }
 
 func (r *run) plannerOnce(ctx context.Context, args []string) (Result, error) {
+	// Under BudgetHard the budget stops the planner too.
+	ctx = r.workerCtx(ctx)
 	release, err := r.acquire(ctx)
 	if err != nil {
 		return Result{}, err
 	}
 	defer release()
+	if r.budgetReason() != "" {
+		return Result{}, errBudgetStop
+	}
+	// Only the flow's budget caps the planner (not worker_budget_usd); it
+	// runs alone, so its share is all that is left.
+	grant, err := r.reserveBudget(ctx, 0)
+	if err != nil {
+		return Result{}, err
+	}
+	maxUSD := grant.usd
+	if maxUSD > 0 {
+		// Before the "--" that ends the options (plannerArgs).
+		n := len(args) - 2
+		args = append(slices.Clone(args[:n]), append([]string{"--max-budget-usd", strconv.FormatFloat(maxUSD, 'f', -1, 64)}, args[n:]...)...)
+	}
 	logf := openLog(r.logPath("", StagePlan))
 	if logf != nil {
 		defer logf.Close()
 	}
+	pctx := ctx
+	if t := r.e.PlannerTimeout; t > 0 {
+		var cancel context.CancelFunc
+		pctx, cancel = context.WithTimeoutCause(ctx, t, errPlannerTimeout)
+		defer cancel()
+	}
 	out := &capBuffer{max: maxPlannerOutput}
-	exit, stderr, err := r.execClaude(ctx, r.flow.Cwd, args, r.workerEnv("", StagePlan), &teeWriter{w: out, log: logf})
+	exit, stderr, err := r.execClaude(pctx, r.flow.Cwd, args, r.workerEnv("", StagePlan), &teeWriter{w: out, log: logf})
+	res := Classify(exit, out.Bytes(), stderr)
+	// The planner runs without session persistence: every call is new.
+	r.account(res, false, Usage{}, grant)
+	if errors.Is(err, errPlannerTimeout) && ctx.Err() == nil {
+		why := fmt.Sprintf("the planner did not finish within %s ([flow] planner_timeout)", r.e.PlannerTimeout)
+		r.liveEvent("", StagePlan, EventTimeout, 0, StagePlan+": "+why)
+		return Result{}, errors.New(why)
+	}
 	if err != nil {
 		return Result{}, err
 	}
-	res := Classify(exit, out.Bytes(), stderr)
-	r.addCost(res.CostUSD)
+	if grant.flowCap && res.Class == ClassBudget {
+		r.exhaustBudget(fmt.Sprintf("the planner reached the %s left of the flow's budget", FormatUSD(maxUSD)))
+		return Result{}, errBudgetStop
+	}
 	return res, nil
 }
+
+var errPlannerTimeout = errors.New("planner timeout")
 
 // stripFences removes a ```json fence around text.
 func stripFences(s string) string {

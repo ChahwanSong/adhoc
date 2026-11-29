@@ -34,12 +34,19 @@ const maxTailRead = 1 << 20
 func (a *app) formFlowNew(p paths.Paths, cfg config.Config) error {
 	d := form.FlowNewDefaults{Cwd: newFormDir(p), MaxPar: cfg.Flow.MaxPar, Model: cfg.Flow.Model}
 	return form.RunFlowNew(d, func(fp form.FlowNewParams) (string, error) {
+		// A config whose flow budget could not be read creates no flow
+		// (it would run without its ceiling).
+		cfg, err := a.loadFlowConfig(p, false)
+		if err != nil {
+			return "", err
+		}
 		_, j, closeStore, err := a.flowJournal()
 		if err != nil {
 			return "", err
 		}
 		defer closeStore()
-		o := flow.Options{MaxPar: fp.MaxPar, InPlace: fp.InPlace, Model: fp.Model}
+		o := flow.Options{MaxPar: fp.MaxPar, InPlace: fp.InPlace, Model: fp.Model,
+			BudgetUSD: cfg.Flow.BudgetUSD, BudgetTokens: cfg.Flow.BudgetTokens}
 		f, err := j.Create(context.Background(), fp.Goal, fp.Cwd, o)
 		if err != nil {
 			return "", err
@@ -158,7 +165,15 @@ func (a *app) flowAction(p paths.Paths, j *flow.Journal, verb, id, task string) 
 			return "flow " + id + " cancelled", nil
 		}}, nil
 	case "resume":
-		return form.FlowAction{Title: "Resume flow " + id, Lines: []string{head}, Run: func() (string, error) {
+		lines := []string{head}
+		if opts, _ := flow.ParseOptions(f.OptionsJSON); opts.Budgeted() {
+			lines = append(lines, "", "Spent: "+flow.SpendText(opts, flow.DecodeSpend(f.SpendJSON)))
+			if f.State == flow.FlowBudgetExhausted {
+				lines = append(lines, "The budget is exhausted: raise it from a terminal with",
+					"adhoc flow resume "+id+" --budget-usd N (or --budget-tokens N; 0 removes a ceiling).")
+			}
+		}
+		return form.FlowAction{Title: "Resume flow " + id, Lines: lines, Run: func() (string, error) {
 			if _, err := j.Resume(ctx, id); err != nil {
 				return "", err
 			}
@@ -199,6 +214,19 @@ func (a *app) flowAction(p paths.Paths, j *flow.Journal, verb, id, task string) 
 
 func stateText(s string) string { return strings.ReplaceAll(s, "_", " ") }
 
+// spendLine is the live view's line on what flow v spent and its
+// liveness events ("" before its first claude call without a budget).
+func spendLine(v flowView) string {
+	if v.Spend.Calls == 0 && !v.Options.Budgeted() {
+		return ""
+	}
+	line := "spent " + flow.SpendText(v.Options, flow.Spend{CostUSD: v.Spend.CostUSD, Usage: v.Spend.Usage})
+	if n := v.Spend.Stalls + v.Spend.Timeouts; n > 0 {
+		line += fmt.Sprintf(" · %d stall(s), %d timeout(s)", v.Spend.Stalls, v.Spend.Timeouts)
+	}
+	return line
+}
+
 // followFlowView runs the live view of flow id with task selected.
 func (a *app) followFlowView(p paths.Paths, cfg config.Config, j *flow.Journal, id, task string) error {
 	tail := &logTailer{dir: flow.LogDir(p.FlowsDir, id)}
@@ -211,7 +239,7 @@ func (a *app) followFlowView(p paths.Paths, cfg config.Config, j *flow.Journal, 
 				return flowview.Flow{}, err
 			}
 			f := flowview.Flow{ID: v.ID, State: v.State, Goal: v.Goal, Error: v.Error, Summary: v.Summary,
-				Done: v.Done, Total: v.Total, Running: v.Running}
+				Done: v.Done, Total: v.Total, Running: v.Running, Spend: spendLine(v)}
 			for _, t := range v.Tasks {
 				f.Tasks = append(f.Tasks, flowview.Task{ID: t.ID, Title: t.Title, Role: t.Role, Kind: t.Kind,
 					State: t.State, Detail: t.Detail, Attempt: t.Attempt})

@@ -506,7 +506,11 @@ func TestPromoteTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := h.journal()
-	for task, want := range map[string]string{"w": wwt, "r": f.Worktree, "plain": h.repo} {
+	// r depends on a write task: it ran in its snapshot of the flow branch.
+	if err := os.MkdirAll(SnapshotDir(f, "r"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for task, want := range map[string]string{"w": wwt, "r": SnapshotDir(f, "r"), "plain": h.repo} {
 		p, err := j.PromoteTarget(ctx, "pr", task)
 		if err != nil {
 			t.Fatalf("%s: %v", task, err)

@@ -3,9 +3,16 @@ package gitx
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
+
+// lockRetry are the waits before Merge tries again after finding the
+// index locked by another git command.
+var lockRetry = []time.Duration{100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second}
 
 // This file holds the git operations of the flow engine's integrate stage
 // (plan v0.8 Task 2): committing a worker's changes on its task branch and
@@ -88,10 +95,34 @@ func Merge(ctx context.Context, dir, branch, msg string) (conflicts []string, er
 	if strings.TrimSpace(msg) == "" {
 		return nil, errors.New("git merge: empty message")
 	}
-	_, mergeErr := run(ctx, dir, opts{timeout: LongTimeout},
-		"merge", "--no-ff", "--no-edit", "-m", msg, branch)
-	if mergeErr == nil {
-		return nil, nil
+	var mergeErr error
+	for try := 0; ; try++ {
+		_, mergeErr = run(ctx, dir, opts{timeout: LongTimeout},
+			"merge", "--no-ff", "--no-edit", "-m", msg, branch)
+		if mergeErr == nil {
+			return nil, nil
+		}
+		// Another git command (an editor's or a shell prompt's status)
+		// holding the index lock makes git refuse before it starts the
+		// merge: wait a moment and try again.
+		if msg := mergeErr.Error(); !strings.Contains(msg, "index.lock") && !strings.Contains(msg, "Unable to write index") {
+			break
+		}
+		// git may also have recorded the merge (MERGE_HEAD) before it
+		// failed to write the index: nothing of it is applied then, and
+		// it is forgotten (also on the last try: concluding it would
+		// record the branch as merged without its changes).
+		if op, err := InProgress(ctx, dir); err != nil || op != "" && ForgetEmptyMerge(ctx, dir) != nil {
+			break
+		}
+		if try >= len(lockRetry) {
+			return nil, fmt.Errorf("git merge: the index.lock of %s is held by another process; remove it if it is stale: %w", dir, mergeErr)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, mergeErr
+		case <-time.After(lockRetry[try]):
+		}
 	}
 	if ctx.Err() != nil || errors.Is(mergeErr, context.DeadlineExceeded) {
 		return nil, mergeErr
@@ -158,6 +189,91 @@ func ConcludeMerge(ctx context.Context, dir, msg string) error {
 	}
 	_, err = run(ctx, dir, opts{timeout: LongTimeout, stdin: msg}, "commit", "--no-edit", "--file=-")
 	return err
+}
+
+// ForgetEmptyMerge forgets (`git merge --quit`) a merge in progress in dir
+// that has applied nothing: MERGE_HEAD is not in HEAD's history, and the
+// index and the work tree match HEAD with no untracked file. git leaves
+// such a merge when it cannot write the index (another git command holds
+// index.lock); concluding it would record the branch as merged without
+// its changes. It refuses (an error) any other state.
+func ForgetEmptyMerge(ctx context.Context, dir string) error {
+	op, err := InProgress(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if op != "merging" {
+		return errors.New("git merge: no merge in progress")
+	}
+	head, err := Rev(ctx, dir, "MERGE_HEAD")
+	if err != nil {
+		return err
+	}
+	if ok, err := IsAncestor(ctx, dir, head, "HEAD"); err != nil || ok {
+		return errors.Join(errors.New("git merge: MERGE_HEAD is already committed"), err)
+	}
+	for _, args := range [][]string{{"diff", "--quiet", "--cached", "HEAD", "--"}, {"diff", "--quiet", "--", "."}} {
+		if _, err := run(ctx, dir, opts{readOnly: true}, args...); err != nil {
+			return fmt.Errorf("git merge: the merge in progress has changes: %w", err)
+		}
+	}
+	out, err := run(ctx, dir, opts{readOnly: true}, "status", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(out) != "" {
+		return errors.New("git merge: the merge in progress left files in the work tree")
+	}
+	_, err = run(ctx, dir, opts{}, "merge", "--quit")
+	return err
+}
+
+// ForgetConcludedMerge clears the merge state (MERGE_HEAD, MERGE_MSG,
+// MERGE_MODE, AUTO_MERGE) that a merge left in dir after it had already
+// committed: git merge killed between its commit and its cleanup (by
+// SIGPIPE once the process that read its output died) leaves HEAD at the
+// merge commit with MERGE_HEAD still there, and concluding it again would
+// make a second merge commit. It refuses unless MERGE_HEAD is in HEAD's
+// history and the index and the tracked files match HEAD.
+func ForgetConcludedMerge(ctx context.Context, dir string) error {
+	op, err := InProgress(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if op != "merging" {
+		return errors.New("git merge: no merge in progress")
+	}
+	head, err := Rev(ctx, dir, "MERGE_HEAD")
+	if err != nil {
+		return err
+	}
+	if ok, err := IsAncestor(ctx, dir, head, "HEAD"); err != nil || !ok {
+		return errors.Join(errors.New("git merge: MERGE_HEAD is not committed yet"), err)
+	}
+	for _, args := range [][]string{{"diff", "--quiet", "--cached", "HEAD", "--"}, {"diff", "--quiet", "--", "."}} {
+		if _, err := run(ctx, dir, opts{readOnly: true}, args...); err != nil {
+			return fmt.Errorf("git merge: the merge left changes besides its commit: %w", err)
+		}
+	}
+	names := []string{"MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"}
+	args := []string{"rev-parse", "--path-format=absolute"}
+	for _, n := range names {
+		args = append(args, "--git-path", n)
+	}
+	out, err := run(ctx, dir, opts{readOnly: true}, args...)
+	if err != nil {
+		return err
+	}
+	paths := strings.Split(out, "\n")
+	if len(paths) != len(names) {
+		return fmt.Errorf("git rev-parse --git-path: %d paths for %d names", len(paths), len(names))
+	}
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // DiffRange returns the uncolored diff between two commits (capped at

@@ -23,10 +23,39 @@ package flow
 //	                       (nothing while $FLOWFAKE_DIR/no-hang exists)
 //	hang                   write pid-<task>-<stage>.pid and sleep 60 s
 //	                       (nothing while $FLOWFAKE_DIR/no-hang exists)
+//	hang-silent            print nothing more and sleep 60 s (a stall)
+//	hang-silent-once       the same, only on the first call for task+stage
+//	tick <ms>              print a status line every ms for 60 s (busy, never
+//	                       stalled)
+//	cost <usd>             this call's cost (default 0.001); like claude, the
+//	                       result reports the session's total so far
+//	tokens <n>             this call's usage: n input tokens (default: 10
+//	                       input, 5 output, 85 cache read)
+//	assistant-tokens <n>   print an assistant message whose usage is n
+//	                       input tokens
+//	linger <ms>            after printing the result, wait ms before exiting
+//	hang-before-init <n>   on the n-th call for task+stage, print nothing
+//	                       (not even init) and sleep 60 s
+//	seen <path>            append {task, stage, cwd, markers} to
+//	                       $FLOWFAKE_DIR/seen.jsonl: whether path (relative
+//	                       to the cwd) holds conflict markers right now
+//	status-loop <ms>       run `git status` in the cwd over and over for ms
+//	                       (it takes the index lock to refresh the index)
+//	spawn-setsid-hang      start `sleep 60` in a session of its own (as
+//	                       claude's Bash tool does), write its pid to
+//	                       setsid-<task>.pid, then print nothing for 60 s
+//
+// --max-budget-usd X is honored like claude: a call whose cost is above X
+// ends with an error_max_budget_usd result costing X plus 1%.
+//
+// Every call also appends {task, stage, session, resume} to
+// $FLOWFAKE_DIR/starts.jsonl as it starts (a call stopped by a signal never
+// reaches calls.jsonl).
 //
 // With $FLOWFAKE_DIR/strict-resume present, --resume of a session no
 // earlier --session-id call created fails like claude ("No conversation
-// found with session ID"). The init event lists the plugins named in
+// found with session ID"). With $FLOWFAKE_DIR/resume-replays present, a
+// --resume also acts on the directives of the session's first prompt. The init event lists the plugins named in
 // $FLOWFAKE_PLUGINS (comma-separated); with $FLOWFAKE_DIR/no-init present
 // no init event is printed.
 //
@@ -37,7 +66,8 @@ package flow
 // $FLOWFAKE_DIR/planner-deny present its result also reports a Read
 // permission denial (and a plan file "NOPLAN" then gives no plan). The
 // resolver stage removes conflict marker lines (keeping both sides)
-// unless $FLOWFAKE_DIR/resolve-give-up exists; the synthesize stage
+// unless $FLOWFAKE_DIR/resolve-give-up exists, after sleeping the
+// milliseconds in $FLOWFAKE_DIR/resolve-sleep-ms if present; the synthesize stage
 // writes report.html.
 
 import (
@@ -68,6 +98,11 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv("FLOWRUNNER_MODE") == "1" {
 		os.Exit(runnerMain())
+	}
+	if ms, err := strconv.Atoi(os.Getenv("FLOWSLEEP_MS")); err == nil {
+		// A stand-in for a long git command (TestRunWaitsForOrphanGit).
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+		os.Exit(0)
 	}
 	os.Exit(runTests(m))
 }
@@ -109,6 +144,17 @@ type call struct {
 	Resume    bool     `json:"resume"`
 	Start     int64    `json:"start"`
 	End       int64    `json:"end"`
+	NoSession bool     `json:"noSession,omitempty"` // a --resume refused (strict-resume)
+	MaxBudget float64  `json:"maxBudget,omitempty"` // --max-budget-usd
+}
+
+// seenEntry is one line of $FLOWFAKE_DIR/seen.jsonl (the seen directive).
+type seenEntry struct {
+	Task    string `json:"task"`
+	Stage   string `json:"stage"`
+	Cwd     string `json:"cwd"`
+	Markers bool   `json:"markers"`
+	At      int64  `json:"at"`
 }
 
 func fakeMain() int {
@@ -136,24 +182,36 @@ func fakeMain() int {
 			c.Session, c.Resume = next(), true
 		case "--json-schema":
 			schema = next()
+		case "--max-budget-usd":
+			c.MaxBudget, _ = strconv.ParseFloat(next(), 64)
 		case "--":
 			c.Prompt = strings.Join(args[i+1:], " ")
 			i = len(args)
 		}
 	}
+	appendJSON(filepath.Join(dir, "starts.jsonl"), call{Task: c.Task, Stage: c.Stage, Session: c.Session, Resume: c.Resume, Start: c.Start})
 	defer func() {
 		c.End = time.Now().UnixNano()
-		b, _ := json.Marshal(c)
-		f, err := os.OpenFile(filepath.Join(dir, "calls.jsonl"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-		if err == nil {
-			f.Write(append(b, '\n'))
-			f.Close()
-		}
+		appendJSON(filepath.Join(dir, "calls.jsonl"), c)
 	}()
 	if outFmt == "json" {
+		if b, err := os.ReadFile(filepath.Join(dir, "planner-sleep-ms")); err == nil {
+			ms, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+		}
 		return fakePlanner(dir)
 	}
 	return fakeWorker(dir, &c, schema)
+}
+
+// appendJSON appends v as one line to the file at path.
+func appendJSON(path string, v any) {
+	b, _ := json.Marshal(v)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err == nil {
+		f.Write(append(b, '\n'))
+		f.Close()
+	}
 }
 
 func stdinIsDevNull() bool {
@@ -197,7 +255,7 @@ func fakePlanner(dir string) int {
 		return 1
 	}
 	res := map[string]any{"type": "result", "subtype": "success", "is_error": false, "terminal_reason": "completed",
-		"session_id": sid, "total_cost_usd": 0.002, "result": string(data)}
+		"session_id": sid, "total_cost_usd": 0.002, "result": string(data), "usage": map[string]any{"input_tokens": 50}}
 	if json.Valid(data) {
 		res["structured_output"] = json.RawMessage(data)
 	}
@@ -223,14 +281,32 @@ func fakeWorker(dir string, c *call, schema string) int {
 	sessions := filepath.Join(dir, "sessions")
 	if _, err := os.Stat(filepath.Join(dir, "strict-resume")); err == nil && c.Resume {
 		if _, err := os.Stat(filepath.Join(sessions, sid)); err != nil {
+			c.NoSession = true
 			printJSON(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": uuid.NewString(),
 				"errors": []string{"No conversation found with session ID: " + sid}})
 			return 1
 		}
 	}
 	os.MkdirAll(sessions, 0o700)
-	os.WriteFile(filepath.Join(sessions, sid), nil, 0o600)
+	// A session remembers its first prompt: with resume-replays present,
+	// a --resume acts on that prompt's directives again (a real claude
+	// would carry on with the task it was given).
+	session := filepath.Join(sessions, sid)
+	if prev, err := os.ReadFile(session); err == nil && c.Resume {
+		if _, err := os.Stat(filepath.Join(dir, "resume-replays")); err == nil {
+			c.Prompt = string(prev) + "\n" + c.Prompt
+		}
+	} else {
+		os.WriteFile(session, []byte(c.Prompt), 0o600)
+	}
 	printJSON(map[string]any{"type": "system", "subtype": "hook_started", "hook_event": "SessionStart"})
+	nth := counter(dir, "calls-"+c.Task+"-"+c.Stage)
+	for _, line := range strings.Split(c.Prompt, "\n") {
+		f := strings.Fields(strings.TrimSpace(line))
+		if len(f) == 4 && f[0] == "FAKE" && (f[1] == c.Stage || f[1] == "*") && f[2] == "hang-before-init" && f[3] == strconv.Itoa(nth) {
+			time.Sleep(60 * time.Second)
+		}
+	}
 	var plugins []map[string]any
 	for _, name := range strings.Split(os.Getenv("FLOWFAKE_PLUGINS"), ",") {
 		if name != "" {
@@ -245,6 +321,9 @@ func fakeWorker(dir string, c *call, schema string) int {
 	var denials []map[string]any
 	status := 0
 	verdict := map[string]any{"verdict": "pass", "issues": []string{}}
+	cost := 0.001
+	var linger time.Duration
+	usage := map[string]any{"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 85}
 	for _, line := range strings.Split(c.Prompt, "\n") {
 		f := strings.Fields(strings.TrimSpace(line))
 		if len(f) < 3 || f[0] != "FAKE" || (f[1] != c.Stage && f[1] != "*") {
@@ -287,6 +366,52 @@ func fakeWorker(dir string, c *call, schema string) int {
 			}
 		case "say":
 			text = rest
+		case "linger":
+			ms, _ := strconv.Atoi(rest)
+			linger = time.Duration(ms) * time.Millisecond
+		case "seen":
+			data, err := os.ReadFile(rest)
+			appendJSON(filepath.Join(dir, "seen.jsonl"), seenEntry{Task: c.Task, Stage: c.Stage, Cwd: c.Cwd,
+				Markers: err == nil && hasMarkers(data), At: time.Now().UnixNano()})
+		case "status-loop":
+			ms, _ := strconv.Atoi(rest)
+			for end := time.Now().Add(time.Duration(ms) * time.Millisecond); time.Now().Before(end); {
+				if out, err := exec.Command("git", "status").CombinedOutput(); err != nil {
+					appendJSON(filepath.Join(dir, "status-errors.jsonl"), map[string]string{"task": c.Task, "err": err.Error(), "out": string(out)})
+				}
+			}
+		case "spawn-setsid-hang":
+			child := exec.Command("sleep", "60")
+			child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err := child.Start(); err != nil {
+				return 2
+			}
+			os.WriteFile(filepath.Join(dir, "setsid-"+c.Task+".pid"), []byte(strconv.Itoa(child.Process.Pid)), 0o600)
+			time.Sleep(60 * time.Second)
+		case "cost":
+			cost, _ = strconv.ParseFloat(rest, 64)
+		case "tokens":
+			n, _ := strconv.Atoi(rest)
+			usage = map[string]any{"input_tokens": n}
+		case "assistant-tokens":
+			n, _ := strconv.Atoi(rest)
+			printJSON(map[string]any{"type": "assistant", "session_id": sid, "message": map[string]any{
+				"id": "msg_" + uuid.NewString(), "content": []map[string]any{{"type": "text", "text": "working"}},
+				"usage": map[string]any{"input_tokens": n}}})
+		case "hang-silent", "hang-silent-once":
+			if _, err := os.Stat(filepath.Join(dir, "no-hang")); err == nil {
+				continue
+			}
+			if op == "hang-silent-once" && counter(dir, "hangonce-"+c.Task+"-"+c.Stage) > 1 {
+				continue
+			}
+			time.Sleep(60 * time.Second)
+		case "tick":
+			ms, _ := strconv.Atoi(rest)
+			for end := time.Now().Add(60 * time.Second); time.Now().Before(end); {
+				printJSON(map[string]any{"type": "system", "subtype": "status", "status": "requesting"})
+				time.Sleep(time.Duration(max(ms, 1)) * time.Millisecond)
+			}
 		case "fail":
 			verdict = map[string]any{"verdict": "fail", "issues": []string{rest}}
 		case "fail-once":
@@ -314,17 +439,39 @@ func fakeWorker(dir string, c *call, schema string) int {
 	}
 	switch c.Stage {
 	case StageResolve:
+		if b, err := os.ReadFile(filepath.Join(dir, "resolve-sleep-ms")); err == nil {
+			ms, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+		}
 		if _, err := os.Stat(filepath.Join(dir, "resolve-give-up")); err != nil {
 			unionResolve(".")
 		}
 	case StageSynthesize:
 		os.WriteFile(ReportFile, []byte("<html><body>report</body></html>\n"), 0o644)
 	}
-	res := map[string]any{"type": "result", "subtype": "success", "session_id": sid, "total_cost_usd": 0.001,
-		"result": text, "permission_denials": denials}
+	overBudget := c.MaxBudget > 0 && cost > c.MaxBudget
+	if overBudget {
+		cost = c.MaxBudget * 1.01
+	}
+	// Like claude, total_cost_usd is the session's: a --resume adds to it.
+	total := cost
+	if b, err := os.ReadFile(session + ".cost"); err == nil && c.Resume {
+		prev, _ := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+		total += prev
+	}
+	os.WriteFile(session+".cost", []byte(strconv.FormatFloat(total, 'f', -1, 64)), 0o600)
+	res := map[string]any{"type": "result", "subtype": "success", "session_id": sid, "total_cost_usd": total,
+		"result": text, "permission_denials": denials, "usage": usage}
 	if status != 0 {
 		res["is_error"], res["api_error_status"], res["terminal_reason"] = true, status, "api_error"
 		res["result"] = fmt.Sprintf("API Error: %d", status)
+		printJSON(res)
+		return 1
+	}
+	if overBudget {
+		res["is_error"], res["subtype"] = true, "error_max_budget_usd"
+		res["errors"] = []string{"Reached maximum budget"}
+		delete(res, "result")
 		printJSON(res)
 		return 1
 	}
@@ -333,6 +480,7 @@ func fakeWorker(dir string, c *call, schema string) int {
 		res["structured_output"] = verdict
 	}
 	printJSON(res)
+	time.Sleep(linger)
 	return 0
 }
 
@@ -381,7 +529,10 @@ func newFake(t *testing.T) *fake {
 			t.Fatal(err)
 		}
 	}
-	script := fmt.Sprintf("#!/bin/sh\nFLOWFAKE_MODE=1 FLOWFAKE_DIR=%s exec %s \"$@\"\n", shq(f.dir), shq(exe))
+	// GORACE: under -race, the fake would linger 1 s after its call is
+	// logged (the race runtime's exit delay), a window in which a stopped
+	// runner loses a result the log already shows.
+	script := fmt.Sprintf("#!/bin/sh\nGORACE=atexit_sleep_ms=0 FLOWFAKE_MODE=1 FLOWFAKE_DIR=%s exec %s \"$@\"\n", shq(f.dir), shq(exe))
 	if err := os.WriteFile(f.claude, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

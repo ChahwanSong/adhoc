@@ -292,21 +292,29 @@ Usage:
                                       reconnect prompt closes it too
   adhoc flow new "<goal>" [--cwd D] [--max-par N] [--in-place]
                  [--allow-remote] [--yolo] [--model M] [--report]
+                 [--verify CMD] [--budget-usd X] [--budget-tokens N]
+                 [--budget-hard]
                                       run a multi-agent flow: plan, parallel
                                       headless workers (write tasks in their
                                       own worktrees), integrate on branch
                                       adhoc/flow-<id>, review, summary; it
                                       runs in a hidden window and survives
-                                      the terminal and reboots
+                                      the terminal and reboots; once its
+                                      budget is spent no new worker starts
+                                      (--budget-hard also stops running ones)
   adhoc flow list [--json]            list flows (* = runner active)
   adhoc flow show <id> [--json] [--follow] [--task T]
                                       a flow's tasks and summary; --follow on
                                       a terminal is the live view (tasks and
                                       the selected task's log; j/k, q)
   adhoc flow logs <id> [task] [--raw] the workers' logs
-  adhoc flow resume <id>              run a stopped flow again: done tasks
+  adhoc flow resume <id> [--budget-usd X] [--budget-tokens N]
+                                      run a stopped flow again: done tasks
                                       are kept, interrupted ones continue
-                                      their sessions, failed ones start over
+                                      their sessions, failed ones start over;
+                                      a budget flag replaces that ceiling
+                                      (0 = none), needed after
+                                      budget_exhausted
   adhoc flow cancel <id> [--grace 5s] stop a flow and its workers
   adhoc flow approve <id> <task> [--rule RULE]...
                                       allow a task's denied tool calls for
@@ -371,6 +379,25 @@ func (a *app) loadConfig(p paths.Paths) config.Config {
 	}
 	remote.ConfigureVendors(cfg.Remote.Vendors)
 	return cfg
+}
+
+// loadFlowConfig loads the config for creating a flow. Like loadConfig it
+// falls back to the defaults when the file does not load, but not when the
+// file sets (or may set) a flow budget: the flow would get no ceiling, and
+// its budget is fixed at creation. explicit says the caller has both
+// budgets from flags, so the file's do not matter.
+func (a *app) loadFlowConfig(p paths.Paths, explicit bool) (config.Config, error) {
+	cfg, err := config.Load(p.ConfigFile)
+	remote.ConfigureVendors(cfg.Remote.Vendors)
+	if err == nil {
+		return cfg, nil
+	}
+	if !explicit && config.SetsFlowBudget(p.ConfigFile) {
+		return cfg, fmt.Errorf("%v; no flow is created: the file sets a flow budget that could not be read; "+
+			"fix the file, or give both --budget-usd and --budget-tokens", err)
+	}
+	fmt.Fprintf(a.stderr, "adhoc: warning: %v (using defaults)\n", err)
+	return cfg, nil
 }
 
 // dial connects to the daemon RPC socket.

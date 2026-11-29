@@ -130,7 +130,7 @@ func (fv *flowViews) observeLocked(id, state string, fresh bool) bool {
 // flowNotable reports the flow states that notify.
 func flowNotable(state string) bool {
 	switch state {
-	case flow.FlowDone, flow.FlowFailed, flow.FlowNeedsApproval:
+	case flow.FlowDone, flow.FlowFailed, flow.FlowNeedsApproval, flow.FlowBudgetExhausted:
 		return true
 	}
 	return false
@@ -141,6 +141,8 @@ func flowViewsEqual(a, b []rpc.FlowView) bool {
 		return x.ID == y.ID && x.Goal == y.Goal && x.Cwd == y.Cwd && x.State == y.State && x.Detail == y.Detail &&
 			x.Error == y.Error && x.Done == y.Done && x.Total == y.Total && x.Running == y.Running &&
 			x.Created.Equal(y.Created) && x.Updated.Equal(y.Updated) &&
+			x.CostUSD == y.CostUSD && x.Tokens == y.Tokens && x.BudgetUSD == y.BudgetUSD && x.BudgetTokens == y.BudgetTokens &&
+			x.Stalls == y.Stalls && x.Timeouts == y.Timeouts &&
 			slices.EqualFunc(x.Tasks, y.Tasks, func(s, t rpc.FlowTaskView) bool {
 				return s.ID == t.ID && s.Title == t.Title && s.Role == t.Role && s.Kind == t.Kind && s.State == t.State &&
 					s.Attempt == t.Attempt && s.Detail == t.Detail && s.Started.Equal(t.Started) && s.Ended.Equal(t.Ended) &&
@@ -245,6 +247,10 @@ func (d *Daemon) readFlowViews(ctx context.Context) ([]rpc.FlowView, error) {
 			Error: clipDetailTo(f.Error, maxFlowViewText), Done: done, Total: total,
 			Running: j.RunnerActive(f.ID), Created: f.CreatedAt, Updated: f.UpdatedAt,
 		}
+		opts, _ := flow.ParseOptions(f.OptionsJSON)
+		s := flow.DecodeSpend(f.SpendJSON)
+		v.CostUSD, v.Tokens, v.BudgetUSD, v.BudgetTokens = s.CostUSD, s.Tokens(), opts.BudgetUSD, opts.BudgetTokens
+		v.Stalls, v.Timeouts = s.Stalls, s.Timeouts
 		for i, t := range tasks {
 			if i == maxFlowViewTasks {
 				break
@@ -310,6 +316,10 @@ func (d *Daemon) queueFlowNote(id, state, goal, body string) {
 		kind = notify.KindFlowFailed
 	case flow.FlowNeedsApproval:
 		kind = notify.KindFlowApproval
+	case flow.FlowBudgetExhausted:
+		kind = notify.KindFlowBudget
+	case flow.EventStalled, flow.EventTimeout:
+		kind = notify.KindFlowStalled
 	}
 	title := "adhoc flow " + id
 	if g := oneLine(goal); g != "" {
@@ -333,11 +343,20 @@ func flowNoteBody(v rpc.FlowView) string {
 			}
 		}
 		return "a task waits for approval"
+	case flow.FlowBudgetExhausted:
+		return clipBytes(fmt.Sprintf("budget exhausted (%s): %d/%d tasks done; resume with a higher budget",
+			flowSpendText(v), v.Done, v.Total), maxNoteBody)
 	}
 	if e := oneLine(v.Error); e != "" {
 		return clipBytes("failed: "+e, maxNoteBody)
 	}
 	return "failed"
+}
+
+// flowSpendText is what flow v spent against its budget.
+func flowSpendText(v rpc.FlowView) string {
+	o := flow.Options{BudgetUSD: v.BudgetUSD, BudgetTokens: v.BudgetTokens}
+	return flow.SpendText(o, flow.Spend{CostUSD: v.CostUSD, Usage: flow.Usage{Input: v.Tokens}})
 }
 
 // liveFlowNoteBody is the body of a notification for a flow state its

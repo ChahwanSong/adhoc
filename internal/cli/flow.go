@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -114,7 +115,8 @@ func (a *app) reportStart(id string, res rpc.FlowStartResult) {
 }
 
 // flowNew handles `flow new "<goal>" [--cwd D] [--max-par N] [--in-place]
-// [--allow-remote] [--yolo] [--model M] [--report] [--verify CMD]`.
+// [--allow-remote] [--yolo] [--model M] [--report] [--verify CMD]
+// [--budget-usd X] [--budget-tokens N] [--budget-hard]`.
 func (a *app) flowNew(args []string) error {
 	fs := flag.NewFlagSet("flow new", flag.ContinueOnError)
 	cwd := fs.String("cwd", "", "directory the flow works in (default: current)")
@@ -125,8 +127,14 @@ func (a *app) flowNew(args []string) error {
 	model := fs.String("model", "", "model of the planner and the workers")
 	report := fs.Bool("report", false, "write an HTML report at the end")
 	verify := fs.String("verify", "", "shell command run on the merged result after each integrate, e.g. 'go test ./...' (default: config flow.verify)")
+	budgetUSD := fs.Float64("budget-usd", 0, "cost ceiling of the flow in USD; no new worker starts once reached (default: config flow.budget_usd; 0 = none)")
+	budgetTokens := fs.Int64("budget-tokens", 0, "token ceiling of the flow, cache reads and writes included: even a trivial claude call counts about 30k tokens (default: config flow.budget_tokens; 0 = none)")
+	budgetHard := fs.Bool("budget-hard", false, "also stop the running claude calls when a ceiling is reached (they resume after the budget is raised)")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
+		return err
+	}
+	if err := checkBudgetFlags(*budgetUSD, *budgetTokens, "flow new"); err != nil {
 		return err
 	}
 	goal := strings.TrimSpace(strings.Join(pos, " "))
@@ -154,7 +162,25 @@ func (a *app) flowNew(args []string) error {
 	}
 	defer closeStore()
 	o := flow.Options{MaxPar: *maxPar, InPlace: *inPlace, AllowRemote: *allowRemote, Yolo: *yolo,
-		Model: strings.TrimSpace(*model), Report: *report, Verify: strings.TrimSpace(*verify)}
+		Model: strings.TrimSpace(*model), Report: *report, Verify: strings.TrimSpace(*verify), BudgetHard: *budgetHard}
+	// The budget is fixed when the flow is created (a later config change
+	// does not move it): the flags, else the config defaults.
+	set := map[string]bool{}
+	fs.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
+	cfg, err := a.loadFlowConfig(p, set["budget-usd"] && set["budget-tokens"])
+	if err != nil {
+		return err
+	}
+	o.BudgetUSD, o.BudgetTokens = cfg.Flow.BudgetUSD, cfg.Flow.BudgetTokens
+	if set["budget-usd"] {
+		o.BudgetUSD = *budgetUSD
+	}
+	if set["budget-tokens"] {
+		o.BudgetTokens = *budgetTokens
+	}
+	if o.BudgetHard && !o.Budgeted() {
+		fmt.Fprintln(a.stderr, "adhoc: warning: --budget-hard has no effect without a budget (--budget-usd, --budget-tokens or config flow.budget_*)")
+	}
 	f, err := j.Create(context.Background(), goal, dir, o)
 	if err != nil {
 		return err
@@ -266,8 +292,26 @@ type flowView struct {
 	Notes      string         `json:"notes,omitempty"`
 	Summary    string         `json:"summary,omitempty"`
 	Options    flow.Options   `json:"options"`
+	Spend      flowSpendView  `json:"spend"`
 	Tasks      []flowTaskView `json:"tasks"`
 }
+
+// flowSpendView is what a flow's claude calls spent, against its budget,
+// and its liveness events (stalled or timed-out workers).
+type flowSpendView struct {
+	CostUSD      float64          `json:"costUsd"`
+	Tokens       int64            `json:"tokens"`
+	Usage        flow.Usage       `json:"usage"`
+	Calls        int              `json:"calls"`
+	BudgetUSD    float64          `json:"budgetUsd,omitempty"`
+	BudgetTokens int64            `json:"budgetTokens,omitempty"`
+	Stalls       int              `json:"stalls,omitempty"`
+	Timeouts     int              `json:"timeouts,omitempty"`
+	Events       []flow.LiveEvent `json:"events,omitempty"`
+}
+
+// maxShownLiveEvents is how many liveness events `flow show` lists.
+const maxShownLiveEvents = 5
 
 type flowTaskView struct {
 	ID          string        `json:"id"`
@@ -311,6 +355,9 @@ func loadFlowView(ctx context.Context, j *flow.Journal, id string) (flowView, er
 		BaseBranch: f.BaseBranch, Branch: f.Branch, Notes: f.Notes, Summary: f.Summary, Options: opts,
 		Tasks: []flowTaskView{},
 	}
+	s := flow.DecodeSpend(f.SpendJSON)
+	v.Spend = flowSpendView{CostUSD: s.CostUSD, Tokens: s.Tokens(), Usage: s.Usage, Calls: s.Calls,
+		BudgetUSD: opts.BudgetUSD, BudgetTokens: opts.BudgetTokens, Stalls: s.Stalls, Timeouts: s.Timeouts, Events: s.Events}
 	for _, t := range tasks {
 		o, _ := flow.DecodeOutcome(t.ResultJSON)
 		tv := flowTaskView{ID: t.ID, Title: t.Title, Role: t.Role, Kind: t.Kind, Deps: t.Deps, State: t.State,
@@ -417,6 +464,21 @@ func (a *app) writeFlow(v flowView) {
 	if s := optionsText(v.Options); s != "" {
 		fmt.Fprintf(w, "Options: %s\n", s)
 	}
+	if v.Spend.Calls > 0 || v.Options.Budgeted() {
+		s := flow.Spend{CostUSD: v.Spend.CostUSD, Usage: v.Spend.Usage}
+		fmt.Fprintf(w, "Spent: %s (%d claude calls)\n", flow.SpendText(v.Options, s), v.Spend.Calls)
+	}
+	if v.Spend.Stalls+v.Spend.Timeouts > 0 {
+		fmt.Fprintf(w, "Liveness: %d stall(s), %d timeout(s)\n", v.Spend.Stalls, v.Spend.Timeouts)
+		evs := v.Spend.Events[max(0, len(v.Spend.Events)-maxShownLiveEvents):]
+		for _, e := range evs {
+			who := e.Task
+			if who == "" {
+				who = "(flow)"
+			}
+			fmt.Fprintf(w, "  %s %s %s\n", e.At.Local().Format("15:04:05"), oneLine(who), clipRunes(oneLine(e.Detail), 120))
+		}
+	}
 	if v.Error != "" {
 		fmt.Fprintf(w, "Error: %s\n", cleanErrorText(v.Error))
 	}
@@ -467,6 +529,9 @@ func optionsText(o flow.Options) string {
 	}
 	if o.Report {
 		parts = append(parts, "report")
+	}
+	if o.BudgetHard && o.Budgeted() {
+		parts = append(parts, "budget-hard")
 	}
 	if len(o.Allow) > 0 {
 		parts = append(parts, "allowed "+oneLine(strings.Join(o.Allow, ", ")))
@@ -638,21 +703,48 @@ func (a *app) writeResult(res flow.Result) {
 	}
 }
 
-// flowResume handles `flow resume <id>`.
+// checkBudgetFlags rejects negative or non-finite budget flags.
+func checkBudgetFlags(usd float64, tokens int64, cmd string) error {
+	if usd < 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
+		return usagef("%s: --budget-usd must be a cost of 0 or more", cmd)
+	}
+	if tokens < 0 {
+		return usagef("%s: --budget-tokens must be 0 or more", cmd)
+	}
+	return nil
+}
+
+// flowResume handles `flow resume <id> [--budget-usd X] [--budget-tokens
+// N]`: a given budget flag replaces that ceiling (0 removes it).
 func (a *app) flowResume(args []string) error {
-	pos, err := parseFlags(flag.NewFlagSet("flow resume", flag.ContinueOnError), args)
+	fs := flag.NewFlagSet("flow resume", flag.ContinueOnError)
+	budgetUSD := fs.Float64("budget-usd", 0, "new cost ceiling in USD (0 = none)")
+	budgetTokens := fs.Int64("budget-tokens", 0, "new token ceiling (0 = none)")
+	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 {
 		return usagef("flow resume: want <id>")
 	}
+	if err := checkBudgetFlags(*budgetUSD, *budgetTokens, "flow resume"); err != nil {
+		return err
+	}
+	var change flow.BudgetChange
+	fs.Visit(func(fl *flag.Flag) {
+		switch fl.Name {
+		case "budget-usd":
+			change.USD = budgetUSD
+		case "budget-tokens":
+			change.Tokens = budgetTokens
+		}
+	})
 	p, j, closeStore, err := a.flowJournal()
 	if err != nil {
 		return err
 	}
 	defer closeStore()
-	f, err := j.Resume(context.Background(), pos[0])
+	f, err := j.ResumeWith(context.Background(), pos[0], change)
 	if errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("no flow %q (see 'adhoc flow list')", pos[0])
 	}
@@ -831,6 +923,12 @@ func (a *app) flowRun(args []string) error {
 		SlotDir:       p.FlowSlotsDir,
 		Env:           env,
 		RequirePlugin: plugin.Name,
+
+		WorkerBudgetUSD: cfg.Flow.WorkerBudgetUSD,
+		WorkerTimeout:   cfg.Flow.WorkerTimeout,
+		StallTimeout:    cfg.Flow.StallTimeout,
+		StallRetries:    cfg.Flow.StallRetries,
+		PlannerTimeout:  cfg.Flow.PlannerTimeout,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stop()
@@ -910,7 +1008,7 @@ func (f *flowForwarder) loop(events <-chan flow.Update) {
 		line := fmt.Sprintf("%s %-20s %-14s %s", u.At.Local().Format("15:04:05"), clipRunes(oneLine(who), 20), u.State, clipRunes(oneLine(u.Detail), 160))
 		fmt.Fprintln(f.out, strings.TrimRight(line, " "))
 		select {
-		case f.queue <- rpc.FlowUpdateParams{FlowID: u.FlowID, TaskID: u.TaskID, State: u.State, Detail: u.Detail, At: u.At}:
+		case f.queue <- rpc.FlowUpdateParams{FlowID: u.FlowID, TaskID: u.TaskID, State: u.State, Detail: u.Detail, At: u.At, Event: u.Event}:
 		default:
 		}
 	}

@@ -151,6 +151,15 @@ func (d *Daemon) flowUpdate(p rpc.FlowUpdateParams) error {
 	if p.TaskID == "" && d.flows.observe(p.FlowID, p.State) {
 		d.queueFlowNote(p.FlowID, p.State, d.flowGoal(p.FlowID), liveFlowNoteBody(p.State, p.Detail))
 	}
+	if p.Event == flow.EventStalled || p.Event == flow.EventTimeout {
+		// A worker the liveness watchdog stopped (restarted, or its task
+		// failed): debounced per flow like every notification kind.
+		who := "the planner"
+		if p.TaskID != "" {
+			who = "task " + p.TaskID
+		}
+		d.queueFlowNote(p.FlowID, p.Event, d.flowGoal(p.FlowID), clipBytes(oneLine(who+" "+p.Event+": "+p.Detail), maxNoteBody))
+	}
 	if stateChanged {
 		// The runner wrote the journal before it sent this: read it now
 		// for the counts and states.

@@ -35,6 +35,10 @@ type Flow struct {
 	BaseCommit  string
 	Branch      string
 	Worktree    string
+	// SpendJSON is what the flow's claude calls spent and its liveness
+	// events (the flow package's Spend as JSON, "" before the first call);
+	// only the runner writes it.
+	SpendJSON string
 }
 
 // FlowTask is one task of a flow's plan with its journal state. Seq is the
@@ -63,7 +67,7 @@ type FlowTask struct {
 
 var flowCols = []string{
 	"id", "goal", "cwd", "base_branch", "state", "created_at", "updated_at",
-	"options_json", "notes", "summary", "error", "base_commit", "branch", "worktree",
+	"options_json", "notes", "summary", "error", "base_commit", "branch", "worktree", "spend_json",
 }
 
 var flowTaskCols = []string{
@@ -79,7 +83,7 @@ var (
 	updateFlow = "UPDATE flows SET " + strings.Join(flowCols[1:], " = ?, ") + " = ? WHERE id = ?"
 	// progressCols are the columns the flow runner owns (UpdateFlowProgress).
 	progressCols = []string{"base_branch", "state", "updated_at", "notes", "summary", "error",
-		"base_commit", "branch", "worktree"}
+		"base_commit", "branch", "worktree", "spend_json"}
 	updateFlowProgress = "UPDATE flows SET " + strings.Join(progressCols, " = ?, ") + " = ? WHERE id = ?"
 
 	selectFlowTasks = "SELECT " + strings.Join(flowTaskCols, ", ") + " FROM flow_tasks"
@@ -144,7 +148,7 @@ func (s *Store) UpdateFlowProgress(ctx context.Context, f *Flow) error {
 	prev := f.UpdatedAt
 	f.UpdatedAt = now()
 	res, err := s.db.ExecContext(ctx, updateFlowProgress, f.BaseBranch, f.State, toMS(f.UpdatedAt),
-		f.Notes, f.Summary, f.Error, f.BaseCommit, f.Branch, f.Worktree, f.ID)
+		f.Notes, f.Summary, f.Error, f.BaseCommit, f.Branch, f.Worktree, f.SpendJSON, f.ID)
 	if err == nil {
 		err = rowAffected(res)
 	}
@@ -305,7 +309,7 @@ func (s *Store) ListFlowTasks(ctx context.Context, flowID string) ([]*FlowTask, 
 func flowArgs(f *Flow) []any {
 	return []any{
 		f.ID, f.Goal, f.Cwd, f.BaseBranch, f.State, toMS(f.CreatedAt), toMS(f.UpdatedAt),
-		f.OptionsJSON, f.Notes, f.Summary, f.Error, f.BaseCommit, f.Branch, f.Worktree,
+		f.OptionsJSON, f.Notes, f.Summary, f.Error, f.BaseCommit, f.Branch, f.Worktree, f.SpendJSON,
 	}
 }
 
@@ -313,7 +317,7 @@ func scanFlow(r scanner) (*Flow, error) {
 	var f Flow
 	var created, updated int64
 	err := r.Scan(&f.ID, &f.Goal, &f.Cwd, &f.BaseBranch, &f.State, &created, &updated,
-		&f.OptionsJSON, &f.Notes, &f.Summary, &f.Error, &f.BaseCommit, &f.Branch, &f.Worktree)
+		&f.OptionsJSON, &f.Notes, &f.Summary, &f.Error, &f.BaseCommit, &f.Branch, &f.Worktree, &f.SpendJSON)
 	if err != nil {
 		return nil, err
 	}

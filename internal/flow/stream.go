@@ -40,6 +40,52 @@ type StreamEvent struct {
 	Plugins         []string `json:"plugins,omitempty"`         // init: names of the loaded plugins
 	Model           string   `json:"model,omitempty"`           // init
 	Text            string   `json:"text,omitempty"`            // assistant text, result text, denial message (truncated)
+	// MessageID and Usage are an assistant message's API message id and
+	// token usage (one API call; its content blocks arrive as several
+	// assistant events with the same id and usage).
+	MessageID string `json:"messageId,omitempty"`
+	Usage     *Usage `json:"usage,omitempty"`
+}
+
+// Usage is token usage: a claude run's (the result's "usage", which
+// covers that invocation only, also after --resume) or one API call's
+// (an assistant message's).
+type Usage struct {
+	Input         int64 `json:"input,omitempty"`
+	Output        int64 `json:"output,omitempty"`
+	CacheRead     int64 `json:"cacheRead,omitempty"`
+	CacheCreation int64 `json:"cacheCreation,omitempty"`
+}
+
+// Tokens is every token of u, cache reads and writes included: through a
+// gateway that reports no cost they are what a run consumed.
+func (u Usage) Tokens() int64 { return u.Input + u.Output + u.CacheRead + u.CacheCreation }
+
+// Add returns u plus v.
+func (u Usage) Add(v Usage) Usage {
+	return Usage{Input: u.Input + v.Input, Output: u.Output + v.Output,
+		CacheRead: u.CacheRead + v.CacheRead, CacheCreation: u.CacheCreation + v.CacheCreation}
+}
+
+// Sub returns u minus v.
+func (u Usage) Sub(v Usage) Usage {
+	return Usage{Input: u.Input - v.Input, Output: u.Output - v.Output,
+		CacheRead: u.CacheRead - v.CacheRead, CacheCreation: u.CacheCreation - v.CacheCreation}
+}
+
+// rawUsage is the API's usage object.
+type rawUsage struct {
+	Input         int64 `json:"input_tokens"`
+	Output        int64 `json:"output_tokens"`
+	CacheRead     int64 `json:"cache_read_input_tokens"`
+	CacheCreation int64 `json:"cache_creation_input_tokens"`
+}
+
+func (u *rawUsage) usage() Usage {
+	if u == nil {
+		return Usage{}
+	}
+	return Usage{Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheCreation: u.CacheCreation}
 }
 
 // ParseStream reads claude's stream-json stdout until EOF, calling on (if
@@ -86,6 +132,7 @@ type rawEvent struct {
 	TerminalReason    string          `json:"terminal_reason"`
 	APIErrorStatus    *int            `json:"api_error_status"`
 	TotalCostUSD      float64         `json:"total_cost_usd"`
+	Usage             *rawUsage       `json:"usage"`
 	StructuredOutput  json.RawMessage `json:"structured_output"`
 	PermissionDenials []rawDenial     `json:"permission_denials"`
 }
@@ -114,6 +161,9 @@ type streamState struct {
 	// order, without duplicates: a background subagent's result may come
 	// last and hide a denial of the main turn.
 	denials []Denial
+	// calls is the usage of the assistant messages seen, by message id: a
+	// run stopped before its result event reports their sum instead.
+	calls map[string]Usage
 }
 
 // read consumes r line by line. Over-long lines are skipped.
@@ -179,8 +229,18 @@ func (st *streamState) handle(ev *rawEvent, on func(StreamEvent)) {
 	default:
 		return
 	}
+	if on == nil && ev.Type != "assistant" {
+		return
+	}
+	se := toStreamEvent(ev)
+	if se.MessageID != "" && se.Usage != nil {
+		if st.calls == nil {
+			st.calls = map[string]Usage{}
+		}
+		st.calls[se.MessageID] = *se.Usage
+	}
 	if on != nil {
-		on(toStreamEvent(ev))
+		on(se)
 	}
 }
 
@@ -189,6 +249,9 @@ func (st *streamState) result(exitCode int, stderr string) Result {
 	if st.last == nil {
 		r := classifyNoResult(exitCode, stderr)
 		r.SessionID = st.initSession
+		for _, u := range st.calls {
+			r.Usage = r.Usage.Add(u)
+		}
 		return r
 	}
 	ev := st.last
@@ -196,6 +259,7 @@ func (st *streamState) result(exitCode int, stderr string) Result {
 		Text:           resultText(ev),
 		SessionID:      ev.SessionID,
 		CostUSD:        ev.TotalCostUSD,
+		Usage:          ev.Usage.usage(),
 		IsError:        ev.IsError,
 		Subtype:        ev.Subtype,
 		TerminalReason: ev.TerminalReason,
@@ -280,9 +344,16 @@ func toStreamEvent(ev *rawEvent) StreamEvent {
 		}
 	case "assistant":
 		var m struct {
+			ID      string         `json:"id"`
 			Content []contentBlock `json:"content"`
+			Usage   *rawUsage      `json:"usage"`
 		}
 		if json.Unmarshal(ev.Message, &m) == nil {
+			se.MessageID = m.ID
+			if m.Usage != nil {
+				u := m.Usage.usage()
+				se.Usage = &u
+			}
 			var texts []string
 			for _, c := range m.Content {
 				switch c.Type {

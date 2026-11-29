@@ -25,6 +25,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -37,6 +38,7 @@ import (
 	"time"
 
 	"github.com/ChahwanSong/adhoc/internal/config"
+	"github.com/ChahwanSong/adhoc/internal/gitx"
 	"github.com/ChahwanSong/adhoc/internal/remote"
 	"github.com/ChahwanSong/adhoc/internal/store"
 )
@@ -82,7 +84,7 @@ func NewID() string {
 // go on: done, failed, needs_approval or cancelled.
 func Final(state string) bool {
 	switch state {
-	case FlowDone, FlowFailed, FlowNeedsApproval, FlowCancelled:
+	case FlowDone, FlowFailed, FlowNeedsApproval, FlowCancelled, FlowBudgetExhausted:
 		return true
 	}
 	return false
@@ -171,6 +173,28 @@ func (j *Journal) Create(ctx context.Context, goal, cwd string, o Options) (*sto
 // The flow becomes pending; the caller starts a runner. A done flow, or
 // one with an active runner, is refused.
 func (j *Journal) Resume(ctx context.Context, id string) (*store.Flow, error) {
+	return j.ResumeWith(ctx, id, BudgetChange{})
+}
+
+// BudgetChange replaces a flow's budget ceilings on resume: a nil field
+// keeps the ceiling, 0 removes it.
+type BudgetChange struct {
+	USD    *float64
+	Tokens *int64
+}
+
+// ErrBudgetExhausted: the flow has spent its budget; it needs a higher
+// one to go on.
+var ErrBudgetExhausted = errors.New("the flow's budget is exhausted")
+
+// ResumeWith is Resume that first applies budget changes. Tasks skipped
+// for the budget become pending again. A flow whose spending (Spend)
+// still reaches its budget is refused with ErrBudgetExhausted, changing
+// nothing.
+func (j *Journal) ResumeWith(ctx context.Context, id string, b BudgetChange) (*store.Flow, error) {
+	if (b.USD != nil && *b.USD < 0) || (b.Tokens != nil && *b.Tokens < 0) {
+		return nil, errors.New("flow: a budget cannot be negative")
+	}
 	var out *store.Flow
 	err := j.withJournalLock(ctx, id, func() error {
 		f, err := j.Store.GetFlow(ctx, id)
@@ -183,11 +207,40 @@ func (j *Journal) Resume(ctx context.Context, id string) (*store.Flow, error) {
 		if f.State == FlowDone {
 			return fmt.Errorf("%w: flow %s is done", ErrNotResumable, id)
 		}
+		opts, err := ParseOptions(f.OptionsJSON)
+		if err != nil {
+			return err
+		}
+		if b.USD != nil {
+			opts.BudgetUSD = *b.USD
+		}
+		if b.Tokens != nil {
+			opts.BudgetTokens = *b.Tokens
+		}
+		spend := DecodeSpend(f.SpendJSON)
+		if why := BudgetReached(opts, spend, 0, 0); why != "" {
+			return fmt.Errorf("%w: flow %s %s; raise it, e.g. adhoc flow resume %s --budget-usd N or --budget-tokens N (0 removes a ceiling)",
+				ErrBudgetExhausted, id, why, id)
+		}
+		if b.USD != nil || b.Tokens != nil {
+			if err := j.Store.SetFlowOptions(ctx, id, opts.JSON()); err != nil {
+				return err
+			}
+		}
 		tasks, err := j.Store.ListFlowTasks(ctx, id)
 		if err != nil {
 			return err
 		}
 		for _, t := range tasks {
+			if budgetSkipped(t) {
+				o, _ := DecodeOutcome(t.ResultJSON)
+				o.Skip, o.Note = "", ""
+				t.State, t.EndedAt, t.ResultJSON = TaskPending, time.Time{}, outcomeJSON(o)
+				if err := j.Store.PutFlowTask(ctx, t); err != nil {
+					return err
+				}
+				continue
+			}
 			switch t.State {
 			case TaskFailed:
 				o, _ := DecodeOutcome(t.ResultJSON)
@@ -513,6 +566,13 @@ func (j *Journal) PromoteTarget(ctx context.Context, flowID, taskID string) (Pro
 		return Promotion{}, fmt.Errorf("the worker of task %s is running; wait for it or cancel the flow first", taskID)
 	}
 	dir := TaskDir(f, tasks, t)
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) && t.Kind != KindWrite && dir == SnapshotDir(f, t.ID) {
+		// A read task's snapshot goes when the flow is done: made again
+		// (same path, so the session resumes) at the flow branch's tip.
+		if _, _, err := gitx.AddSnapshot(ctx, f.Worktree, snapshotSlug(f.ID, t.ID), f.Branch, false); err != nil {
+			return Promotion{}, fmt.Errorf("the snapshot task %s's worker ran in (%s) is gone and cannot be made again: %w", taskID, dir, err)
+		}
+	}
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		return Promotion{}, fmt.Errorf("the directory task %s's worker ran in (%s) no longer exists (a done flow removes its merged task worktrees)", taskID, dir)
 	}
@@ -524,9 +584,9 @@ func (j *Journal) PromoteTarget(ctx context.Context, flowID, taskID string) (Pro
 }
 
 // TaskDir is the directory task t's worker runs in (see Engine.Run): its
-// worktree for a write task (the base checkout in place), the flow
-// worktree for a read task that depends on a write task, the base
-// checkout otherwise.
+// worktree for a write task (the base checkout in place), its snapshot of
+// the flow branch (SnapshotDir) for a read task that depends on a write
+// task, the base checkout otherwise.
 func TaskDir(f *store.Flow, tasks []*store.FlowTask, t *store.FlowTask) string {
 	opts, _ := ParseOptions(f.OptionsJSON)
 	if t.Kind == KindWrite {
@@ -557,7 +617,7 @@ func TaskDir(f *store.Flow, tasks []*store.FlowTask, t *store.FlowTask) string {
 		return false
 	}
 	if walk(t) {
-		return f.Worktree
+		return SnapshotDir(f, t.ID)
 	}
 	return f.Cwd
 }
@@ -815,18 +875,71 @@ func procGroup(pid int) (int, bool) {
 
 // hasFlowEnv reports whether process pid runs with $ADHOC_FLOW=id (every
 // worker of the flow and whatever it started).
-func hasFlowEnv(pid int, id string) bool {
+func hasFlowEnv(pid int, id string) bool { return hasEnv(pid, EnvFlow+"="+id) }
+
+// hasEnv reports whether process pid's environment holds every one of
+// kvs (KEY=VALUE).
+func hasEnv(pid int, kvs ...string) bool {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
 	if err != nil {
 		return false
 	}
-	return bytes.Contains(append([]byte{0}, b...), []byte("\x00"+EnvFlow+"="+id+"\x00"))
+	b = append([]byte{0}, b...)
+	for _, kv := range kvs {
+		if !bytes.Contains(b, []byte("\x00"+kv+"\x00")) {
+			return false
+		}
+	}
+	return true
+}
+
+// orphanGits lists the live git processes working in one of dirs (run as
+// `git -C <dir> ...`, the way gitx runs git). Git runs in its own
+// session, so a runner killed with SIGKILL leaves a merge or a commit it
+// started running; a resumed runner waits for them before it touches
+// those directories (a merge it concluded beside the orphan's would be
+// made twice).
+func orphanGits(dirs []string) []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var out []int
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		b, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
+		if err != nil {
+			continue
+		}
+		argv := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+		if len(argv) < 3 || filepath.Base(argv[0]) != "git" || argv[1] != "-C" || !slices.Contains(dirs, filepath.Clean(argv[2])) {
+			continue
+		}
+		if st, ok := procStat(pid); ok && len(st) > 0 && st[0] != "Z" {
+			out = append(out, pid)
+		}
+	}
+	return out
 }
 
 // workerGroups finds the process groups of flow id's workers: the groups
 // of live processes with $ADHOC_FLOW=id whose group leader is a flow
 // process too (or gone). The caller's own group is never included.
-func workerGroups(id string) []int {
+func workerGroups(id string) []int { return groupsWithEnv(EnvFlow + "=" + id) }
+
+// taskGroups lists the process groups of flow id's task task in stage
+// (the worker's and those of the commands it started in groups of their
+// own), like workerGroups.
+func taskGroups(id, task, stage string) []int {
+	return groupsWithEnv(EnvFlow+"="+id, EnvFlowTask+"="+task, EnvFlowStage+"="+stage)
+}
+
+// groupsWithEnv lists the process groups (other than ours) of the
+// processes whose environment holds every one of kvs (KEY=VALUE).
+func groupsWithEnv(kvs ...string) []int {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil
@@ -836,7 +949,7 @@ func workerGroups(id string) []int {
 	var out []int
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid == os.Getpid() || !hasFlowEnv(pid, id) {
+		if err != nil || pid == os.Getpid() || !hasEnv(pid, kvs...) {
 			continue
 		}
 		g, ok := procGroup(pid)
@@ -846,7 +959,7 @@ func workerGroups(id string) []int {
 		seen[g] = true
 		// A zombie leader (a SIGKILLed runner's Pdeathsig'd claude, not
 		// reaped yet) has an empty environ: it counts as gone.
-		if st, ok := procStat(g); ok && len(st) > 0 && st[0] != "Z" && !hasFlowEnv(g, id) {
+		if st, ok := procStat(g); ok && len(st) > 0 && st[0] != "Z" && !hasEnv(g, kvs...) {
 			continue // the group is not a worker's
 		}
 		out = append(out, g)

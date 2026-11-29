@@ -91,7 +91,7 @@ func TestResumeAfterMergeAndInterruptedMerge(t *testing.T) {
 	h := newHarness(t)
 	h.fake.setPlan(t, 0, Plan{Tasks: []Task{
 		ptask("w1", "implementer", KindWrite, "FAKE work write a.txt ALPHA\nFAKE verify hang", nil, "a.txt"),
-		ptask("w2", "implementer", KindWrite, "FAKE work write b.txt BRAVO\nFAKE verify hang", nil, "b.txt"),
+		ptask("w2", "implementer", KindWrite, "FAKE work sleep 300\nFAKE work write b.txt BRAVO\nFAKE verify hang", nil, "b.txt"),
 	}})
 	h.newFlow("im", Options{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -150,6 +150,52 @@ func TestResumeAfterMergeAndInterruptedMerge(t *testing.T) {
 	}
 	if p := rv("w2"); !strings.Contains(p, "+BRAVO") || strings.Contains(p, "ALPHA") {
 		t.Errorf("w2 reviewer brief:\n%s", p)
+	}
+}
+
+// TestResumeAfterEmptyMerge: git recorded a merge (MERGE_HEAD) but could
+// not write the index (another git command held index.lock), so nothing
+// of it was applied. The resumed run must not conclude it, which would
+// mark the task merged without its changes: it forgets it and merges the
+// task again.
+func TestResumeAfterEmptyMerge(t *testing.T) {
+	h := newHarness(t)
+	h.fake.setPlan(t, 0, Plan{Tasks: []Task{
+		ptask("w1", "implementer", KindWrite, "FAKE work write a.txt ALPHA\nFAKE verify hang", nil, "a.txt"),
+	}})
+	h.newFlow("em", Options{})
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() {
+		err, _ := h.run(ctx, "em")
+		errc <- err
+	}()
+	waitPidFile(t, h, "w1", StageVerify)
+	cancel()
+	if err := <-errc; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first run = %v", err)
+	}
+	f := h.flow("em")
+	git(t, f.Worktree, "reset", "-q", "--hard", "HEAD~1")
+	lock := filepath.Join(h.repo, ".git", "worktrees", filepath.Base(f.Worktree), "index.lock")
+	touch(t, lock)
+	if _, err := gitErr(f.Worktree, "merge", "--no-ff", "--no-edit", "-m", "x", "adhoc/flow-em-w1"); err == nil {
+		t.Fatal("setup: the merge with a locked index succeeded")
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if op, _ := gitx.InProgress(context.Background(), f.Worktree); op != "merging" {
+		t.Fatalf("setup: in progress = %q", op)
+	}
+
+	touch(t, filepath.Join(h.fake.dir, "no-hang"))
+	if err, _ := h.run(context.Background(), "em"); err != nil {
+		t.Fatal(err)
+	}
+	f = h.wantFlowState("em", FlowDone)
+	if got := git(t, h.repo, "show", f.Branch+":a.txt"); got != "ALPHA" {
+		t.Errorf("a.txt on the flow branch = %q, want the task's change", got)
 	}
 }
 
@@ -221,7 +267,7 @@ func TestResumeAfterUnresolvedConflict(t *testing.T) {
 	h := newHarness(t)
 	h.fake.setPlan(t, 0, Plan{Tasks: []Task{
 		ptask("left", "implementer", KindWrite, "FAKE work write shared.txt left side", nil, "shared.txt"),
-		ptask("right", "implementer", KindWrite, "FAKE work write shared.txt right side", nil, "shared.txt"),
+		ptask("right", "implementer", KindWrite, "FAKE work sleep 600\nFAKE work write shared.txt right side", nil, "shared.txt"),
 	}})
 	giveUp := filepath.Join(h.fake.dir, "resolve-give-up")
 	touch(t, giveUp)
@@ -279,7 +325,7 @@ func TestResumeStagedConflictMarkers(t *testing.T) {
 	h := newHarness(t)
 	h.fake.setPlan(t, 0, Plan{Tasks: []Task{
 		ptask("left", "implementer", KindWrite, "FAKE work write shared.txt left side", nil, "shared.txt"),
-		ptask("right", "implementer", KindWrite, "FAKE work write shared.txt right side", nil, "shared.txt"),
+		ptask("right", "implementer", KindWrite, "FAKE work sleep 600\nFAKE work write shared.txt right side", nil, "shared.txt"),
 	}})
 	touch(t, filepath.Join(h.fake.dir, "resolve-give-up"))
 	h.newFlow("sm", Options{})

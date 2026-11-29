@@ -358,7 +358,7 @@ claude가 오케스트레이터로 일합니다: "이 기능 검토하고 구현
 ### flow 엔진
 
 세션 안 오케스트레이션과 달리 **flow**는 adhoc이 직접 단계를 진행합니다: 계획(planner `claude -p`가 작업·역할·
-의존성을 JSON으로) → 작업자(headless `claude -p`, 의존성 순서로 병렬) → 통합 → 검토 → 요약. 각 단계와 작업의
+의존성을 JSON으로) → 작업자(headless `claude -p`, 의존성이 풀리는 대로 병렬) → 통합 → 검토 → 요약. 각 단계와 작업의
 상태는 저널(adhoc DB)에 남고, 사이드바의 **Flows 탭**에서 보입니다.
 
 **언제 무엇을 쓰나**
@@ -378,6 +378,8 @@ claude가 오케스트레이터로 일합니다: "이 기능 검토하고 구현
 adhoc flow new "README에 사용법을 추가하고 add 함수와 테스트를 작성해" --cwd ~/src/app
 adhoc flow new "로그 수집 스크립트의 에러 처리를 고치고 테스트를 추가해" --max-par 2 --model sonnet
 adhoc flow new "docs/ 오탈자 정리" --in-place         # worktree 없이 checkout에서 하나씩
+adhoc flow new "API 문서 정리" --budget-usd 2 --budget-tokens 3000000   # 예산 상한 (아래 "예산과 생존 감시")
+adhoc flow resume <id> --budget-usd 5                  # 예산이 바닥난(budget_exhausted) flow를 올린 예산으로 이어서
 adhoc flow show <id> --follow                          # 터미널에서는 실시간 보기 (j/k 작업 선택, q 닫기)
 adhoc flow list
 ```
@@ -387,9 +389,11 @@ adhoc flow list
 `[flow]`의 값). Enter로 시작합니다.
 
 **Flows 탭** (사이드바에서 `Tab`: Sessions → Hosts → Flows, `Shift+Tab`은 반대로; `adhoc focus flows`, 팔레트의
-"Flows"): flow마다 상태 아이콘, 목표, 진행 막대와 끝난 작업 수, 상태, 경과 시간이 보이고, 끝나지 않은 flow는 작업
+"Flows"): flow마다 상태 아이콘, 목표, 진행 막대와 끝난 작업 수, 상태, 경과 시간, 쓴 비용(예산이 있으면
+`$0.41/$1.00`, 토큰 예산이면 `182.4k/500k`; 자리가 남을 때)이 보이고, 끝나지 않은 flow는 작업
 목록을 펼쳐 보여 줍니다(역할, 상태 아이콘, 리뷰 뒤 재시도면 `×2`, 승인을 기다리는 작업은 강조와 `approve` 표시).
-탭 이름의 `Flows 3!`의 `!`는 승인을 기다리는 flow가 있다는 뜻입니다.
+탭 이름의 `Flows 3!`의 `!`는 승인을 기다리는 flow가 있다는 뜻입니다. flow 행을 고르면 아래 상세 칸에 쓴 비용·토큰과
+예산, 멈춘(stalled)·시간 초과(timeout) 작업자 수가 함께 나옵니다. 예산이 바닥난 flow는 `$` 아이콘으로 표시됩니다.
 
 ```text
  Sessions 4   Flows 3!
@@ -408,15 +412,16 @@ adhoc flow list
 | `Enter` | flow 실시간 보기 팝업 (`adhoc flow show <id> --follow`: 작업 목록과 선택한 작업의 작업자 로그 끝부분; 작업 행에서 열면 그 작업의 로그; 더블클릭도 같음) |
 | `a` | 선택한 작업(flow 행이면 승인을 기다리는 첫 작업)의 거부된 호출 승인: 거부된 명령과 추가될 규칙을 보여 주고 확인 후 승인 |
 | `c` | flow 취소 (확인 후; 작업자를 멈추고, 돌던 작업의 세션은 남겨 둠) |
-| `R` | 멈춘(실패·취소·승인 대기) flow 이어서 실행 |
+| `R` | 멈춘(실패·취소·승인 대기) flow 이어서 실행 (예산이 바닥난 flow는 예산을 올려야 하므로 터미널에서 `adhoc flow resume <id> --budget-usd N`) |
 | `P` | 선택한 작업의 작업자 대화를 대화형 세션으로 열기 (작업이 멈춘 뒤) |
 | `N` | 새 flow |
 | `Space` / `h` / `l` | 작업 목록 접기 / 접기 / 펼치기 |
 | `/` | 목표·id·폴더·작업 이름으로 필터 |
 
-flow가 **끝나거나(done) 실패하거나(failed) 승인을 기다리면(needs_approval)** 세션처럼 알림(tmux 메시지, 설정에
-따라 BEL·OSC 777·Windows 토스트)이 한 번 옵니다. 취소한 flow와, adhoc을 시작할 때 이미 끝나 있던 flow는 알리지
-않습니다.
+flow가 **끝나거나(done) 실패하거나(failed) 승인을 기다리거나(needs_approval) 예산이 바닥나면(budget_exhausted)**
+세션처럼 알림(tmux 메시지, 설정에 따라 BEL·OSC 777·Windows 토스트)이 한 번 옵니다. 작업자가 출력 없이 멈추거나
+시간 제한을 넘겨 재시작·실패할 때(stalled/timeout)도 알립니다(같은 flow는 10초에 한 번까지). 취소한 flow와, adhoc을
+시작할 때 이미 끝나 있던 flow는 알리지 않습니다.
 
 **권한과 승인**
 
@@ -457,21 +462,95 @@ flow가 **끝나거나(done) 실패하거나(failed) 승인을 기다리면(need
   멈춥니다(실행기는 시작할 때 플러그인을
   설치하고 `CLAUDE_CODE_PLUGIN_DIRS` 맨 앞에 둡니다).
 
+**스케줄링 (ready queue)**
+
+- 단계(level) 사이의 장벽이 없습니다. 작업은 의존하는 작업이 모두 끝나는 즉시 준비(ready)되고, 자리가 나면 바로
+  시작합니다. 읽기 의존은 그 작업자가 성공하면, 쓰기 의존은 flow 브랜치에 병합되고 리뷰를 통과해야 끝난 것으로
+  봅니다. 그래서 느린 작업은 자기에게 의존하는 작업만 늦추고, 상관없는 작업은 기다리지 않습니다.
+- 자리가 하나 나면 준비된 작업 가운데 계획 순서가 앞선 작업이 받습니다(먼저 준비됐는지와 상관없음).
+- 병합은 한 번에 하나씩, 쓰기 작업의 작업이 **끝난 순서대로**(같이 끝났으면 계획 순서) 합니다. 이 순서는 저널에
+  병합 번호로 남아서, 재시작해도 기다리던 병합을 같은 순서로 합니다. `--verify` 명령은 병합 줄이 빌 때 한 번
+  돌아서, 그동안 병합된 작업들을 함께 검사합니다(같이 끝난 작업 N개에 검사 N번이 아니라 한 번). 그 작업들의 리뷰어는
+  검사가 돈 바로 그 커밋을 보고, 다음 병합과 나란히 돕니다(`--verify`가 없으면 병합 바로 뒤에 시작). 리뷰에서
+  거절된 작업은 한 번 다시 작업하고 병합 줄 맨 뒤에 섭니다.
+- 실패하거나 승인을 기다리는 작업은 그 작업에 기대는 작업만 막고(blocked), 나머지는 계속합니다. 통합이 멈추면
+  (해결하지 못한 충돌) 새 작업을 시작하거나 더 병합하지 않고, 돌던 작업자만 마무리한 뒤 flow가 멈춥니다.
+- `--in-place`의 쓰기 작업은 같은 checkout을 쓰므로 작업부터 리뷰까지 한 번에 하나씩 돕니다.
+- 쓰기 작업에 기대는 읽기 작업과 리뷰어는 flow worktree가 아니라 그 옆의 **스냅샷**(flow 브랜치의 한 커밋을 꺼낸
+  detached worktree, `<저장소>/.adhoc/worktrees/flow-<id>-<작업>.v`)에서 돕니다. 그래서 진행 중인 병합(충돌 표시,
+  해결 중인 파일, 뒤이은 병합)을 보지 않고, 거기서 돌리는 `git status`가 병합과 `index.lock`을 다투지도 않습니다.
+  리뷰어의 스냅샷은 검사가 돈 커밋이고 리뷰가 끝나면 지웁니다. 읽기 작업의 스냅샷은 시작할 때의 flow 브랜치이고
+  (의존하는 작업은 모두 병합돼 있음), 세션을 같은 경로에서 이어 가거나 promote할 수 있도록 flow가 done이 될 때까지
+  둡니다. promote한 세션에서 고친 파일·새 파일·커밋이 있는 스냅샷은 지우지 않고 남기며(진행 기록에 `snapshot ...
+  kept`), 그 작업을 다시 돌릴 때는 그 스냅샷을 `<경로>.kept1`처럼 옆으로 옮긴 뒤 새로 만듭니다. done이 된 flow의
+  읽기 작업을 promote하면 지워진 스냅샷을 같은 경로에 flow 브랜치 끝으로 다시 만듭니다.
+
+**예산과 생존 감시 (budget, liveness)**
+
+- `--budget-usd X`와 `--budget-tokens N`(둘 다 선택; 주지 않으면 `[flow] budget_usd`·`budget_tokens`, 비우면
+  제한 없음)은 flow 전체(planner·작업자·리뷰어·충돌 해결·보고서, 이어서 실행한 것까지 모두 합쳐)의 상한입니다.
+  비용은 claude 결과의 `total_cost_usd`, 토큰은 결과의 `usage`(입력·출력·캐시 읽기·캐시 쓰기 모두)로 셉니다.
+  캐시 토큰까지 세므로 아주 짧은 호출도 3만 토큰 안팎입니다(haiku로 한 단어 답: 캐시 쓰기 1.7만 + 캐시 읽기
+  1.2만): `--budget-tokens 100000`이면 planner를 포함해 호출 몇 번이면 닿습니다.
+  사내 게이트웨이처럼 비용이 0으로 오는 모델에서는 토큰 상한이 실제 제한이 됩니다. claude는 `--resume`한 세션의
+  비용을 세션 누계로 알려 주므로, 같은 세션은 지난번보다 늘어난 만큼만 더합니다(`usage`는 실행마다라 그대로 더함).
+- 도는 작업자가 출력하는 assistant 메시지의 사용량도 바로 상한에 셉니다: 토큰은 그대로, 비용은 그 flow에서 비용이
+  나온 호출들의 토큰당 평균 가격으로 어림합니다(아직 없으면 높게 잡은 기본 가격). 메시지의 사용량은 메시지가
+  나오기 시작할 때 보고되므로 출력 토큰은 대부분 호출이 끝나야 셉니다(조금 늦게 닿음). 결과 없이 끝난 실행
+  (멈춤·시간 초과·취소)은 그 어림 비용을 씁니다(`Spent:` 줄의 `estimated`); 같은 세션을 나중에 이어서 claude가
+  누계를 알려 주면 어림보다 늘어난 만큼만 더합니다. 시간 안에 끝나지 않은 planner 호출은 출력이 없어 셀 수 없습니다.
+- USD 상한이 있으면 모든 claude 호출(planner 포함)에 `--max-budget-usd`를 넘기고, 그 금액을 호출이 끝날 때까지
+  상한에서 예약해 둡니다. 호출마다 아직 쓰지도 예약되지도 않은 예산을 함께 돌 수 있는 호출 수(끝나지 않은 작업 수,
+  최대 max-par)로 나눈 몫(예산의 5% 이상)을 받으므로, 동시에 도는 호출들의 상한을 모두 더해도 flow 상한을 넘지
+  않습니다(남은 예산이 모두 예약돼 있으면 새 호출은 도는 호출이 끝나 남긴 몫을 돌려받을 때까지 기다립니다). claude는 턴이 끝날 때마다 이를 검사하므로 flow 전체로도 그때 돌던 호출마다 한 턴 넘게 상한을 넘지
+  못합니다. 자기 몫에 닿아 멈춘 호출은 예산이 남았으면 새 몫을 받아 같은 세션을 이어 가고, 남은 예산 전부에 닿아
+  멈춘 호출은 실패가 아니라 예산 소진으로 다룹니다(작업은 세션을 남긴 채 이어 갈 수 있음).
+- 상한에 닿으면 새 claude 호출(작업자·재시도·재시작·리뷰어·충돌 해결 포함)을 시작하지 않고, 도는 호출은 끝까지
+  마무리하게 둡니다. `--budget-hard`면 도는 호출(작업자·리뷰어·충돌 해결·planner)도 바로 멈춥니다(SIGTERM, 유예 뒤
+  SIGKILL, 세션은 남김; 멈춘 충돌 해결은 진행 중인 merge를 남겨 resume 때 다시 해결). claude 호출이 아닌 `--verify`
+  명령은 끝까지 돕니다. 예산 없이 준 `--budget-hard`는 아무 일도 하지 않습니다(경고). 시작하지 못한 작업은 건너뜀(skipped,
+  이유 `budget`)으로 표시되고, 작업까지 마쳤지만 병합·리뷰를 못 한 쓰기 작업은 그대로 둡니다. flow 상태는
+  **`budget_exhausted`**입니다(남은 작업 없이 마지막 작업자가 상한을 넘긴 경우는 그냥 done). 예산을 올려
+  `adhoc flow resume <id> --budget-usd Y`(또는 `--budget-tokens N`; `0`은 그 상한을 없앰)로 이어 가면 건너뛴 작업이
+  다시 대기로 돌아가고, 멈춘 작업자는 자기 세션을 이어 갑니다. 쓴 만큼이 새 예산에도 닿으면 resume을 거절합니다.
+- `[flow] worker_budget_usd`를 주면 작업자마다 `--max-budget-usd`로 넘깁니다(USD 상한에서 받은 몫이 더 적으면
+  그쪽). claude가 턴이 끝난 뒤에 검사하는 느슨한 상한이라 한 턴만큼 넘을 수 있고, 넘긴 작업은 실패(`budget`)합니다.
+  planner에는 넘기지 않습니다(flow의 USD 상한만 적용).
+- 작업자 한 번의 실행 시간은 `[flow] worker_timeout`(기본 60분), stream-json 출력이 없는 시간은
+  `stall_timeout`(기본 15분: claude의 Bash 도구가 허용하는 가장 긴 10분짜리 명령보다 길게)까지입니다. 넘기면 그
+  작업자의 프로세스 그룹을 멈추고(SIGTERM, 유예 뒤 SIGKILL) 같은 세션을 이어 다시 시작합니다(`stall_retries`,
+  기본 2번; 그 세션의 어느 실행도 claude가 세션을 만들기 전에 멈췄다면 새 세션에서 처음부터). 다시 시작하기 전에
+  그 작업자가 따로 띄워 남긴 명령(claude의 Bash 도구는 명령을 자기 세션에서 돌림)도 멈춥니다. 이 재시작은 리뷰
+  재시도 횟수에 들어가지 않습니다. 그래도 안 되면 작업은 실패(`stalled`/`timeout`)합니다. 결과를 이미 출력한 뒤
+  (SessionEnd 훅 등으로) 늦게 끝나는 작업자는 멈춘 것이 아니라 그 결과로 끝난 것으로 봅니다.
+  출력 없이 오래 도는 명령 하나(긴 빌드·테스트)도 멈춘 것으로 보므로, 그런 저장소에서는 `stall_timeout`을
+  늘리세요. planner 호출은 `planner_timeout`(기본 10분)을 넘기면 flow가 실패합니다. `0`은 그 제한을 끕니다.
+  이 시간들은 `"10m"`처럼 단위를 붙여 씁니다: 단위 없는 숫자는 나노초라서, 30초보다 짧은 값은 경고와 함께
+  기본값으로 바꿉니다.
+- 설정 파일을 읽지 못했는데 그 파일에 `[flow]`의 예산 키가 있으면(또는 TOML이 깨져 알 수 없으면) `flow new`와
+  새 flow 폼은 flow를 만들지 않습니다: 예산 없이 만들어지면 나중에 고쳐도 그 flow에는 적용되지 않기 때문입니다.
+  `--budget-usd`와 `--budget-tokens`를 둘 다 주면 만듭니다.
+- 쓴 비용·토큰과 예산, 멈춤·시간 초과 기록(최근 20개)은 저널에 남아 `adhoc flow show <id>`(`Spent:`·`Liveness:` 줄,
+  `--json`의 `spend`), 실시간 보기, Flows 탭에 나오고, 요약에도 적힙니다.
+
 **이어서 실행 (resume)**
 
 - flow는 숨은 tmux 창 `flow-<id>`에서 돌아서 터미널을 닫아도 계속됩니다. 재부팅이나 tmux 서버 재시작 뒤
   `adhoc`을 다시 실행하면 돌던 flow가 자동으로 이어집니다: 끝난 작업은 건너뛰고, 돌던 작업은 자기 claude 세션을
   `--resume`으로 이어 가며(claude가 아직 세션을 저장하기 전에 멈췄다면 새 세션에서 처음부터), worktree는 그대로
-  씁니다. 작업을 마치고 커밋까지 된 쓰기 작업은 다시 돌리지 않고 통합·리뷰부터 이어 갑니다. 실행기가 죽으면
-  작업자 claude도 함께 끝나고, 다음 실행기는 시작하기 전에 남은 작업자 프로세스를 정리합니다.
+  씁니다. 작업을 마치고 커밋까지 된 쓰기 작업은 다시 돌리지 않고 기록된 병합 순서대로 통합·리뷰부터 이어 갑니다.
+  이미 끝난 병합은 다시 하지 않습니다(git이 병합 커밋을 만든 뒤 정리하기 전에 죽어 `MERGE_HEAD`만 남은 경우도
+  알아봅니다). 실행기가 죽으면 작업자 claude도 함께 끝나고, 다음 실행기는 시작하기 전에 남은 작업자 프로세스를
+  정리하고, 앞 실행기가 flow worktree에서 돌리던 git 명령이 끝나기를 기다립니다(최대 30초).
 - 동시에 도는 작업자 수는 flow마다 max-par, 모든 flow를 합쳐 CPU 수의 절반까지입니다. 자리를 기다리는 작업은
   flow와 상관없이 먼저 온 순서대로 자리를 받으므로, max-par가 큰 flow가 다른 flow를 끝날 때까지 막지 않습니다.
   자리를 받기 전의 작업은 대기(pending)로 남아 worktree도 세션도 만들지 않습니다.
 - 실패·취소된 flow는 Flows 탭의 `R` 또는 `adhoc flow resume <id>`로 이어 갑니다(실패한 작업은 처음부터 다시,
-  통합·리뷰 단계에서만 실패한 쓰기 작업은 통합부터, 끝난 작업은 그대로). `adhoc flow cancel <id>`(탭의 `c`)는
+  통합·리뷰 단계에서만 실패한 쓰기 작업은 통합부터, 끝난 작업은 그대로). 예산이 바닥난 flow는 위처럼 예산을
+  올려서 이어 갑니다. `adhoc flow cancel <id>`(탭의 `c`)는
   flow와 작업자 프로세스를 멈춥니다(SIGTERM, 유예 뒤 SIGKILL).
 - 파일을 바꾸는 작업은 작업마다 worktree(`<저장소>/.adhoc/worktrees/flow-<id>-<작업>`, 브랜치
-  `adhoc/flow-<id>-<작업>`)에서 돌고, 결과는 flow 브랜치 `adhoc/flow-<id>`에 의존성 순서로 `--no-ff` 병합됩니다.
+  `adhoc/flow-<id>-<작업>`)에서 돌고, 결과는 flow 브랜치 `adhoc/flow-<id>`에 위의 병합 순서로 `--no-ff` 병합됩니다.
   리뷰어는 자기 작업의 변경(작업 브랜치와 그 작업이 시작한 flow 커밋의 차이)만 봅니다. 충돌하면 implementer
   작업자가 해결하고, 그래도 안 되면 두 브랜치와 진행 중인 merge를 남긴 채 통합 단계에서 멈춥니다: 그대로
   resume하면 해결을 다시 시도하고, 직접 해결해 커밋하거나 `git -C <flow worktree> merge --abort` 뒤에 resume해도
@@ -480,8 +559,8 @@ flow가 **끝나거나(done) 실패하거나(failed) 승인을 기다리면(need
   `adhoc worktree remove`)으로 검토·병합·정리합니다.
 - `--in-place`면 checkout에서 하나씩 실행합니다. git 저장소가 아니거나 커밋이 없는 폴더의 flow는 `--in-place`를
   주지 않으면 쓰기 작업을 시작하지 않고 실패합니다.
-- `--verify '<명령>'`(또는 `[flow] verify`)을 주면 매 통합 뒤 flow worktree에서 그 명령(`sh -c`, 10분 제한)을
-  돌려 결과(통과/실패와 출력 끝부분)를 리뷰어에게 주고 요약에 적습니다. 마지막 검사가 실패하면 flow는
+- `--verify '<명령>'`(또는 `[flow] verify`)을 주면 병합 줄이 빌 때마다 flow worktree에서 그 명령(`sh -c`, 10분
+  제한)을 돌려 결과(통과/실패와 출력 끝부분)를 그동안 병합된 작업들의 리뷰어에게 주고 요약에 적습니다. 마지막 검사가 실패하면 flow는
   failed로 끝납니다.
 - 작업자의 기록은 `adhoc flow logs <id> [작업]`(또는 실시간 보기), 요약은 `adhoc flow show <id>`로 봅니다.
   `adhoc flow promote <id> <작업>`(탭의 `P`)은 작업자의 대화를 새 adhoc 세션(`claude --resume`)으로 열어 직접
@@ -842,7 +921,14 @@ mcp = "none"              # MCP 서버를 띄우지 않아 메모리 절약 (--s
 max_par = 4               # flow 하나의 동시 작업자 수 (flow new --max-par)
 model = ""                # planner·작업자 --model 기본값 (빈 값 = claude 기본)
 mcp = "none"              # 작업자의 MCP 서버: none | inherit | <mcp json 파일 경로>
-verify = ""               # 매 통합 뒤 flow worktree에서 돌릴 검사 명령, 예: "go test ./..." (flow new --verify)
+verify = ""               # 병합 뒤(병합 줄이 빌 때) flow worktree에서 돌릴 검사 명령, 예: "go test ./..." (flow new --verify)
+budget_usd = 0            # 새 flow의 비용 상한(USD, 0 = 없음; flow new --budget-usd)
+budget_tokens = 0         # 새 flow의 토큰 상한(캐시 토큰 포함: 짧은 호출도 약 3만, 0 = 없음; flow new --budget-tokens)
+worker_budget_usd = 0     # 작업자마다 --max-budget-usd (0 = 넘기지 않음; 턴이 끝난 뒤 검사하는 느슨한 상한)
+worker_timeout = "60m"    # 작업자 한 번의 실행 시간 상한 ("0s" = 없음)
+stall_timeout = "15m"     # 작업자가 출력 없이 있을 수 있는 시간 ("0s" = 없음; 단위 필수, 30초 이상)
+stall_retries = 2         # 멈춤·시간 초과 뒤 같은 세션으로 다시 시작하는 횟수 (0~5)
+planner_timeout = "10m"   # planner 호출 시간 상한 ("0s" = 없음)
 
 [roles.implementer]       # 역할별 권한 (표를 쓰면 같은 이름의 기본값 위에 덮어씀)
 mode = "acceptEdits"      # default | acceptEdits | dontAsk | plan | bypassPermissions (모르는 값은 경고 후 기본값)
@@ -1036,10 +1122,12 @@ adhoc exec [-g G]... [-H H,...] [-t T] [--timeout 30s] [--parallel 16] [--json] 
                                  원격 호스트에서 병렬 실행 (위 "원격 노드"; 실패한 호스트가 있으면 종료 코드 1)
 adhoc ssh [--close] <host>       호스트의 SSH 창 열기(보여 주기) / 닫기
 adhoc flow new "<목표>" [--cwd D] [--max-par N] [--in-place] [--allow-remote] [--yolo] [--model M] [--report] [--verify CMD]
+                [--budget-usd X] [--budget-tokens N] [--budget-hard]
                                  flow 엔진 (아래 "flow 엔진"): 숨은 창 flow-<id>에서 실행
 adhoc flow list [--json] | show <id> [--json] [--follow [--task T]] | logs <id> [task] [--raw]
                                  --follow: 터미널에서는 실시간 보기 (작업 목록 + 선택한 작업의 로그)
 adhoc flow resume|cancel <id>    멈춘 flow 이어서 실행 / flow와 worker 중지 (cancel --grace 5s)
+                                 (resume --budget-usd X / --budget-tokens N: 예산 바꾸기, 0 = 없음)
 adhoc flow approve <id> <task> [--rule R]...   거부된 도구 호출을 이 flow의 그 역할에 허용하고 그 작업만 다시 실행
 adhoc flow promote <id> <task> [--trust]       작업 worker의 대화를 대화형 세션으로 이어 감
 adhoc doctor [--json] [--probe]  환경 진단 (실패가 있으면 종료 코드 1)
