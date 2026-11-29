@@ -142,6 +142,9 @@ func layout(s rpc.Snapshot, cursor, width, height int, th theme.Theme, icons the
 	var panel []string
 	if !p.compact && cursor >= 0 && cursor < len(s.Sessions) && containsInt(order, cursor) {
 		room := panelMaxLines
+		if len(s.Sessions[cursor].Agents) > 0 {
+			room = panelAgentsMaxLines
+		}
 		if budget > 0 {
 			room = min(room, budget-min(need, minListLines)-1) // -1: panel rule
 		}
@@ -453,7 +456,7 @@ func (p painter) groupHeader(g, n int) string {
 // (session -1). Only its height is known up front; window draws the
 // entries that fit, so a frame costs the same with 10 or 200 sessions.
 type entry struct {
-	n       int // lines: 2 per row (1 for an unselected compact row), 1 per header
+	n       int // lines: 2 per row plus its agent tree (1 for an unselected compact row), 1 per header
 	session int
 	group   int // the header's group
 }
@@ -470,7 +473,7 @@ func (p painter) entries(s rpc.Snapshot, order []int, cursor int, o renderOpts) 
 				last = g
 			}
 		}
-		n := 2
+		n := 2 + p.treeLines(s.Sessions[i])
 		if p.compact && i != cursor {
 			n = 1
 		}
@@ -643,10 +646,12 @@ func highlight(text string, pos []int, keep int, base seg, hl color.Color) []seg
 }
 
 // row draws one session as two lines (one in compact mode unless it is
-// the selected row):
+// the selected row), then its agent tree (p.tree, not in compact mode):
 //
 //	▌1 ⠹ api-refactor ▦ ▪ ↯2    12m
 //	▌    ~/src/api · Bash
+//	▌  ├ ⠹ implementer        2m
+//	▌  └ ✓ reviewer
 //
 // The grid glyph marks a session marked for the grid view (accent) or
 // tiled in it now (muted).
@@ -687,8 +692,9 @@ func (p painter) row(s rpc.Snapshot, v rpc.SessionView, selected, marked bool, m
 			flex -= 1 + lipgloss.Width(el)
 		}
 	}
-	// Chips follow the name: the pin marker, then running subagents
-	// ("↯3"). Each gives way before the name shrinks below 4 cells.
+	// Chips follow the name: the grid mark, the pin marker, the
+	// orchestration marker ("⚙"), then running subagents ("↯3"). Each gives
+	// way before the name shrinks below 4 cells.
 	var chips []seg
 	addChip := func(text string, col color.Color) {
 		if text == "" || flex-1-lipgloss.Width(text) < 4 {
@@ -705,6 +711,9 @@ func (p painter) row(s rpc.Snapshot, v rpc.SessionView, selected, marked bool, m
 	}
 	if v.Pinned {
 		addChip(p.ic.Pin, p.th.Accent)
+	}
+	if v.Orchestrate {
+		addChip(p.ic.Orchestrate, p.th.Accent)
 	}
 	if v.Subagents > 0 {
 		addChip(p.ic.Subagent+strconv.Itoa(v.Subagents), p.th.Working)
@@ -736,7 +745,7 @@ func (p painter) row(s rpc.Snapshot, v rpc.SessionView, selected, marked bool, m
 	budget := max(p.w-1-indent-1, 0)
 	second := []seg{{text: bar, fg: barCol}, {text: strings.Repeat(" ", indent)}}
 	second = append(second, p.subline(v, budget, selected)...)
-	return []string{p.line(bg, first...), p.line(bg, second...)}
+	return append([]string{p.line(bg, first...), p.line(bg, second...)}, p.tree(v, bg, seg{text: bar, fg: barCol})...)
 }
 
 type hint struct{ key, label string }

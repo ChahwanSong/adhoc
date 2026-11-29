@@ -97,9 +97,12 @@ func TestInstallIdempotentAndUpgrades(t *testing.T) {
 	}
 	manifestFile := filepath.Join(dir, ".claude-plugin", "plugin.json")
 	hooksJSON := filepath.Join(dir, "hooks", "hooks.json")
+	agentFile := filepath.Join(dir, "agents", "implementer.md")
+	skillFile := filepath.Join(dir, "skills", "orchestrate", "SKILL.md")
+	all := []string{manifestFile, hooksJSON, agentFile, skillFile}
 	// Backdate everything so a rewrite is visible in the mtime.
 	old := time.Now().Add(-time.Hour).Truncate(time.Second)
-	for _, p := range []string{manifestFile, hooksJSON} {
+	for _, p := range all {
 		if err := os.Chtimes(p, old, old); err != nil {
 			t.Fatal(err)
 		}
@@ -117,7 +120,7 @@ func TestInstallIdempotentAndUpgrades(t *testing.T) {
 	if _, err := Install(data, bin, "0.2.0"); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{manifestFile, hooksJSON} {
+	for _, p := range all {
 		if !mtime(p).Equal(old) {
 			t.Errorf("%s rewritten on identical install", p)
 		}
@@ -132,8 +135,10 @@ func TestInstallIdempotentAndUpgrades(t *testing.T) {
 	if m.Version != "0.3.0" {
 		t.Errorf("version after upgrade = %q", m.Version)
 	}
-	if mtime(hooksJSON).Equal(old) {
-		t.Error("hooks.json not rewritten on upgrade")
+	for _, p := range all {
+		if mtime(p).Equal(old) {
+			t.Errorf("%s not rewritten on upgrade", p)
+		}
 	}
 	assertNoLeftovers(t, data)
 
@@ -157,6 +162,21 @@ func TestInstallIdempotentAndUpgrades(t *testing.T) {
 	readJSON(t, hooksJSON, &hf)
 	if len(hf.Hooks) != len(Events) {
 		t.Errorf("repaired hooks.json has %d events", len(hf.Hooks))
+	}
+	assertNoLeftovers(t, data)
+
+	// So is one with a deleted agent or skill (an old install predating
+	// the files, or a user's cleanup).
+	for _, p := range []string{agentFile, skillFile} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Install(data, bin2, "0.3.0"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s not restored: %v", p, err)
+		}
 	}
 	assertNoLeftovers(t, data)
 }

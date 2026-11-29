@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -18,9 +19,10 @@ import (
 )
 
 const (
-	// callTimeout bounds the hook.ingest round trip after a successful dial.
-	// Sync hooks (SessionStart, UserPromptSubmit) delay claude by at most
-	// DialTimeout + callTimeout when the daemon hangs.
+	// callTimeout bounds the hook.ingest round trip of an async hook after
+	// a successful dial. Sync hooks (SessionStart, UserPromptSubmit) use
+	// one rpc.ContextTimeout deadline for everything instead (deliverSync),
+	// since claude waits for them.
 	callTimeout = 300 * time.Millisecond
 	// maxStdin is the largest payload Parse sees; the rest is drained and
 	// discarded (a PostToolUse tool_response can be huge). A cut payload
@@ -206,8 +208,19 @@ func countTasks(entries []json.RawMessage) int {
 // daemon that predates hook.ingest) means the daemon saw the event, so it
 // is dropped rather than replayed.
 //
-// Run always returns 0 and writes nothing to stdout except valid hook JSON
-// output (nothing at all in v0.2), so a hook can never disturb claude.
+// The sync hooks (SessionStart, UserPromptSubmit; claude waits for them)
+// also ask the daemon for additionalContext (rpc method session.context,
+// v0.5: the orchestration protocol of an orchestrated session) on the same
+// connection, concurrently with hook.ingest, and print it as the hook JSON
+// output (writeContext). Dial and both calls share one rpc.ContextTimeout
+// deadline from the hook's start, so a slow or hung daemon delays the
+// user's prompt by at most that; the context is then dropped and the
+// event spooled. An automatic turn (a <task-notification> prompt) never
+// asks for context.
+//
+// Run always returns 0 and writes nothing to stdout except one valid hook
+// JSON object (only from a sync hook that got context), so a hook can
+// never disturb claude.
 func Run(args []string, stdin io.Reader, stdout io.Writer, getenv func(string) string) (code int) {
 	now := time.Now()
 	defer func() {
@@ -233,10 +246,89 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, getenv func(string) s
 	if err != nil {
 		return 0
 	}
+	if IsSync(ev.Event) {
+		delivered, extra := deliverSync(p.CtlSocket, ev, now.Add(rpc.ContextTimeout))
+		if extra != "" {
+			writeContext(stdout, ev.Event, extra)
+		}
+		if !delivered {
+			_ = AppendSpool(p.SpoolFile, ev)
+		}
+		return 0
+	}
 	if !deliver(p.CtlSocket, ev) {
 		_ = AppendSpool(p.SpoolFile, ev)
 	}
 	return 0
+}
+
+// IsSync reports whether claude waits for the hook of event (the plugin
+// registers it without "async"), so its output can add context.
+func IsSync(event string) bool { return event == SessionStart || event == UserPromptSubmit }
+
+// WantsContext reports whether the sync hook ev asks the daemon for
+// additionalContext: never for an automatic turn, which would repeat the
+// protocol after every finished background agent.
+func WantsContext(ev Event) bool { return IsSync(ev.Event) && !ev.IsAutomaticTurn() }
+
+// ContextParams are the session.context parameters for ev.
+func ContextParams(ev Event) rpc.ContextParams {
+	return rpc.ContextParams{SID: ev.SID, Pane: ev.Pane, ClaudePID: ev.ClaudePID, Event: ev.Event,
+		PromptHead: ev.PromptHead, SessionID: ev.SessionID, Source: ev.Source}
+}
+
+// deliverSync sends ev (hook.ingest) and, when WantsContext, asks for its
+// additionalContext (session.context) concurrently on one connection, all
+// within deadline. delivered is as for deliver; extra is the context, ""
+// on any failure.
+func deliverSync(sock string, ev Event, deadline time.Time) (delivered bool, extra string) {
+	wait := time.Until(deadline)
+	if wait <= 0 {
+		return false, ""
+	}
+	c, err := rpc.Dial(sock, min(wait, DialTimeout))
+	if err != nil {
+		return false, ""
+	}
+	defer c.Close()
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	var (
+		res  rpc.ContextResult
+		cerr error
+		wg   sync.WaitGroup
+	)
+	if WantsContext(ev) {
+		wg.Go(func() { cerr = c.Call(ctx, rpc.MethodSessionContext, ContextParams(ev), &res) })
+	}
+	err = c.Call(ctx, rpc.MethodHookIngest, ev, nil)
+	wg.Wait()
+	if WantsContext(ev) && cerr == nil {
+		extra = res.Context
+	}
+	return err == nil || answered(err), extra
+}
+
+// hookOutput is the JSON a sync hook prints to add context (Claude Code
+// hooks reference, "UserPromptSubmit decision control" and "SessionStart
+// decision control", checked 2026-11-29): one object, nothing around it.
+type hookOutput struct {
+	HookSpecificOutput hookSpecific `json:"hookSpecificOutput"`
+}
+
+type hookSpecific struct {
+	HookEventName     string `json:"hookEventName"`
+	AdditionalContext string `json:"additionalContext"`
+}
+
+// writeContext prints {"hookSpecificOutput":{"hookEventName":event,
+// "additionalContext":text}} and a newline.
+func writeContext(w io.Writer, event, text string) {
+	b, err := json.Marshal(hookOutput{hookSpecific{HookEventName: event, AdditionalContext: text}})
+	if err != nil {
+		return
+	}
+	_, _ = w.Write(append(b, '\n'))
 }
 
 // deliver sends ev to the daemon with method hook.ingest and reports

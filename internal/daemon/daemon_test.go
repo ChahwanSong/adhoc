@@ -449,6 +449,8 @@ type logLine struct {
 	Cwd      string   `json:"cwd"`
 	AdhocSid string   `json:"adhocSid"`
 	TS       int64    `json:"ts"` // Unix nanos at start
+	// MaxSubagents is CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS ("" = unset).
+	MaxSubagents string `json:"maxSubagents"`
 }
 
 // starts returns the fakeclaude starts recorded for session id.

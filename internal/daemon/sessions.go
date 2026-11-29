@@ -361,7 +361,7 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams) (rpc.NewResult
 	rec := &store.Session{
 		ID: id, ClaudeSessionID: id, Name: name, Cwd: cwd,
 		Profile: profName, Model: prof.Model, PermissionMode: prof.PermissionMode, Orchestrate: prof.Orchestrate,
-		DesiredState: store.DesiredRunning, Status: string(status.Starting),
+		MaxSubagents: prof.SubagentLimit(), DesiredState: store.DesiredRunning, Status: string(status.Starting),
 		SortOrder: order, LaunchCount: 1, CreatedAt: now, LastActiveAt: now,
 	}
 	if err := d.st.CreateSession(ctx, rec); err != nil {
@@ -425,7 +425,7 @@ func (d *Daemon) launchSpec(s *session, prompt string) claude.LaunchSpec {
 
 // launchWindow creates s's hidden home window running claude (spec, see
 // launchSpec) directly as the pane command, pre-sized to the slot, with
-// @adhoc_sid on the pane.
+// @adhoc_sid on the pane and launchEnv in its environment.
 func (d *Daemon) launchWindow(ctx context.Context, s *session, spec claude.LaunchSpec) error {
 	argv := claude.Command(spec)
 	pane, win, err := d.tm.NewWindow(ctx, tmux.WindowOpts{
@@ -433,7 +433,7 @@ func (d *Daemon) launchWindow(ctx context.Context, s *session, spec claude.Launc
 		Name:     "s-" + short(s.rec.ID),
 		Cwd:      s.rec.Cwd,
 		Command:  claude.ShellQuote(argv),
-		Env:      map[string]string{"ADHOC_SID": s.rec.ID},
+		Env:      d.launchEnv(s),
 		Detached: true,
 	})
 	if err != nil {
@@ -659,6 +659,7 @@ func (d *Daemon) kill(ctx context.Context, id string) error {
 	s.rec.DesiredState = store.DesiredArchived
 	d.deleteKV(ctx, kvRestorePrefix+s.rec.ID)
 	d.deleteKV(ctx, kvInterruptedPrefix+s.rec.ID)
+	d.forgetContext(ctx, s)
 	d.save(ctx, s)
 	for i, x := range d.sessions {
 		if x == s {

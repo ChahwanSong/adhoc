@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ChahwanSong/adhoc/internal/claude"
 	"github.com/ChahwanSong/adhoc/internal/hook"
@@ -63,16 +64,29 @@ const SourceGrace = 1500 * time.Millisecond
 //     DetailBackground session keep their state (the reminder fires 60 s
 //     after Stop and must not mark a finished turn as seen)
 //   - Stop -> Working Detail DetailBackground when BackgroundTasks > 0, else
-//     Done (Unread = !shown) and the subagent set is cleared; LastMessage
-//     is recorded either way
+//     Done (Unread = !shown) and the subagent set is emptied into Recent;
+//     LastMessage is recorded either way
 //   - StopFailure -> Error, Detail = Error (LastMessage recorded)
 //   - SessionStart -> Idle; the subagent set and Tool are cleared unless
 //     Source is compact. A compact SessionStart that ends an auto
 //     compaction (Working DetailAutoCompacting) -> Working with no detail,
 //     since the turn goes on. SessionEnd -> Exited, Detail = Reason,
 //     subagent set cleared
-//   - SubagentStart -> add to Subagents; SubagentStop -> remove. Both are
-//     ignored when AgentType == "" (claude-internal agents)
+//   - SubagentStart -> add to Subagents; SubagentStop -> move from
+//     Subagents to Recent (Ended, LastMessage clipped to MaxAgentMessage
+//     bytes; an agent whose start was never seen is added to Recent as
+//     is). A SubagentStart of an agent already in Recent is dropped when
+//     that stop is not older than the start (the stop arrived first);
+//     otherwise the agent was continued (SendMessage) and runs again.
+//     Recent keeps the last MaxStopped by Ended. Both are ignored when
+//     AgentType == "" (claude-internal agents) and when they are older
+//     than the newest non-compact SessionStart or SessionEnd (ConvAt, by
+//     at most MaxReorder: late events of the previous conversation). A
+//     Stop that ends the turn moves the agents still running to Recent
+//     (their stops are in flight) and holds the turn's finished agents
+//     (Subagent.Held); a non-compact SessionStart and SessionEnd clear
+//     Recent with the running set
+//   - a UserPromptSubmit that is not an automatic turn sets TurnAt
 //   - PreCompact -> Working, Detail DetailCompacting (DetailAutoCompacting
 //     when Trigger is auto)
 //
@@ -86,31 +100,48 @@ const SourceGrace = 1500 * time.Millisecond
 // unknown events never move HookAt, so it is the time of the newest event
 // that determined the state, the one Merge weighs other sources against.
 //
-// prev.Subagents is never modified; a changed set is a new map.
+// prev.Subagents and prev.Recent are never modified; a changed set is a
+// new map or slice.
 func ApplyHook(prev Info, ev hook.Event, shown bool) Info {
 	at := ev.Time()
 	late := !prev.HookAt.IsZero() && at.Before(prev.HookAt) && prev.HookAt.Sub(at) <= MaxReorder
 
 	switch ev.Event {
 	case hook.SubagentStart:
-		if ev.AgentType == "" || ev.AgentID == "" {
+		if ev.AgentType == "" || ev.AgentID == "" || prev.earlierConv(at) {
 			return prev
 		}
 		if late && !working(prev.State) {
 			return prev
 		}
 		next := prev
+		if i := slices.IndexFunc(prev.Recent, func(sa Subagent) bool { return sa.ID == ev.AgentID }); i >= 0 {
+			if !prev.Recent[i].Ended.Before(at) {
+				return prev // its SubagentStop arrived first: it already finished
+			}
+			// Finished earlier and started again (continued with
+			// SendMessage): it runs under the same agent id.
+			next.Recent = slices.Delete(slices.Clone(prev.Recent), i, i+1)
+		}
 		next.Subagents = withSubagent(prev.Subagents, Subagent{ID: ev.AgentID, Type: ev.AgentType, Started: at})
 		return next
 	case hook.SubagentStop:
-		if ev.AgentType == "" {
+		if ev.AgentType == "" || ev.AgentID == "" {
 			return prev
 		}
-		if _, ok := prev.Subagents[ev.AgentID]; !ok {
-			return prev
+		sa, ok := prev.Subagents[ev.AgentID]
+		if !ok {
+			if prev.earlierConv(at) {
+				return prev // a late stop from before /clear
+			}
+			sa = Subagent{ID: ev.AgentID, Type: ev.AgentType}
 		}
+		sa.Ended, sa.LastMessage = at, clipBytes(ev.LastMessage, MaxAgentMessage)
 		next := prev
-		next.Subagents = withoutSubagent(prev.Subagents, ev.AgentID)
+		if ok {
+			next.Subagents = withoutSubagent(prev.Subagents, ev.AgentID)
+		}
+		next.Recent = withRecent(prev.Recent, sa)
 		return next
 	}
 
@@ -129,6 +160,7 @@ func ApplyHook(prev Info, ev hook.Event, shown bool) Info {
 			// the session (this turn may be denied or interrupted, which
 			// fires no Stop).
 			next.LastMessage = ""
+			next.TurnAt = at
 		}
 		return transition(next, Working, "", next.Unread, at)
 	case hook.PreToolUse:
@@ -178,7 +210,7 @@ func ApplyHook(prev Info, ev hook.Event, shown bool) Info {
 		if ev.BackgroundTasks > 0 {
 			return transition(next, Working, DetailBackground, next.Unread, at)
 		}
-		next.Subagents = nil
+		next.Recent, next.Subagents = endTurn(prev, at), nil
 		return transition(next, Done, "", !shown, at)
 	case hook.StopFailure:
 		if ev.LastMessage != "" {
@@ -187,14 +219,16 @@ func ApplyHook(prev Info, ev hook.Event, shown bool) Info {
 		return transition(next, Error, ev.Error, next.Unread, at)
 	case hook.SessionStart:
 		if ev.Source != hook.SourceCompact {
-			next.Subagents = nil
+			next.Subagents, next.Recent = nil, nil
 			next.Tool = ""
+			next.ConvAt = at
 		} else if prev.State == Working && prev.Detail == DetailAutoCompacting {
 			return transition(next, Working, "", next.Unread, at)
 		}
 		return transition(next, Idle, "", next.Unread, at)
 	case hook.SessionEnd:
-		next.Subagents = nil
+		next.Subagents, next.Recent = nil, nil
+		next.ConvAt = at
 		return transition(next, Exited, ev.Reason, next.Unread, at)
 	case hook.PreCompact:
 		detail := DetailCompacting
@@ -373,6 +407,78 @@ func withSubagent(m map[string]Subagent, sa Subagent) map[string]Subagent {
 	maps.Copy(out, m)
 	out[sa.ID] = sa
 	return out
+}
+
+// withRecent returns recent with sa (replacing an entry of the same ID; a
+// repeated stop keeps the earlier message, start and hold times when it
+// reports none), ordered by Ended and cut to the newest MaxStopped; only
+// the newest MaxRecent keep their LastMessage.
+func withRecent(recent []Subagent, sa Subagent) []Subagent {
+	out := make([]Subagent, 0, len(recent)+1)
+	for _, r := range recent {
+		if r.ID != sa.ID {
+			out = append(out, r)
+			continue
+		}
+		if sa.LastMessage == "" {
+			sa.LastMessage = r.LastMessage
+		}
+		if sa.Started.IsZero() {
+			sa.Started = r.Started
+		}
+		if sa.Held.Before(r.Held) {
+			sa.Held = r.Held
+		}
+	}
+	out = append(out, sa)
+	slices.SortStableFunc(out, func(a, b Subagent) int { return a.Ended.Compare(b.Ended) })
+	if len(out) > MaxStopped {
+		out = out[len(out)-MaxStopped:]
+	}
+	for i := 0; i < len(out)-MaxRecent; i++ {
+		out[i].LastMessage = "" // only the shown ones need their result
+	}
+	return out
+}
+
+// endTurn returns prev.Recent for the end of the turn at at: every agent
+// still running finishes at at (its stop may be in flight), and the agents
+// that finished during the turn (at or after prev.TurnAt) are held at at,
+// so the turn's team stays for RecentTTL after the turn.
+func endTurn(prev Info, at time.Time) []Subagent {
+	recent := prev.Recent
+	if !prev.TurnAt.IsZero() && slices.ContainsFunc(recent, func(sa Subagent) bool { return !sa.Ended.Before(prev.TurnAt) }) {
+		recent = slices.Clone(recent)
+		for i := range recent {
+			if !recent[i].Ended.Before(prev.TurnAt) && recent[i].Held.Before(at) {
+				recent[i].Held = at
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(prev.Subagents)) {
+		sa := prev.Subagents[id]
+		sa.Ended, sa.Held = at, at
+		recent = withRecent(recent, sa)
+	}
+	return recent
+}
+
+// earlierConv reports whether an event at at belongs to the conversation
+// before the newest /clear or session end (within MaxReorder of it; an
+// older time is taken as a wall-clock step and not judged).
+func (a Info) earlierConv(at time.Time) bool {
+	return !a.ConvAt.IsZero() && at.Before(a.ConvAt) && a.ConvAt.Sub(at) <= MaxReorder
+}
+
+// clipBytes cuts s to at most n bytes on a rune boundary.
+func clipBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func withoutSubagent(m map[string]Subagent, id string) map[string]Subagent {

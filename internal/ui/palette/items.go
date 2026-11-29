@@ -93,9 +93,9 @@ func DefaultEnv(sock string) Env {
 //   - Sessions: title = name, subtitle = cwd · state; Enter shows it.
 //   - Actions: New session, then for the shown session (the active tile's
 //     while the grid is up, env.Focused) Resume (when it is not running),
-//     Rename, Kill (confirmed), Pin/Unpin, Move up/down, Events and Zoom;
-//     Grid (while a session runs or the grid is up), Theme: <each>, Doctor,
-//     Help and Detach. ("Toggle orchestrate" joins in v0.5.)
+//     Rename, Kill (confirmed), Pin/Unpin, Move up/down, Toggle
+//     orchestration, Events and Zoom; Grid (while a session runs or the
+//     grid is up), Theme: <each>, Doctor, Help and Detach.
 //   - Directories: distinct session directories, most recently active
 //     first, then env.Dirs; Enter opens the new-session form there.
 func Items(s rpc.Snapshot, env Env) []Item {
@@ -173,6 +173,13 @@ func Items(s rpc.Snapshot, env Env) []Item {
 			}
 			action("Move session up", name, "", rpcCall(rpc.MethodSessionMove, rpc.MoveParams{ID: v.ID, Delta: -1}))
 			action("Move session down", name, "", rpcCall(rpc.MethodSessionMove, rpc.MoveParams{ID: v.ID, Delta: 1}))
+			on := !v.Orchestrate
+			sub := name + sep + "now off: claude splits work across role agents"
+			if v.Orchestrate {
+				sub = name + sep + "now on: turn it off"
+			}
+			action("Toggle orchestration", sub, key("orchestrate"),
+				rpcCall(rpc.MethodSessionOrchestrate, rpc.OrchestrateParams{ID: v.ID, On: &on}))
 		}
 		if env.Events != nil {
 			action("Session events", name, "", func() error { return env.Events(v.ID, v.Name) })

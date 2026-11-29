@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -36,13 +37,22 @@ const (
 	RestoreNone = "none"
 )
 
+// DefaultMaxSubagents is the CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS value a
+// session gets when its profile leaves max_subagents unset (spec §6.6(a)).
+const DefaultMaxSubagents = 10
+
+// DefaultMaxParallel is orchestration.max_parallel's default: the most
+// Agent calls the orchestration protocol asks claude to launch at once.
+const DefaultMaxParallel = 6
+
 // Config is the full adhoc configuration.
 type Config struct {
-	Claude   ClaudeConfig       `toml:"claude"`
-	Profiles map[string]Profile `toml:"profiles"`
-	UI       UIConfig           `toml:"ui"`
-	Notify   NotifyConfig       `toml:"notify"`
-	Env      EnvConfig          `toml:"env"`
+	Claude        ClaudeConfig        `toml:"claude"`
+	Profiles      map[string]Profile  `toml:"profiles"`
+	UI            UIConfig            `toml:"ui"`
+	Notify        NotifyConfig        `toml:"notify"`
+	Env           EnvConfig           `toml:"env"`
+	Orchestration OrchestrationConfig `toml:"orchestration"`
 	// Keys overrides global key bindings: action name (lower case, e.g.
 	// "next", "palette", "jump1") -> tmux key names separated by spaces
 	// ("M-l", "M-/ M-?"; "" or "none" unbinds). In the file a value may
@@ -63,9 +73,42 @@ type Profile struct {
 	PermissionMode string `toml:"permission_mode"`
 	// MCP is "inherit" (or ""), "none" (--strict-mcp-config) or a path to an
 	// MCP JSON file (--mcp-config <path> --strict-mcp-config).
-	MCP         string   `toml:"mcp"`
-	Orchestrate bool     `toml:"orchestrate"`
-	ExtraArgs   []string `toml:"extra_args"`
+	MCP string `toml:"mcp"`
+	// Orchestrate is the default of a new session's orchestrate flag (v0.5:
+	// while it is on, the UserPromptSubmit hook injects the orchestration
+	// protocol; M-a toggles it per session).
+	Orchestrate bool `toml:"orchestrate"`
+	// MaxSubagents sets CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS for the
+	// session's claude; see SubagentLimit.
+	MaxSubagents int      `toml:"max_subagents"`
+	ExtraArgs    []string `toml:"extra_args"`
+}
+
+// SubagentLimit is the CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS value the
+// profile asks for: MaxSubagents when positive, DefaultMaxSubagents when
+// it is 0 (unset), and -1 (leave the variable unset, i.e. claude's own
+// default) when it is negative.
+func (p Profile) SubagentLimit() int {
+	switch {
+	case p.MaxSubagents > 0:
+		return p.MaxSubagents
+	case p.MaxSubagents < 0:
+		return -1
+	}
+	return DefaultMaxSubagents
+}
+
+// OrchestrationConfig configures the in-session orchestration protocol
+// (spec §6.6(a)).
+type OrchestrationConfig struct {
+	// ProtocolFile replaces the built-in protocol text with the file's
+	// content ({{max_parallel}} and {{roles}} are substituted). "~/" is the
+	// home directory and a relative path is relative to config.toml's
+	// directory; Load makes it absolute. "" = the built-in text.
+	ProtocolFile string `toml:"protocol_file"`
+	// MaxParallel is the most Agent calls the protocol allows in one
+	// message ({{max_parallel}}); Load turns <= 0 into DefaultMaxParallel.
+	MaxParallel int `toml:"max_parallel"`
 }
 
 // ClaudeConfig configures how claude is launched.
@@ -117,20 +160,22 @@ func Default() Config {
 			"default":      {MCP: "inherit"},
 			"orchestrator": {MCP: "inherit", Orchestrate: true},
 		},
-		UI:     UIConfig{Theme: "tokyonight", Icons: "unicode", SidebarWidth: 34},
-		Notify: NotifyConfig{Bell: true},
+		UI:            UIConfig{Theme: "tokyonight", Icons: "unicode", SidebarWidth: 34},
+		Notify:        NotifyConfig{Bell: true},
+		Orchestration: OrchestrationConfig{MaxParallel: DefaultMaxParallel},
 	}
 }
 
 // fileConfig mirrors Config but defers profile decoding so a file profile is
 // merged onto the built-in profile of the same name instead of replacing it.
 type fileConfig struct {
-	Claude   ClaudeConfig              `toml:"claude"`
-	Profiles map[string]toml.Primitive `toml:"profiles"`
-	UI       UIConfig                  `toml:"ui"`
-	Notify   NotifyConfig              `toml:"notify"`
-	Env      EnvConfig                 `toml:"env"`
-	Keys     map[string]any            `toml:"keys"`
+	Claude        ClaudeConfig              `toml:"claude"`
+	Profiles      map[string]toml.Primitive `toml:"profiles"`
+	UI            UIConfig                  `toml:"ui"`
+	Notify        NotifyConfig              `toml:"notify"`
+	Env           EnvConfig                 `toml:"env"`
+	Orchestration OrchestrationConfig       `toml:"orchestration"`
+	Keys          map[string]any            `toml:"keys"`
 }
 
 // Load reads the TOML file at path over Default(). A missing file yields
@@ -146,12 +191,14 @@ func Load(path string) (Config, error) {
 		return cfg, fmt.Errorf("config: %w", err)
 	}
 
-	fc := fileConfig{Claude: cfg.Claude, UI: cfg.UI, Notify: cfg.Notify, Env: cfg.Env}
+	fc := fileConfig{Claude: cfg.Claude, UI: cfg.UI, Notify: cfg.Notify, Env: cfg.Env, Orchestration: cfg.Orchestration}
 	md, err := toml.Decode(string(data), &fc)
 	if err != nil {
 		return Default(), fmt.Errorf("config %s: %w", path, err)
 	}
 	cfg.Claude, cfg.UI, cfg.Notify, cfg.Env = fc.Claude, fc.UI, fc.Notify, fc.Env
+	cfg.Orchestration = fc.Orchestration
+	cfg.Orchestration.ProtocolFile = resolvePath(cfg.Orchestration.ProtocolFile, filepath.Dir(path))
 	for name, prim := range fc.Profiles {
 		p := cfg.Profiles[name]
 		if err := md.PrimitiveDecode(prim, &p); err != nil {
@@ -231,6 +278,32 @@ func (c *Config) normalize() {
 	if c.UI.Icons != "unicode" && c.UI.Icons != "ascii" {
 		c.UI.Icons = d.UI.Icons
 	}
+	if c.Orchestration.MaxParallel <= 0 {
+		c.Orchestration.MaxParallel = d.Orchestration.MaxParallel
+	}
+}
+
+// resolvePath makes a configured file path absolute: "~" and "~/..." are
+// under the home directory, a relative path is under dir (the config
+// file's directory). "" stays "".
+func resolvePath(p, dir string) string {
+	p = strings.TrimSpace(p)
+	switch {
+	case p == "":
+		return ""
+	case p == "~" || strings.HasPrefix(p, "~/"):
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return p
+		}
+		return filepath.Join(home, p[1:])
+	case filepath.IsAbs(p):
+		return filepath.Clean(p)
+	}
+	if abs, err := filepath.Abs(filepath.Join(dir, p)); err == nil {
+		return abs
+	}
+	return p
 }
 
 // Profile returns the named profile. An unknown (or empty) name falls back

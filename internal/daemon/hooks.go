@@ -268,25 +268,44 @@ func (d *Daemon) matchHook(ev hook.Event) (*session, string) {
 //     program (a wrapper script that does not exec claude); a child running
 //     the same program as the pane process is a nested claude
 func (d *Daemon) fromOwnClaude(s *session, ev hook.Event, how string) bool {
-	if how == "session_id" || (ev.SessionID != "" && ev.SessionID == s.rec.ClaudeSessionID) {
+	o := claudeOwner{claudeSessionID: s.rec.ClaudeSessionID, claudePID: s.rec.ClaudePID, serverPID: d.tmuxServerPID}
+	if pane, ok := paneByID(d.panes, s.rec.PaneID); ok {
+		o.panePID = pane.PID
+	}
+	return ownClaude(ev, how, o)
+}
+
+// claudeOwner is what ownClaude weighs a hook's claude against: the
+// session's claude session id and pid, its pane's process (0 = unknown)
+// and the tmux server pid (asked only when needed).
+type claudeOwner struct {
+	claudeSessionID string
+	claudePID       int
+	panePID         int
+	serverPID       func() int
+}
+
+// ownClaude is the rule of fromOwnClaude, shared with session.context
+// (which runs without d.mu on a ctxIndex).
+func ownClaude(ev hook.Event, how string, o claudeOwner) bool {
+	if how == "session_id" || (ev.SessionID != "" && ev.SessionID == o.claudeSessionID) {
 		return true
 	}
 	pid := ev.ClaudePID
-	if pid == 0 || (s.rec.ClaudePID != 0 && pid == s.rec.ClaudePID) {
+	if pid == 0 || (o.claudePID != 0 && pid == o.claudePID) {
 		return true
 	}
-	pane, ok := paneByID(d.panes, s.rec.PaneID)
-	if ok && pid == pane.PID {
+	if o.panePID > 0 && pid == o.panePID {
 		return true
 	}
 	ppid := parentPID(pid)
 	if ppid <= 1 {
 		return false
 	}
-	if srv := d.tmuxServerPID(); srv > 0 && ppid == srv {
+	if srv := o.serverPID(); srv > 0 && ppid == srv {
 		return true
 	}
-	return ok && ppid == pane.PID && !sameExe(pid, pane.PID)
+	return o.panePID > 0 && ppid == o.panePID && !sameExe(pid, o.panePID)
 }
 
 // tmuxServerPID is the tmux server's pid: the parent of every pane
@@ -395,6 +414,7 @@ func (d *Daemon) ingestLocked(ctx context.Context, ev hook.Event) {
 	if !internalAgentEvent(ev) {
 		d.addEvent(ctx, s, ev.Time(), ev.Event, hookDetail(ev))
 	}
+	d.offNoticeDone(ctx, s, ev)
 	d.commit(ctx, s, before, sourceHook)
 }
 
@@ -542,11 +562,16 @@ func hookDetail(ev hook.Event) string {
 		add(ev.NotificationType)
 		add(ev.Message)
 	case hook.SubagentStart, hook.SubagentStop:
+		// The role (agent_type, e.g. "adhoc:reviewer") leads; a finished
+		// agent adds the head of its result.
 		if ev.AgentType == "" {
 			add("internal")
 		}
 		add(ev.AgentType)
 		add(short(ev.AgentID))
+		if ev.Event == hook.SubagentStop && ev.AgentType != "" {
+			add(ev.LastMessage)
+		}
 	case hook.Stop:
 		if ev.BackgroundTasks > 0 {
 			add(strconv.Itoa(ev.BackgroundTasks) + " background")

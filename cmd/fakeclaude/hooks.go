@@ -210,20 +210,30 @@ func (r *hookRunner) env(def hookDef, sessionID string) []string {
 	return out
 }
 
+// contextEvents are the events whose sync hooks may add context for the
+// model through hookSpecificOutput.additionalContext (the events adhoc's
+// plugin runs synchronously).
+var contextEvents = map[string]bool{evSessionStart: true, evUserPromptSubmit: true}
+
+// maxHookOutput bounds the stdout kept from one sync hook; claude caps
+// additionalContext at 10,000 characters.
+const maxHookOutput = 64 << 10
+
 // emit runs every hook registered for event whose matcher accepts target,
 // with payload as JSON on stdin. Sync hooks are awaited (bounded by their
-// timeout); async ones are started and left running. Hook output is
+// timeout); async ones are started and left running. The stdout of sync
+// SessionStart and UserPromptSubmit hooks is parsed for additionalContext
+// (see hookContext), which emit returns; any other hook output is
 // discarded. The returned errors are hooks that could not be started.
-func (r *hookRunner) emit(event, target, sessionID string, payload map[string]any) []error {
+func (r *hookRunner) emit(event, target, sessionID string, payload map[string]any) (contexts []string, errs []error) {
 	defs := r.hooks[event]
 	if len(defs) == 0 {
-		return nil
+		return nil, nil
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
-		return []error{err}
+		return nil, []error{err}
 	}
-	var errs []error
 	for _, def := range defs {
 		if !def.matches(target) {
 			continue
@@ -241,16 +251,27 @@ func (r *hookRunner) emit(event, target, sessionID string, payload map[string]an
 		}
 		cmd.Dir = r.cwd
 		cmd.Env = r.env(def, sessionID)
-		cmd.Stdin = bytes.NewReader(data) // stdout and stderr go to /dev/null
+		cmd.Stdin = bytes.NewReader(data) // stderr (and stdout unless captured) go to /dev/null
 		cmd.WaitDelay = time.Second
+		var out *limitedBuffer
+		if !def.async && contextEvents[event] {
+			out = &limitedBuffer{max: maxHookOutput}
+			cmd.Stdout = out
+		}
 		if err := cmd.Start(); err != nil {
 			cancel()
 			errs = append(errs, fmt.Errorf("%s hook: %w", event, err))
 			continue
 		}
 		if !def.async {
-			_ = cmd.Wait()
+			err := cmd.Wait()
 			cancel()
+			// Like claude, only a hook that exits 0 adds context.
+			if out != nil && err == nil {
+				if c := hookContext(event, out.Bytes()); c != "" {
+					contexts = append(contexts, c)
+				}
+			}
 			continue
 		}
 		r.wg.Add(1)
@@ -260,8 +281,47 @@ func (r *hookRunner) emit(event, target, sessionID string, payload map[string]an
 			_ = cmd.Wait()
 		}()
 	}
-	return errs
+	return contexts, errs
 }
+
+// hookContext extracts the context a sync hook adds for the model from its
+// stdout: the JSON object {"hookSpecificOutput": {"hookEventName": event,
+// "additionalContext": "..."}} documented for SessionStart and
+// UserPromptSubmit. Anything else (no output, plain text, invalid JSON,
+// another event name) yields "".
+func hookContext(event string, out []byte) string {
+	out = bytes.TrimSpace(out)
+	if len(out) == 0 || out[0] != '{' {
+		return ""
+	}
+	var o struct {
+		HookSpecificOutput struct {
+			HookEventName     string `json:"hookEventName"`
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal(out, &o); err != nil || o.HookSpecificOutput.HookEventName != event {
+		return ""
+	}
+	return o.HookSpecificOutput.AdditionalContext
+}
+
+// limitedBuffer keeps the first max bytes written to it and drops the
+// rest while still reporting success, so a chatty hook never blocks on a
+// full pipe.
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if room := b.max - b.buf.Len(); room > 0 {
+		b.buf.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) Bytes() []byte { return b.buf.Bytes() }
 
 // wait waits up to d for async hooks still running (used before exit so
 // SessionEnd gets delivered). It reports whether all of them finished.

@@ -514,6 +514,13 @@ func TestHookDetailAndClip(t *testing.T) {
 	if got := hookDetail(hook.Event{Event: hook.SubagentStop, AgentID: "abcdef0123456789"}); got != "internal · abcdef01" {
 		t.Errorf("internal subagent detail %q", got)
 	}
+	if got := hookDetail(hook.Event{Event: hook.SubagentStop, AgentID: "abcdef0123456789", AgentType: "adhoc:reviewer",
+		LastMessage: "PASS:\n  no findings"}); got != "adhoc:reviewer · abcdef01 · PASS: no findings" {
+		t.Errorf("hookDetail(SubagentStop) = %q", got)
+	}
+	if got := hookDetail(hook.Event{Event: hook.SubagentStart, AgentID: "abcdef0123456789", AgentType: "adhoc:implementer"}); got != "adhoc:implementer · abcdef01" {
+		t.Errorf("hookDetail(SubagentStart) = %q", got)
+	}
 	if got := hookDetail(hook.Event{Event: hook.UserPromptSubmit, PromptHead: hook.TaskNotificationPrefix + "x"}); got != "automatic turn" {
 		t.Errorf("automatic turn detail %q", got)
 	}

@@ -156,6 +156,7 @@ func TestMigrateFromV1(t *testing.T) {
 	mustCreate(t, s, &Session{ID: "old", Name: "v0.1 row"})
 	// Roll the schema back to v0.1.
 	for _, q := range []string{
+		"ALTER TABLE sessions DROP COLUMN max_subagents",
 		"DROP TABLE events",
 		"UPDATE schema_version SET version = 1",
 	} {

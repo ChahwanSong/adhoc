@@ -37,7 +37,8 @@ var recordedEnv = []string{"CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "CLAUDE_P
 	"CLAUDECODE", "ADHOC_SID"}
 
 // recordHook is the recorder's main. An argument "--sleep=D" makes it sleep
-// for D after recording, to tell sync from async hooks.
+// for D after recording, to tell sync from async hooks; "--stdout=TEXT"
+// prints TEXT and "--exit=N" exits with status N.
 func recordHook(out string) int {
 	rec := hookRecord{Args: os.Args[1:], PPID: os.Getppid(), TS: time.Now().UnixNano(), Env: map[string]string{}}
 	rec.Cwd, _ = os.Getwd()
@@ -60,13 +61,20 @@ func recordHook(out string) int {
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
 	_, _ = f.Write(append(line, '\n'))
 	_ = f.Close()
+	code := 0
 	for _, a := range os.Args[1:] {
 		if v, ok := strings.CutPrefix(a, "--sleep="); ok {
 			d, _ := time.ParseDuration(v)
 			time.Sleep(d)
 		}
+		if v, ok := strings.CutPrefix(a, "--stdout="); ok {
+			fmt.Print(v)
+		}
+		if v, ok := strings.CutPrefix(a, "--exit="); ok {
+			code, _ = strconv.Atoi(v)
+		}
 	}
-	return 0
+	return code
 }
 
 func (r hookRecord) event() string { return r.Args[0] }

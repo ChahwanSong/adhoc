@@ -18,11 +18,13 @@
 // Every start appends one JSON line to $FAKECLAUDE_LOG (if set):
 //
 //	{"argv":[args without program name],"pid":N,"cwd":"...","hasClaudeEnv":bool,
-//	 "claudeEnv":[leaked var names],"adhocSid":"$ADHOC_SID","ts":unix nanos}
+//	 "claudeEnv":[leaked var names],"adhocSid":"$ADHOC_SID",
+//	 "maxSubagents":"$CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" (omitted when unset),"ts":unix nanos}
 //
 // hasClaudeEnv reports CLAUDECODE, CLAUDE_CODE_* (except
-// CLAUDE_CODE_PLUGIN_DIRS, which adhoc sets on purpose) or another var adhoc
-// must scrub (CLAUDE_PID, CLAUDE_JOB_DIR, CLAUDE_EFFORT, AI_AGENT).
+// CLAUDE_CODE_PLUGIN_DIRS and CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS, which
+// adhoc sets on purpose) or another var adhoc must scrub (CLAUDE_PID,
+// CLAUDE_JOB_DIR, CLAUDE_EFFORT, AI_AGENT).
 //
 // Startup errors mirror claude: an existing transcript for --session-id in
 // this directory prints "Error: Session ID U is already in use." and a
@@ -47,6 +49,17 @@
 // prompt_input_exit for /exit and Ctrl-D, other for stdin EOF, "/fake exit
 // 0" and fatal signals, none for "/fake exit N" with N != 0 (a crash). Exit
 // waits up to 1.5 s for running hooks.
+//
+// A sync SessionStart or UserPromptSubmit hook that exits 0 may add context
+// for the model by printing {"hookSpecificOutput": {"hookEventName":
+// "<event>", "additionalContext": "..."}} (claude's documented format;
+// other output is ignored). The fake has no model, so it shows a line
+// "⎿  <event> hook context (N chars): <first line>" and appends
+// {"pid":N,"adhocSid":"...","sessionId":"...","event":"UserPromptSubmit",
+// "prompt":"...","source":"...","orchestration":bool,"context":"...","ts":N}
+// to $FAKECLAUDE_CONTEXTLOG (default $FAKECLAUDE_LOG + ".context");
+// orchestration reports whether the context contains adhoc's protocol
+// marker "[adhoc] Orchestration mode is ON".
 //
 // # Screen and input
 //
@@ -76,6 +89,9 @@
 //	                          SubagentStop each, then an automatic turn: one
 //	                          "<task-notification>" UserPromptSubmit per agent,
 //	                          Stop, SubagentStop with agent_type ""
+//	/fake orchestrate [N]     like "/fake subagents" with two agents of types
+//	                          adhoc:implementer and adhoc:reviewer, which
+//	                          report back after N s (default 3)
 //	/fake fail [error]        a turn ending in StopFailure (default api_error)
 //	/fake clear, /clear       SessionEnd(clear), new session id, SessionStart(clear)
 //	/fake compact [N], /compact

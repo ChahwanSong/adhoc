@@ -712,9 +712,10 @@ func (d *Daemon) ensureRunning(ctx context.Context, s *session, prompt string) (
 			return notLaunched, err
 		}
 	} else {
-		argv := claude.Command(spec)
-		if _, err := d.tm.Run(ctx, "respawn-pane", "-k", "-t", s.rec.PaneID, "-c", tmux.ArgLiteral(s.rec.Cwd),
-			"-e", "ADHOC_SID="+s.rec.ID, claude.ShellQuote(argv)); err != nil {
+		args := []string{"respawn-pane", "-k", "-t", s.rec.PaneID, "-c", tmux.ArgLiteral(s.rec.Cwd)}
+		args = append(args, envArgs(d.launchEnv(s))...)
+		args = append(args, claude.ShellQuote(claude.Command(spec)))
+		if _, err := d.tm.Run(ctx, args...); err != nil {
 			return notLaunched, fmt.Errorf("respawn session: %w", err)
 		}
 		s.dead = false

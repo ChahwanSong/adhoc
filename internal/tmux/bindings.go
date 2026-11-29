@@ -82,6 +82,9 @@ func fixed(cmd string) func(string) string { return func(string) string { return
 //     alt+shift+arrows, alt+shift+-, alt+shift+plus/=, alt+shift+d and
 //     ctrl+alt+1..9/,/left. alt+x, alt+/, alt+shift+/ (M-?) and alt+w are
 //     not bound, so they reach tmux.
+//   - v0.5 M-a (orchestration toggle, spec §6.6(a)): Meta+A is in neither
+//     list above (Claude Code's readline set is Alt+B/F/D/Y; Ctrl+A, not
+//     Alt+A, is start of line), and Windows Terminal does not bind alt+a.
 var actions = []Action{
 	{Name: "next", Keys: []string{"M-j"}, Desc: "next session", command: shell("nav next")},
 	{Name: "prev", Keys: []string{"M-k"}, Desc: "previous session", command: shell("nav prev")},
@@ -92,6 +95,9 @@ var actions = []Action{
 	{Name: "palette", Keys: []string{"M-x"}, Desc: "command palette", command: popup(popupPalette, "palette")},
 	{Name: "help", Keys: []string{"M-/", "M-?"}, Desc: "keys and tips (this help)", command: popup(popupHelp, "help --popup")},
 	{Name: "grid", Keys: []string{"M-w"}, Desc: "grid view of up to 4 sessions", command: shell("grid toggle")},
+	// v0.5: like resume, it acts on the active tile's session in the grid.
+	{Name: "orchestrate", Keys: []string{"M-a"}, Desc: "orchestration on/off for the shown session (from its next prompt)",
+		command: shell(`orchestrate toggle "` + FocusedSessionFormat + `"`)},
 	// run-shell expands the format: in the grid window it names the
 	// active tile's session (a live pane's @adhoc_sid, or the exited
 	// session a tile stands in for), elsewhere "" (the shown session).
@@ -468,6 +474,7 @@ func actionNames() string {
 //	M-u/M-ㅕ nav attention   M-s/M-ㄴ focus toggle   M-r/M-ㄱ resume (shown session)
 //	M-n/M-ㅜ popup form new  M-x/M-ㅌ popup palette  M-/ M-? popup help --popup
 //	M-w/M-ㅈ grid toggle     M-q/M-ㅂ detach-client  M-z/M-ㅋ zoom the shown pane
+//	M-a/M-ㅁ orchestrate toggle (shown session)
 //
 // adhocBin is single-quoted inside the commands, e.g.
 // "run-shell -b '<bin> nav next >/dev/null 2>&1 || true'" (the redirect

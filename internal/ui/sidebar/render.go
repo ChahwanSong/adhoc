@@ -23,9 +23,30 @@ var (
 	homeDir = func() string { h, _ := os.UserHomeDir(); return h }()
 )
 
-// counts renders "⚡3 ⚠1 ✓2 ✗1" (only non-zero states). The pairs are
-// icon segment + number segment so the header can drop whole chips.
+// counts renders "⚡3 ⚠1 ✓2 ✗1" (only non-zero states), then "⚙2" for
+// orchestrated sessions. The pairs are icon segment + number segment so the
+// header can drop whole chips (from the right: the orchestration count
+// goes first).
 func (p painter) counts(s rpc.Snapshot) []seg {
+	out := p.stateCounts(s)
+	n := 0
+	for _, v := range s.Sessions {
+		if v.Orchestrate {
+			n++
+		}
+	}
+	if n > 0 {
+		lead := " "
+		if len(out) == 0 {
+			lead = ""
+		}
+		out = append(out, seg{text: lead + p.ic.Orchestrate, fg: p.th.Accent}, seg{text: strconv.Itoa(n), fg: p.th.Muted})
+	}
+	return out
+}
+
+// stateCounts is the per-state part of counts.
+func (p painter) stateCounts(s rpc.Snapshot) []seg {
 	var out []seg
 	add := func(icon string, col color.Color, n int) {
 		if n <= 0 {
@@ -196,26 +217,39 @@ const (
 	minListLines = 8
 )
 
-// panel is the detail panel for the selected session: a titled rule and
-// the session's last assistant message wrapped to the sidebar width, at
-// most room lines in total (nothing when room < 2 or there is no message).
+// panel is the detail panel for the selected session, at most room lines
+// in total: the agents section (agentsPanel) when the session has an agent
+// team, then a titled rule and the session's last assistant message
+// wrapped to the sidebar width. The agents section leaves the message
+// three lines when there is one and the room allows it. Each section is
+// left out when fewer than 2 lines remain for it; nil when nothing shows.
 func (p painter) panel(v rpc.SessionView, room int) []string {
-	room = min(room, panelMaxLines)
+	limit := panelMaxLines
+	if len(v.Agents) > 0 {
+		limit = panelAgentsMaxLines
+	}
+	room = min(room, limit)
 	if room < 2 || p.w < 8 {
 		return nil
 	}
-	text := wrap(v.LastMessage, p.w-2, room-1, p.ic.Ellipsis)
-	if len(text) == 0 {
-		return nil
+	msgRoom := min(room, panelMaxLines)
+	var out []string
+	if len(v.Agents) > 0 {
+		reserve := 0
+		if strings.TrimSpace(v.LastMessage) != "" && room >= 5 {
+			reserve = 3
+		}
+		out = p.agentsPanel(v, room-reserve)
+		msgRoom = min(room-len(out), panelMaxLines)
 	}
-	label := " last message "
-	lead := p.ic.Border.Top + p.ic.Border.Top
-	rest := max(p.w-lipgloss.Width(lead)-lipgloss.Width(label), 0)
-	out := []string{p.line(nil,
-		seg{text: lead, fg: p.th.Muted},
-		seg{text: label, fg: p.th.Accent},
-		seg{text: strings.Repeat(p.ic.Border.Top, rest), fg: p.th.Muted},
-	)}
+	if msgRoom < 2 {
+		return out
+	}
+	text := wrap(v.LastMessage, p.w-2, msgRoom-1, p.ic.Ellipsis)
+	if len(text) == 0 {
+		return out
+	}
+	out = append(out, p.rule(" last message "))
 	for _, l := range text {
 		out = append(out, p.line(nil, seg{text: " " + l, fg: p.th.Fg}))
 	}

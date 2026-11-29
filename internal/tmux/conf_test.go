@@ -165,7 +165,7 @@ func TestDefaultBindings(t *testing.T) {
 		got[b.Key] = b.Command
 	}
 	pairs := map[string]string{"j": "ㅓ", "k": "ㅏ", "u": "ㅕ", "s": "ㄴ", "n": "ㅜ", "r": "ㄱ", "q": "ㅂ", "z": "ㅋ",
-		"x": "ㅌ", "w": "ㅈ"}
+		"x": "ㅌ", "w": "ㅈ", "a": "ㅁ"}
 	want := []string{"M-/", "M-?"}
 	for l, h := range pairs {
 		want = append(want, "M-"+l, "M-"+h)
@@ -251,9 +251,12 @@ func TestBindingCommandsExecute(t *testing.T) {
 		}
 		_, args, _ := strings.Cut(strings.TrimPrefix(b.Command, "run-shell -b '"+shellWord(bin)), " ")
 		args, _, _ = strings.Cut(args, " >/dev/null")
-		if b.Action == "resume" {
+		switch b.Action {
+		case "resume":
 			// Outside the grid its session format expands to "".
 			args = "resume "
+		case "orchestrate":
+			args = "orchestrate toggle "
 		}
 		want[args] = true
 	}
@@ -269,7 +272,7 @@ func TestBindingCommandsExecute(t *testing.T) {
 		}
 		return true
 	})
-	for _, k := range []string{"nav next", "nav prev", "nav jump 9", "nav attention", "focus toggle", "resume "} {
+	for _, k := range []string{"nav next", "nav prev", "nav jump 9", "nav attention", "focus toggle", "resume ", "orchestrate toggle "} {
 		if !want[k] {
 			t.Errorf("no binding runs %q", k)
 		}

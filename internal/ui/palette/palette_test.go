@@ -121,7 +121,7 @@ func TestPaletteItemsFromSnapshot(t *testing.T) {
 		"New session": "M-n", "Rename session": "", "Kill session": "", "Pin session": "",
 		"Move session up": "", "Move session down": "", "Session events": "", "Zoom session": "M-z",
 		"Toggle grid": "M-w", "Theme: tokyonight": "", "Theme: catppuccin": "", "Doctor": "",
-		"Help": "M-/", "Detach": "M-q",
+		"Help": "M-/", "Detach": "M-q", "Toggle orchestration": "M-a",
 	}
 	n := 0
 	for _, it := range items {
@@ -173,6 +173,7 @@ func TestPaletteItemsFromSnapshot(t *testing.T) {
 		{KindAction, "Rename session", "rename aaaaaaaa-1 api-refactor"},
 		{KindAction, "Pin session", `call session.pin {"id":"aaaaaaaa-1","pinned":true}`},
 		{KindAction, "Move session down", `call session.move {"id":"aaaaaaaa-1","delta":1}`},
+		{KindAction, "Toggle orchestration", `call session.orchestrate {"id":"aaaaaaaa-1","on":true}`},
 		{KindAction, "Theme: tokyonight", `call ui.theme {"name":"tokyonight"}`},
 		{KindAction, "Toggle grid", "call grid.toggle {}"},
 		{KindAction, "Doctor", "exec true doctor"},
@@ -331,14 +332,14 @@ func TestPaletteRenderHighlights(t *testing.T) {
 	if cur == nil || cur.Y != 0 || cur.X != 3 {
 		t.Errorf("cursor = %+v, want the query caret at (3,0)", cur)
 	}
-	for _, tab := range []string{"All 22", "Sessions 4", "Actions 14", "Dirs 4"} {
+	for _, tab := range []string{"All 23", "Sessions 4", "Actions 15", "Dirs 4"} {
 		if !strings.Contains(plain(lines[1]), tab) {
 			t.Errorf("tabs line %q lacks %q", plain(lines[1]), tab)
 		}
 	}
 	// First row selected: bar, icon, title, subtitle, right-aligned key.
 	first := plain(lineWith(t, lines, "api-refactor"))
-	if !strings.HasPrefix(first, "▌ ⚡ api-refactor       ~/src/api · working · shown") || !strings.HasSuffix(first, "M-1 ") {
+	if !strings.HasPrefix(first, "▌ ⚡ api-refactor          ~/src/api · working · shown") || !strings.HasSuffix(first, "M-1 ") {
 		t.Errorf("first row = %q", first)
 	}
 	// Subtitles share one column, wide (Korean) titles included.
@@ -380,7 +381,7 @@ func TestPaletteRenderHighlights(t *testing.T) {
 	press(m, tea.KeyPressMsg{Code: tea.KeyTab})
 	s, _ := m.render()
 	lines = checkBox(t, s, 72, 18)
-	if !strings.Contains(plain(lines[0]), "14/14") {
+	if !strings.Contains(plain(lines[0]), "15/15") {
 		t.Errorf("actions filter count: %q", plain(lines[0]))
 	}
 	if strings.Contains(plain(s), "infra-check") || !strings.Contains(plain(s), "New session") {

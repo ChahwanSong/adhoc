@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -23,13 +24,17 @@ func TestSessionViewJSONBackwardCompatible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{`"tool"`, `"subagents"`, `"lastMessage"`, `"attention"`} {
+	for _, k := range []string{`"tool"`, `"subagents"`, `"lastMessage"`, `"attention"`, `"orchestrate"`, `"agents"`} {
 		if strings.Contains(string(b), k) {
 			t.Errorf("empty %s not omitted: %s", k, b)
 		}
 	}
 
-	full := SessionView{ID: "x", Tool: "Bash", Subagents: 3, LastMessage: "완료", Attention: true}
+	full := SessionView{ID: "x", Tool: "Bash", Subagents: 3, LastMessage: "완료", Attention: true,
+		Agents: []AgentView{
+			{ID: "a1", Type: "adhoc:implementer", State: AgentRunning, Since: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)},
+			{ID: "a2", Type: "adhoc:reviewer", State: AgentDone, Since: time.Date(2026, 11, 29, 10, 1, 0, 0, time.UTC), Summary: "통과"},
+		}}
 	b, err = json.Marshal(full)
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +43,7 @@ func TestSessionViewJSONBackwardCompatible(t *testing.T) {
 	if err := json.Unmarshal(b, &back); err != nil {
 		t.Fatal(err)
 	}
-	if back != full {
+	if !reflect.DeepEqual(back, full) {
 		t.Errorf("round trip = %+v, want %+v", back, full)
 	}
 }

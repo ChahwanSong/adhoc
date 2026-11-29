@@ -125,7 +125,7 @@ func TestASCIIIconsArePure(t *testing.T) {
 	ic := IconSet("ascii")
 	b := ic.Border
 	all := append([]string{ic.NeedsInput, ic.Done, ic.Error, ic.Idle, ic.Exited, ic.Starting, ic.Suspended,
-		ic.Busy, ic.Bar, ic.Ellipsis, ic.Dot, ic.Subagent, ic.Pin, ic.Grid, b.Top, b.Bottom, b.Left, b.Right,
+		ic.Busy, ic.Bar, ic.Ellipsis, ic.Dot, ic.Subagent, ic.Pin, ic.Grid, ic.Orchestrate, ic.TreeMid, ic.TreeEnd, b.Top, b.Bottom, b.Left, b.Right,
 		b.TopLeft, b.TopRight, b.BottomLeft, b.BottomRight}, ic.Working...)
 	for _, s := range all {
 		for _, r := range s {
@@ -136,5 +136,43 @@ func TestASCIIIconsArePure(t *testing.T) {
 	}
 	if IconSet("whatever").Done != IconSet("unicode").Done || !strings.Contains(IconSet("").Bar, "▌") {
 		t.Error("unknown icon kind should fall back to unicode")
+	}
+	for _, set := range []Icons{IconSet("ascii"), IconSet("unicode")} {
+		if set.TreeMid == "" || set.TreeEnd == "" {
+			t.Errorf("tree glyphs missing: %+v", set)
+		}
+	}
+}
+
+// TestRoleColors: every adhoc role has a palette colour, roles of one kind
+// share it, and unknown agent types fall back to Fg.
+func TestRoleColors(t *testing.T) {
+	th := ByName("")
+	if got := RoleName("adhoc:git-steward"); got != "git-steward" {
+		t.Errorf("RoleName(adhoc:git-steward) = %q", got)
+	}
+	for _, typ := range []string{"Explore", "other:reviewer", "adhoc-spike:researcher", ""} {
+		if got := RoleName(typ); got != typ {
+			t.Errorf("RoleName(%q) = %q, want unchanged", typ, got)
+		}
+		if th.Role(typ) != th.Fg {
+			t.Errorf("Role(%q) is not Fg", typ)
+		}
+	}
+	palette := []any{th.Accent, th.Working, th.Done, th.NeedsInput, th.Error}
+	for _, role := range []string{"planner", "explorer", "implementer", "tester", "reviewer", "researcher", "remote-ops", "reporter", "git-steward"} {
+		col := th.Role("adhoc:" + role)
+		found := false
+		for _, p := range palette {
+			if p == any(col) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("Role(adhoc:%s) = %v, not a palette state colour", role, col)
+		}
+	}
+	if th.Role("adhoc:reviewer") != th.Role("adhoc:tester") || th.Role("adhoc:explorer") != th.Role("adhoc:researcher") {
+		t.Error("roles of one kind should share a colour")
 	}
 }

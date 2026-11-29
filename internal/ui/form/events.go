@@ -148,7 +148,9 @@ func (m *eventsModel) View() tea.View {
 	return v
 }
 
-// row renders "15:04:05  Kind              detail" clipped to w cells.
+// row renders "15:04:05  Kind              detail" clipped to w cells. A
+// subagent event's detail leads with the agent's role, drawn in its role
+// colour ("adhoc:reviewer · a6417e54 · PASS ...").
 func (m *eventsModel) row(ev rpc.EventView, w int) string {
 	st := m.st
 	ts := ev.TS.Local().Format("15:04:05")
@@ -158,8 +160,21 @@ func (m *eventsModel) row(ev rpc.EventView, w int) string {
 	kind := clipCells(cleanText(ev.Kind), eventsKindWidth-1)
 	kind += strings.Repeat(" ", eventsKindWidth-lipgloss.Width(kind))
 	rest := max(w-lipgloss.Width(ts)-2-eventsKindWidth, 0)
-	return st.muted.Render(ts+"  ") + m.kindStyle(ev.Kind).Render(kind) + st.text.Render(clipCells(cleanText(ev.Detail), rest))
+	detail := clipCells(cleanText(ev.Detail), rest)
+	line := st.muted.Render(ts+"  ") + m.kindStyle(ev.Kind).Render(kind)
+	if (ev.Kind == hookSubagentStart || ev.Kind == hookSubagentStop) && detail != "" {
+		role, _, _ := strings.Cut(detail, " · ")
+		return line + lipgloss.NewStyle().Foreground(st.th.Role(role)).Render(role) + st.text.Render(detail[len(role):])
+	}
+	return line + st.text.Render(detail)
 }
+
+// Hook event kinds of the agent team (hook.SubagentStart/Stop; the form
+// package does not import hook).
+const (
+	hookSubagentStart = "SubagentStart"
+	hookSubagentStop  = "SubagentStop"
+)
 
 func (m *eventsModel) kindStyle(kind string) lipgloss.Style {
 	s := lipgloss.NewStyle()
@@ -167,8 +182,10 @@ func (m *eventsModel) kindStyle(kind string) lipgloss.Style {
 	switch kind {
 	case "PermissionRequest", "Notification":
 		return s.Foreground(th.NeedsInput)
-	case "Stop":
+	case "Stop", hookSubagentStop:
 		return s.Foreground(th.Done)
+	case hookSubagentStart:
+		return s.Foreground(th.Working)
 	case "StopFailure", "PostToolUseFailure":
 		return s.Foreground(th.Error)
 	case "status", "trust", "rekey":

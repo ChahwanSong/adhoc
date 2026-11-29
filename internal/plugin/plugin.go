@@ -47,11 +47,10 @@ var Events = []string{
 }
 
 // Sync reports whether the hook for event runs synchronously (claude waits
-// for it). Only SessionStart and UserPromptSubmit are sync, so they can
-// return additionalContext in v0.5; every other event is "async": true.
-func Sync(event string) bool {
-	return event == hook.SessionStart || event == hook.UserPromptSubmit
-}
+// for it). Only SessionStart and UserPromptSubmit are sync (hook.IsSync),
+// so they can return additionalContext (v0.5); every other event is
+// "async": true.
+func Sync(event string) bool { return hook.IsSync(event) }
 
 // files is the plugin tree. plugin.json carries a placeholder version that
 // Install replaces.

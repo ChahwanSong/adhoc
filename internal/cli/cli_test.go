@@ -146,6 +146,13 @@ func TestCommandsSendRPCs(t *testing.T) {
 		{[]string{"theme", "light"}, []string{`ui.theme {"name":"light"}`}},
 		{[]string{"grid", "toggle"}, []string{`grid.toggle {}`}},
 		{[]string{"grid", "toggle", "a", "b"}, []string{`grid.toggle {"ids":["a","b"]}`}},
+		{[]string{"orchestrate"}, []string{`session.orchestrate {"id":""}`}},
+		{[]string{"orchestrate", "toggle", ""}, []string{`session.orchestrate {"id":""}`}},
+		{[]string{"orchestrate", "on", "foo"}, []string{`session.orchestrate {"id":"foo","on":true}`}},
+		{[]string{"orchestrate", "off"}, []string{`session.orchestrate {"id":"","on":false}`}},
+		{[]string{"orchestrate", "foo"}, []string{`session.orchestrate {"id":"foo"}`}},
+		// A session named like a verb is reached with an explicit verb.
+		{[]string{"orchestrate", "toggle", "off"}, []string{`session.orchestrate {"id":"off"}`}},
 		{[]string{"hook-tmux", "died", "%7", "0", "9"}, []string{`tmux.event {"kind":"died","pane":"%7","status":0,"signal":9}`}},
 		{[]string{"hook-tmux", "died", "%7", "", "x"}, []string{`tmux.event {"kind":"died","pane":"%7","status":0,"signal":0}`}},
 	}
@@ -390,11 +397,14 @@ func TestProfileSummary(t *testing.T) {
 		p    config.Profile
 		want string
 	}{
-		{config.Profile{}, "your Claude settings"},
-		{config.Profile{MCP: "inherit"}, "your Claude settings"},
+		{config.Profile{}, "your Claude settings · orchestration off"},
+		{config.Profile{MCP: "inherit"}, "your Claude settings · orchestration off"},
 		{config.Profile{Model: "haiku", PermissionMode: "plan", MCP: "none", Orchestrate: true},
-			"model haiku · permissions plan · no MCP · orchestrate"},
-		{config.Profile{MCP: "/etc/adhoc/mcp.json", ExtraArgs: []string{"--verbose"}}, "MCP mcp.json · --verbose"},
+			"model haiku · permissions plan · no MCP · orchestration on"},
+		{config.Profile{MCP: "/etc/adhoc/mcp.json", ExtraArgs: []string{"--verbose"}}, "MCP mcp.json · --verbose · orchestration off"},
+		{config.Profile{Orchestrate: true, MaxSubagents: 4}, "your Claude settings · orchestration on · ≤4 subagents"},
+		{config.Profile{MaxSubagents: -1}, "your Claude settings · orchestration off · claude's subagent cap"},
+		{config.Profile{MaxSubagents: config.DefaultMaxSubagents}, "your Claude settings · orchestration off"},
 	} {
 		if got := profileSummary(c.p); got != c.want {
 			t.Errorf("profileSummary(%+v) = %q, want %q", c.p, got, c.want)
@@ -403,7 +413,7 @@ func TestProfileSummary(t *testing.T) {
 	cfg := config.Default()
 	d := newFormDefaults(paths.Paths{ClaudeJSON: "/x/.claude.json"}, cfg, "/work")
 	if d.Cwd != "/work" || d.ClaudeJSON != "/x/.claude.json" || len(d.Summaries) != len(d.Profiles) ||
-		d.Summaries["orchestrator"] != "orchestrate" {
+		d.Summaries["orchestrator"] != "your Claude settings · orchestration on" {
 		t.Errorf("newFormDefaults = %+v", d)
 	}
 }

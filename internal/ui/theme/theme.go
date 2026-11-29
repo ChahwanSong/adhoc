@@ -13,6 +13,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
+	"github.com/ChahwanSong/adhoc/internal/orchestrate"
 	"github.com/ChahwanSong/adhoc/internal/tmux"
 )
 
@@ -175,6 +176,35 @@ func luminance(s string) (float64, bool) {
 	return 0.2126*lin(v>>16&0xff) + 0.7152*lin(v>>8&0xff) + 0.0722*lin(v&0xff), true
 }
 
+// RoleName is the display name of a subagent type: the adhoc role without
+// its plugin namespace ("adhoc:reviewer" -> "reviewer"); any other type
+// (another plugin's "x:y", claude's "Explore") is returned as is.
+func RoleName(agentType string) string {
+	return strings.TrimPrefix(agentType, orchestrate.Namespace+":")
+}
+
+// Role is the colour of a subagent role in the agent tree and the events
+// view, picked from the palette's state colours so it meets their contrast
+// (TestThemesContrast): planning and reporting in Accent, read-only
+// investigation in Working, building in Done, verification in NeedsInput,
+// remote operations in Error (they touch live systems). Other agent types
+// use Fg.
+func (t Theme) Role(agentType string) color.Color {
+	switch RoleName(agentType) {
+	case "planner", "reporter":
+		return t.Accent
+	case "explorer", "researcher":
+		return t.Working
+	case "implementer", "git-steward":
+		return t.Done
+	case "tester", "reviewer":
+		return t.NeedsInput
+	case "remote-ops":
+		return t.Error
+	}
+	return t.Fg
+}
+
 // PulseShade is the second shade of the needs-input pulse: NeedsInput
 // halfway to Fg. Both ends contrast with Bg and SelBg, so the blinking icon
 // and prompt stay readable in both shades on any row (darkening it instead
@@ -232,6 +262,13 @@ type Icons struct {
 	Grid     string          // grid view: indicator and marked/tiled rows ("▦")
 	Border   lipgloss.Border // header box
 
+	// Orchestrate marks orchestrated sessions and counts them in the
+	// sidebar header ("⚙", v0.5).
+	Orchestrate string
+	// TreeMid and TreeEnd draw the agent tree under a session row ("├",
+	// "└", v0.5).
+	TreeMid, TreeEnd string
+
 	// ASCII marks the 7-bit set, whose state glyphs are not self-explanatory:
 	// rows then spell out states the glyph alone would carry ("suspended").
 	ASCII bool
@@ -259,6 +296,10 @@ func IconSet(kind string) Icons {
 			Grid:       "+",
 			Border:     lipgloss.ASCIIBorder(),
 			ASCII:      true,
+
+			Orchestrate: "@",
+			TreeMid:     "|",
+			TreeEnd:     "`",
 		}
 	}
 	return Icons{
@@ -278,5 +319,9 @@ func IconSet(kind string) Icons {
 		Pin:        "▪",
 		Grid:       "▦",
 		Border:     lipgloss.RoundedBorder(),
+
+		Orchestrate: "⚙",
+		TreeMid:     "├",
+		TreeEnd:     "└",
 	}
 }

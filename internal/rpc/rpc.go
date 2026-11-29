@@ -66,7 +66,57 @@ const (
 	// params). The launcher calls it after re-sourcing tmux.conf on a
 	// running server, so the daemon's theme and key hints agree with tmux.
 	MethodDaemonReload = "daemon.reload"
+
+	// v0.5 methods.
+
+	// MethodSessionContext is asked by `adhoc hook` for the synchronous
+	// UserPromptSubmit and SessionStart hooks: params ContextParams,
+	// result ContextResult (an empty Context = add nothing). The daemon
+	// answers from memory without waiting for d.mu, well inside the
+	// hook's ContextTimeout.
+	MethodSessionContext = "session.context"
+	// MethodSessionOrchestrate sets or toggles a session's orchestrate
+	// flag (persisted; takes effect from the next prompt); params
+	// OrchestrateParams, result OrchestrateResult.
+	MethodSessionOrchestrate = "session.orchestrate"
 )
+
+// ContextTimeout bounds the session.context round trip of a sync hook,
+// dial included: past it the hook adds no context and claude goes on
+// (plan v0.5 Global Constraints).
+const ContextTimeout = 150 * time.Millisecond
+
+// ContextParams are the session.context parameters: the hook event's
+// identity (as in a hook.Event) and, for UserPromptSubmit, the start of
+// the prompt.
+type ContextParams struct {
+	SID        string `json:"sid,omitempty"`        // $ADHOC_SID
+	Pane       string `json:"pane,omitempty"`       // $TMUX_PANE
+	ClaudePID  int    `json:"claude_pid,omitempty"` // the hook's parent
+	Event      string `json:"event"`                // "UserPromptSubmit" | "SessionStart"
+	PromptHead string `json:"prompt_head,omitempty"`
+	SessionID  string `json:"session_id,omitempty"` // claude session id
+	Source     string `json:"source,omitempty"`     // SessionStart source
+}
+
+// ContextResult is the session.context result: the additionalContext the
+// hook returns to claude, "" for none.
+type ContextResult struct {
+	Context string `json:"context,omitempty"`
+}
+
+// OrchestrateParams are the session.orchestrate parameters. ID is resolved
+// as IDParams ("" = the shown session); On nil toggles the flag.
+type OrchestrateParams struct {
+	ID string `json:"id"`
+	On *bool  `json:"on,omitempty"`
+}
+
+// OrchestrateResult is the session's orchestrate flag after the call.
+type OrchestrateResult struct {
+	ID string `json:"id"`
+	On bool   `json:"on"`
+}
 
 // Push.Event values.
 const EventSnapshot = "snapshot"
@@ -153,6 +203,33 @@ type SessionView struct {
 	Subagents   int    `json:"subagents,omitempty"`   // running subagents (len(status.Info.Subagents))
 	LastMessage string `json:"lastMessage,omitempty"` // last assistant message (status.Info.LastMessage)
 	Attention   bool   `json:"attention,omitempty"`   // needs the user (status.Info.Attention)
+
+	// v0.5: the session's orchestrate flag (the UserPromptSubmit hook
+	// injects the orchestration protocol while it is on).
+	Orchestrate bool `json:"orchestrate,omitempty"`
+	// Agents is the session's agent team (v0.5, status.Info.Team): the
+	// running subagents, oldest first, then those finished within the last
+	// minute (at most five), newest first. Omitted when empty.
+	Agents []AgentView `json:"agents,omitempty"`
+}
+
+// AgentView states.
+const (
+	AgentRunning = "running"
+	AgentDone    = "done"
+)
+
+// AgentView is one subagent of a session's team.
+type AgentView struct {
+	ID    string `json:"id"`    // agent_id
+	Type  string `json:"type"`  // agent_type, e.g. "adhoc:implementer"
+	State string `json:"state"` // AgentRunning | AgentDone
+	// Since is when the agent started (running) or finished (done); zero
+	// when unknown (a stop whose start was never seen).
+	Since time.Time `json:"since"`
+	// Summary is the finished agent's last message (at most
+	// status.MaxAgentMessage bytes, untrusted text); "" while running.
+	Summary string `json:"summary,omitempty"`
 }
 
 // EventsParams are the session.events parameters (ID resolved as

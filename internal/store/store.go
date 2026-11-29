@@ -57,6 +57,12 @@ type Session struct {
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	LastActiveAt    time.Time
+
+	// MaxSubagents is the CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS value the
+	// session's claude runs with (v0.5, from the profile at creation):
+	// > 0 sets it, < 0 leaves claude's own default, 0 (a row from before
+	// v0.5) means "ask the current profile".
+	MaxSubagents int
 }
 
 // Store is a handle on the adhoc database. It is safe for concurrent use;
@@ -105,6 +111,8 @@ var migrations = []string{
 		detail     TEXT NOT NULL DEFAULT ''
 	);
 	CREATE INDEX events_session_ts ON events (session_id, ts, id);`,
+	// v0.5: per-session concurrent subagent cap (profile max_subagents).
+	`ALTER TABLE sessions ADD COLUMN max_subagents INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // sessionCols is the column order shared by insert, update and scan.
@@ -113,7 +121,7 @@ var sessionCols = []string{
 	"permission_mode", "orchestrate", "desired_state", "status",
 	"status_detail", "unread", "pinned", "sort_order", "pane_id", "window_id",
 	"claude_pid", "transcript_path", "launch_count", "created_at",
-	"updated_at", "last_active_at",
+	"updated_at", "last_active_at", "max_subagents",
 }
 
 var (
@@ -385,7 +393,7 @@ func sessionArgs(s *Session) []any {
 		s.PermissionMode, s.Orchestrate, s.DesiredState, s.Status,
 		s.StatusDetail, s.Unread, s.Pinned, s.SortOrder, s.PaneID, s.WindowID,
 		s.ClaudePID, s.TranscriptPath, s.LaunchCount, toMS(s.CreatedAt),
-		toMS(s.UpdatedAt), toMS(s.LastActiveAt),
+		toMS(s.UpdatedAt), toMS(s.LastActiveAt), s.MaxSubagents,
 	}
 }
 
@@ -401,7 +409,7 @@ func scanSession(r scanner) (*Session, error) {
 		&s.PermissionMode, &s.Orchestrate, &s.DesiredState, &s.Status,
 		&s.StatusDetail, &s.Unread, &s.Pinned, &s.SortOrder, &s.PaneID, &s.WindowID,
 		&s.ClaudePID, &s.TranscriptPath, &s.LaunchCount, &created,
-		&updated, &lastActive,
+		&updated, &lastActive, &s.MaxSubagents,
 	)
 	if err != nil {
 		return nil, err

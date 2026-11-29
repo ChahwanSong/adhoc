@@ -260,8 +260,9 @@ func (d *Daemon) shownAfterKill(ctx context.Context, nb *session) {
 	}
 }
 
-// reload implements daemon.reload: it re-reads config.toml's ui.theme and
-// [keys]. The launcher calls it right after re-sourcing tmux.conf, rendered
+// reload implements daemon.reload: it re-reads config.toml's ui.theme,
+// [keys] and [orchestration] (the protocol injected from the next prompt
+// on). The launcher calls it right after re-sourcing tmux.conf, rendered
 // from the same file, on a running server, so the theme the UIs draw with
 // (Snapshot.Theme), their key hints (Snapshot.Keys) and the exited-pane
 // resume hint agree with tmux again without a daemon restart. A config
@@ -274,6 +275,9 @@ func (d *Daemon) reload(ctx context.Context) error {
 	}
 	d.cfg.UI.Theme = cfg.UI.Theme
 	d.cfg.Keys = cfg.Keys
+	// The orchestration protocol applies from the next prompt.
+	d.cfg.Orchestration = cfg.Orchestration
+	d.loadProtocol()
 	bindings, keyErrs := tmux.Bindings(cfg.Keys, d.adhocBin)
 	d.bindings = bindings
 	if problems := doctor.ConfigProblems(cfg, keyErrs); !slices.Equal(problems, d.problems) {

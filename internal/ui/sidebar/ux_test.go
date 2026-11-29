@@ -280,6 +280,46 @@ func TestPinAndMoveKeys(t *testing.T) {
 	}
 }
 
+// TestOrchestrateKeyAndMarker: 'a' (and its jamo ㅁ) sets the selected
+// row's orchestrate flag to the opposite of what the snapshot shows
+// (session.orchestrate); orchestrated rows carry ⚙ and the header counts
+// them.
+func TestOrchestrateKeyAndMarker(t *testing.T) {
+	c, h := paramsDaemon(t)
+	m := newModel(t, c, 34, 30)
+	s := sampleSnapshot()
+	s.Sessions[0].Orchestrate = true
+	m.apply(s)
+	m.move(0)
+	run(press(m, "a"))
+	m.move(1)
+	run(press(m, "ㅁ"))
+	want := []call{
+		{rpc.MethodSessionOrchestrate, `{"id":"` + s.Sessions[0].ID + `","on":false}`},
+		{rpc.MethodSessionOrchestrate, `{"id":"` + s.Sessions[1].ID + `","on":true}`},
+	}
+	if got := h.taken(); len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("calls = %+v, want %+v", got, want)
+	}
+	gear := theme.IconSet("unicode").Orchestrate
+	lines := strings.Split(plain(m.View().Content), "\n")
+	name := s.Sessions[0].Name
+	if _, line := listLine(t, lines, name+" "); !strings.Contains(line, name+" "+gear) {
+		t.Errorf("orchestrated row lacks %s: %q", gear, line)
+	}
+	if _, line := listLine(t, lines, s.Sessions[1].Name+" "); strings.Contains(line, gear) {
+		t.Errorf("plain row has %s: %q", gear, line)
+	}
+	if !strings.Contains(lines[1], gear+"1") {
+		t.Errorf("header lacks the orchestration count: %q", lines[1])
+	}
+	s.Sessions[1].Orchestrate = true
+	m.apply(s)
+	if lines := strings.Split(plain(m.View().Content), "\n"); !strings.Contains(lines[1], gear+"2") {
+		t.Errorf("header after a second toggle: %q", lines[1])
+	}
+}
+
 // TestGroupByStatusView: 'o' groups rows under status headers (needs you,
 // working, done, idle, exited) and j/k follow the displayed order.
 func TestGroupByStatusView(t *testing.T) {

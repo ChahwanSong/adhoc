@@ -334,6 +334,58 @@ func TestRenderStylesLive(t *testing.T) {
 	}
 }
 
+// TestBindingAddsMA: the v0.5 orchestration toggle is bound to M-a and its
+// Hangul jamo M-ㅁ, runs `adhoc orchestrate toggle` on the focused session
+// (the active grid tile's, else the shown one), is conflict-free, can be
+// rebound in [keys], and a live tmux server accepts it.
+func TestBindingAddsMA(t *testing.T) {
+	bin, _ := fakeBin(t, "bin")
+	bs, errs := Bindings(nil, bin)
+	if len(errs) != 0 {
+		t.Fatalf("default keys report errors: %v", errs)
+	}
+	m := bindingMap(bs)
+	a, h := m["M-a"], m["M-ㅁ"]
+	if a.Action != "orchestrate" || a.Alias || h.Action != "orchestrate" || !h.Alias || a.Command != h.Command {
+		t.Fatalf("M-a = %+v, M-ㅁ = %+v", a, h)
+	}
+	if !strings.Contains(a.Command, "orchestrate toggle") || !strings.Contains(a.Command, FocusedSessionFormat) ||
+		!strings.HasPrefix(a.Command, "run-shell -b") {
+		t.Errorf("M-a command = %q", a.Command)
+	}
+	if c := KeyConflict("M-a"); c != "" {
+		t.Errorf("M-a conflicts: %s", c)
+	}
+	if PrimaryKeys(bs)["orchestrate"] != "M-a" {
+		t.Errorf("primary keys = %v", PrimaryKeys(bs))
+	}
+	re, errs := Bindings(map[string]string{"orchestrate": "M-o"}, bin)
+	rm := bindingMap(re)
+	if rm["M-o"].Action != "orchestrate" || rm["M-a"].Action != "" || len(errs) != 1 {
+		t.Errorf("rebound: M-o %+v, M-a %+v, errs %v", rm["M-o"], rm["M-a"], errs)
+	}
+
+	conf, err := RenderConf(ConfData{AdhocBin: bin, Colors: testColors, Bindings: bs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newTestClient(t)
+	startServer(t, c)
+	path := filepath.Join(t.TempDir(), "tmux.conf")
+	if err := os.WriteFile(path, []byte(conf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := c.Run(context.Background(), "source-file", path); err != nil || out != "" {
+		t.Fatalf("source-file: out=%q err=%v", out, err)
+	}
+	for _, k := range []string{"M-a", "M-ㅁ"} {
+		out, err := c.Run(context.Background(), "list-keys", "-T", "root", k)
+		if err != nil || !strings.Contains(out, "orchestrate toggle") {
+			t.Errorf("%s not bound: %q %v", k, out, err)
+		}
+	}
+}
+
 // TestConfQuotesKeys sources a conf binding keys that the tmux config
 // parser treats specially when bare.
 func TestConfQuotesKeys(t *testing.T) {

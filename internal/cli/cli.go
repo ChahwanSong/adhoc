@@ -154,6 +154,8 @@ func (a *app) run(args []string) error {
 		return a.cmdResume(rest)
 	case "rename":
 		return a.cmdRename(rest)
+	case "orchestrate":
+		return a.cmdOrchestrate(rest)
 	case "focus":
 		return a.cmdFocus(rest)
 	case "list", "ls":
@@ -190,6 +192,12 @@ Usage:
   adhoc resume [<id|name>]            start an exited or suspended session (default: shown)
   adhoc rename <id|name> <new name>   rename a session
   adhoc kill <id|name> [--yes]        stop a session (archived; conversation kept)
+  adhoc orchestrate [on|off|toggle] [<id|name>]
+                                      in-session orchestration: claude splits
+                                      work across role subagents (default:
+                                      toggle the shown session; applies from
+                                      the next prompt; a session named
+                                      on/off/toggle: orchestrate toggle <name>)
   adhoc focus sidebar|slot|toggle     move keyboard focus
   adhoc theme [<name>]                list the colour themes, or switch the
                                       running adhoc to one (kept across
@@ -218,7 +226,7 @@ Global keys (no prefix; Hangul 2-beolsik jamo work too; [keys] in
 config.toml rebinds them):
   M-j/M-k next/prev   M-1..M-9 jump   M-u attention   M-s focus toggle
   M-n new   M-x palette   M-/ or M-? help   M-w grid   M-r resume
-  M-z zoom   M-q detach
+  M-a orchestration on/off   M-z zoom   M-q detach
 `
 
 // parseFlags parses fs over args allowing flags and positionals to be

@@ -296,7 +296,7 @@ func (m *model) animate() tea.Cmd {
 }
 
 // animSteps is how many animation frames the next tick advances: 1 while a
-// spinner turns (a working session), pulseFrames while only a needs_input
+// spinner turns (a working session or a running agent), pulseFrames while only a needs_input
 // icon pulses (it changes shade no more often), 0 when nothing animates or
 // the sidebar is out of sight behind the grid view (the snapshot after the
 // grid closes starts it again).
@@ -306,6 +306,11 @@ func animSteps(s rpc.Snapshot) int {
 	}
 	steps := 0
 	for _, v := range s.Sessions {
+		for _, a := range v.Agents {
+			if a.State == rpc.AgentRunning {
+				return 1 // its tree spinner
+			}
+		}
 		switch v.State {
 		case string(status.Working):
 			return 1
@@ -539,6 +544,11 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	case "p":
 		if v, ok := m.selected(); ok {
 			return m.call(rpc.MethodSessionPin, rpc.PinParams{ID: v.ID, Pinned: !v.Pinned})
+		}
+	case "a": // also ㅁ: orchestration on/off (from the session's next prompt)
+		if v, ok := m.selected(); ok {
+			on := !v.Orchestrate
+			return m.call(rpc.MethodSessionOrchestrate, rpc.OrchestrateParams{ID: v.ID, On: &on})
 		}
 	case "J", "shift+down":
 		// Shift+↓/↑ also work in Hangul IME mode, where Shift+j gives ㅓ

@@ -7,15 +7,17 @@ import (
 	"strings"
 
 	"github.com/ChahwanSong/adhoc/internal/config"
+	"github.com/ChahwanSong/adhoc/internal/orchestrate"
 	"github.com/ChahwanSong/adhoc/internal/tmux"
 	"github.com/ChahwanSong/adhoc/internal/ui/theme"
 )
 
 // ConfigProblems lists the configuration problems adhoc skips instead of
 // failing on: entries config.Load ignored (cfg.Warnings), the [keys]
-// problems keyErrs from tmux.Bindings, and an unknown ui.theme. The
-// launcher prints them, the daemon logs them and doctor reports them
-// (checks "keys" and "theme").
+// problems keyErrs from tmux.Bindings, an unknown ui.theme and an
+// orchestration.protocol_file that cannot be used (the built-in protocol is
+// injected instead). The launcher prints them, the daemon logs them and
+// doctor reports them (checks "keys" and "theme").
 func ConfigProblems(cfg config.Config, keyErrs []error) []string {
 	ws := append([]string(nil), cfg.Warnings...)
 	for _, err := range keyErrs {
@@ -23,6 +25,9 @@ func ConfigProblems(cfg config.Config, keyErrs []error) []string {
 	}
 	if msg := themeProblem(cfg.UI.Theme); msg != "" {
 		ws = append(ws, msg)
+	}
+	if _, err := orchestrate.Load(cfg.Orchestration.MaxParallel, cfg.Orchestration.ProtocolFile); err != nil {
+		ws = append(ws, "[orchestration] "+err.Error())
 	}
 	return ws
 }

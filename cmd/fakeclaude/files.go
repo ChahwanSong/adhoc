@@ -237,15 +237,20 @@ func selfProcStart() string {
 	return fields[19]
 }
 
+// envMaxSubagents is claude's per-session subagent cap, which adhoc sets
+// from the profile's max_subagents (v0.5).
+const envMaxSubagents = "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"
+
 // scrubbedEnv lists the parent-Claude variables adhoc must never pass to a
-// session pane (plan Global Constraints). CLAUDE_CODE_PLUGIN_DIRS is not
-// one of them: adhoc sets it on purpose to load its plugin (v0.2).
+// session pane (plan Global Constraints). CLAUDE_CODE_PLUGIN_DIRS and
+// CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS are not among them: adhoc sets them
+// on purpose (v0.2 plugin, v0.5 subagent cap).
 func scrubbedEnv() []string {
 	var names []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch {
-		case k == envPluginDirs:
+		case k == envPluginDirs, k == envMaxSubagents:
 		case k == "CLAUDECODE", strings.HasPrefix(k, "CLAUDE_CODE_"),
 			k == "CLAUDE_PID", k == "CLAUDE_JOB_DIR", k == "CLAUDE_EFFORT", k == "AI_AGENT":
 			names = append(names, k)
@@ -255,7 +260,8 @@ func scrubbedEnv() []string {
 }
 
 // logStart appends the start record to $FAKECLAUDE_LOG. Variable values are
-// never logged, only names.
+// never logged, only names, except the subagent cap adhoc sets
+// (maxSubagents, "" when unset).
 func logStart(args []string, cwd string) {
 	path := os.Getenv("FAKECLAUDE_LOG")
 	if path == "" {
@@ -275,8 +281,9 @@ func logStart(args []string, cwd string) {
 		HasClaudeEnv bool     `json:"hasClaudeEnv"`
 		ClaudeEnv    []string `json:"claudeEnv"`
 		AdhocSid     string   `json:"adhocSid"`
+		MaxSubagents string   `json:"maxSubagents,omitempty"`
 		TS           int64    `json:"ts"`
-	}{args, os.Getpid(), cwd, len(leaked) > 0, leaked, os.Getenv("ADHOC_SID"), time.Now().UnixNano()})
+	}{args, os.Getpid(), cwd, len(leaked) > 0, leaked, os.Getenv("ADHOC_SID"), os.Getenv(envMaxSubagents), time.Now().UnixNano()})
 	if err == nil {
 		err = appendLine(path, line, 0o755)
 	}
@@ -316,6 +323,56 @@ func logKey(mode, key string) {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fakeclaude: key log:", err)
+	}
+}
+
+// orchestrationMarker starts adhoc's orchestration protocol
+// (orchestrate.Marker, spelled out because the fake must not import adhoc).
+const orchestrationMarker = "[adhoc] Orchestration mode is ON"
+
+// contextLogPath is $FAKECLAUDE_CONTEXTLOG, else $FAKECLAUDE_LOG +
+// ".context" (a separate file, like the key log), else "" (no log).
+func contextLogPath() string {
+	if p := os.Getenv("FAKECLAUDE_CONTEXTLOG"); p != "" {
+		return p
+	}
+	if p := os.Getenv("FAKECLAUDE_LOG"); p != "" {
+		return p + ".context"
+	}
+	return ""
+}
+
+// contextRecord is one line of the context log: additionalContext a sync
+// hook returned for event. Prompt is the submitted prompt
+// (UserPromptSubmit), Source the SessionStart source.
+type contextRecord struct {
+	PID           int    `json:"pid"`
+	AdhocSid      string `json:"adhocSid"`
+	SessionID     string `json:"sessionId"`
+	Event         string `json:"event"`
+	Prompt        string `json:"prompt,omitempty"`
+	Source        string `json:"source,omitempty"`
+	Orchestration bool   `json:"orchestration"` // the context starts adhoc's protocol
+	Context       string `json:"context"`
+	TS            int64  `json:"ts"`
+}
+
+// logContext appends a contextRecord to the context log.
+func logContext(sessionID, event, prompt, source, context string) {
+	path := contextLogPath()
+	if path == "" {
+		return
+	}
+	line, err := json.Marshal(contextRecord{
+		PID: os.Getpid(), AdhocSid: os.Getenv("ADHOC_SID"), SessionID: sessionID, Event: event,
+		Prompt: prompt, Source: source, Orchestration: strings.Contains(context, orchestrationMarker),
+		Context: context, TS: time.Now().UnixNano(),
+	})
+	if err == nil {
+		err = appendLine(path, line, 0o755)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fakeclaude: context log:", err)
 	}
 }
 

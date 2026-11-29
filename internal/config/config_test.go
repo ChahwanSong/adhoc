@@ -244,3 +244,58 @@ func TestLoadInvalidTOML(t *testing.T) {
 		t.Fatal("expected type error")
 	}
 }
+
+// TestLoadOrchestration covers [orchestration] and the profile
+// max_subagents field (v0.5): defaults, a relative protocol_file resolved
+// against config.toml's directory, "~/" against the home directory, and a
+// non-positive max_parallel normalized to the default.
+func TestLoadOrchestration(t *testing.T) {
+	d := Default()
+	if d.Orchestration.MaxParallel != DefaultMaxParallel || DefaultMaxParallel != 6 || d.Orchestration.ProtocolFile != "" {
+		t.Errorf("default orchestration = %+v", d.Orchestration)
+	}
+	path := writeConfig(t, `
+[orchestration]
+protocol_file = "prompts/orch.txt"
+max_parallel = 3
+
+[profiles.orchestrator]
+max_subagents = 4
+
+[profiles.wide]
+max_subagents = -1
+`)
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(filepath.Dir(path), "prompts", "orch.txt"); c.Orchestration.ProtocolFile != want {
+		t.Errorf("ProtocolFile = %q, want %q", c.Orchestration.ProtocolFile, want)
+	}
+	if c.Orchestration.MaxParallel != 3 {
+		t.Errorf("MaxParallel = %d, want 3", c.Orchestration.MaxParallel)
+	}
+	if p := c.Profile("orchestrator"); !p.Orchestrate || p.MaxSubagents != 4 || p.SubagentLimit() != 4 {
+		t.Errorf("orchestrator = %+v (limit %d)", p, p.SubagentLimit())
+	}
+	if got := c.Profile("wide").SubagentLimit(); got != -1 {
+		t.Errorf("wide SubagentLimit = %d, want -1 (unset)", got)
+	}
+	if got := c.Profile("default").SubagentLimit(); got != DefaultMaxSubagents || DefaultMaxSubagents != 10 {
+		t.Errorf("default SubagentLimit = %d, want %d", got, DefaultMaxSubagents)
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	c, err = Load(writeConfig(t, "[orchestration]\nprotocol_file = \"~/orch.md\"\nmax_parallel = -2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Orchestration.ProtocolFile != filepath.Join(home, "orch.md") || c.Orchestration.MaxParallel != DefaultMaxParallel {
+		t.Errorf("orchestration = %+v", c.Orchestration)
+	}
+	c, err = Load(writeConfig(t, "[orchestration]\nprotocol_file = \"/etc/../srv/orch.md\"\n"))
+	if err != nil || c.Orchestration.ProtocolFile != "/srv/orch.md" {
+		t.Errorf("absolute protocol_file = %q, %v", c.Orchestration.ProtocolFile, err)
+	}
+}

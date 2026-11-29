@@ -285,7 +285,18 @@ func (a *app) fake(args []string) (int, bool) {
 		a.startTurn(prompt, a.toolStart(short, "AskUserQuestion", nil), a.askStep(short/2), a.toolEnd(0, false, nil),
 			a.stopStep(time.Second, "fake reply to the answer"))
 	case "subagents":
-		a.startTurn(prompt, a.subagentSteps(min(int(num(1, 2)), 20), secs(2, 2))...)
+		var agents []subagent
+		for i := range max(min(int(num(1, 2)), 20), 1) {
+			agents = append(agents, subagent{typ: "fake:worker", desc: fmt.Sprintf("fake task %d", i+1)})
+		}
+		a.startTurn(prompt, a.subagentSteps(agents, secs(2, 2))...)
+	case "orchestrate":
+		// What an orchestrator does with adhoc's protocol: an implementer
+		// and a reviewer launched in one message, as background agents.
+		a.startTurn(prompt, a.subagentSteps([]subagent{
+			{typ: "adhoc:implementer", desc: "implement the change"},
+			{typ: "adhoc:reviewer", desc: "review the change"},
+		}, secs(1, 3))...)
 	case "fail":
 		a.startTurn(prompt, a.failStep(3*short, arg(1, "api_error")))
 	case "clear":
@@ -431,13 +442,15 @@ func (a *app) askStep(after time.Duration) step {
 	}}
 }
 
-// subagentSteps launches n background subagents (PreToolUse(Agent),
-// SubagentStart, PostToolUse(Agent) "async_launched" each) and stops with
-// background_tasks = n; they report back after d (finishBackground).
-func (a *app) subagentSteps(n int, d time.Duration) []step {
+// subagentSteps launches agents (their type and description; ids are
+// assigned here) as background subagents: PreToolUse(Agent), SubagentStart,
+// PostToolUse(Agent) "async_launched" each, then a Stop with
+// background_tasks listing them all; they report back after d
+// (finishBackground).
+func (a *app) subagentSteps(agents []subagent, d time.Duration) []step {
 	var steps []step
-	for i := range max(n, 1) {
-		ag := subagent{id: newAgentID(), typ: "fake:worker", desc: fmt.Sprintf("fake task %d", i+1)}
+	for _, ag := range agents {
+		ag.id = newAgentID()
 		input := map[string]any{"description": ag.desc, "prompt": "do " + ag.desc, "subagent_type": ag.typ}
 		steps = append(steps,
 			a.toolStart(50*time.Millisecond, "Agent", input),
@@ -450,7 +463,7 @@ func (a *app) subagentSteps(n int, d time.Duration) []step {
 		)
 	}
 	return append(steps,
-		a.stopStep(100*time.Millisecond, fmt.Sprintf("launched %d background agents", max(n, 1))),
+		a.stopStep(100*time.Millisecond, fmt.Sprintf("launched %d background agents", len(agents))),
 		step{0, func() {
 			if a.bgT != nil {
 				a.bgT.Stop()
@@ -546,9 +559,26 @@ func (a *app) hook(event, target string, fields map[string]any) {
 	for k, v := range fields {
 		p[k] = v
 	}
-	for _, err := range a.hooks.emit(event, target, a.s.id, p) {
+	contexts, errs := a.hooks.emit(event, target, a.s.id, p)
+	for _, err := range errs {
 		a.ui.echo("  " + err.Error())
 	}
+	for _, c := range contexts {
+		prompt, _ := fields["prompt"].(string)
+		source, _ := fields["source"].(string)
+		logContext(a.s.id, event, prompt, source, c)
+		first, _, _ := strings.Cut(c, "\n")
+		a.ui.echo(fmt.Sprintf("  ⎿  %s hook context (%d chars): %s", event, len([]rune(c)), clipRunes(first, 60)))
+	}
+}
+
+// clipRunes cuts s to at most n characters, marking a cut with "…".
+func clipRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
 }
 
 func (a *app) startSession(source string) {

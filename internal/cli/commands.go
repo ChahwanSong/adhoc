@@ -189,9 +189,25 @@ func newFormDefaults(p paths.Paths, cfg config.Config, dir string) form.NewDefau
 }
 
 // profileSummary describes a profile in one line for the new-session
-// form: only the settings it overrides, since empty ones leave the user's
-// own Claude settings in effect.
+// form: the Claude settings it overrides (empty ones leave the user's own
+// Claude settings in effect), then whether sessions start with
+// orchestration on or off, with a non-default subagent cap.
 func profileSummary(pr config.Profile) string {
+	orch := "orchestration off"
+	if pr.Orchestrate {
+		orch = "orchestration on"
+	}
+	switch n := pr.SubagentLimit(); {
+	case n < 0:
+		orch += " · claude's subagent cap"
+	case n != config.DefaultMaxSubagents:
+		orch += fmt.Sprintf(" · ≤%d subagents", n)
+	}
+	return claudeSummary(pr) + " · " + orch
+}
+
+// claudeSummary is the Claude-settings part of profileSummary.
+func claudeSummary(pr config.Profile) string {
 	var parts []string
 	if pr.Model != "" {
 		parts = append(parts, "model "+pr.Model)
@@ -205,9 +221,6 @@ func profileSummary(pr config.Profile) string {
 		parts = append(parts, "no MCP")
 	default:
 		parts = append(parts, "MCP "+filepath.Base(pr.MCP))
-	}
-	if pr.Orchestrate {
-		parts = append(parts, "orchestrate")
 	}
 	if len(pr.ExtraArgs) > 0 {
 		parts = append(parts, strings.Join(pr.ExtraArgs, " "))
@@ -376,6 +389,51 @@ func (a *app) cmdResume(args []string) error {
 	default:
 		return usagef("resume: want at most one <id|name>")
 	}
+}
+
+// cmdOrchestrate is `adhoc orchestrate [on|off|toggle] [<id|name>]`: it
+// sets or toggles a session's orchestrate flag (default: toggle the shown
+// session; the M-a binding passes the active grid tile's session). It
+// applies from the session's next prompt. A lone argument on, off or
+// toggle is the verb; a session of that name is reached with an explicit
+// verb (`adhoc orchestrate toggle off`).
+func (a *app) cmdOrchestrate(args []string) error {
+	p := rpc.OrchestrateParams{}
+	if len(args) > 0 {
+		switch args[0] {
+		case "on", "off":
+			on := args[0] == "on"
+			p.On = &on
+			args = args[1:]
+		case "toggle":
+			args = args[1:]
+		}
+	}
+	switch len(args) {
+	case 0:
+	case 1:
+		p.ID = args[0]
+	default:
+		return usagef("orchestrate: want [on|off|toggle] [<id|name>]")
+	}
+	var res rpc.OrchestrateResult
+	if err := a.call(rpc.MethodSessionOrchestrate, p, &res); err != nil {
+		return err
+	}
+	state := "off"
+	if res.On {
+		state = "on"
+	}
+	fmt.Fprintf(a.stdout, "orchestration %s (session %s; from the next prompt)\n", state, shortID(res.ID))
+	return nil
+}
+
+// shortID is the first 8 characters of a session id.
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }
 
 func (a *app) cmdRename(args []string) error {

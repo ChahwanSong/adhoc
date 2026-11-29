@@ -108,12 +108,13 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
 | `M-/`, `M-?` | | 도움말 (검색되는 키·팁 모음; 실제 바인딩을 보여 줌) |
 | `M-w` | `M-ㅈ` | 그리드 보기 토글: 세션 최대 4개를 한 화면에 (아래 [그리드 보기](#그리드-보기)) |
 | `M-r` | `M-ㄱ` | 표시 중인 세션 재개 (종료된 claude를 같은 대화로 다시 시작; 그리드에서는 선택한 칸의 세션) |
+| `M-a` | `M-ㅁ` | 표시 중인 세션의 오케스트레이션 켜기/끄기 (다음 프롬프트부터 적용; 그리드에서는 선택한 칸의 세션; 아래 [오케스트레이션](#오케스트레이션)) |
 | `M-z` | `M-ㅋ` | 슬롯 줌 토글 (그리드에서는 선택한 칸) |
 | `M-q` | `M-ㅂ` | detach (세션은 계속 실행) |
 
 `M-`는 Alt(Meta) 키입니다. `M-Enter`, `M-[`, `M-]`는 바인딩하지 않습니다(claude 줄바꿈, 이스케이프
 시퀀스와 충돌). claude 입력창의 줄바꿈은 `Alt+Enter`, `Ctrl+J`, 또는 `\` 다음 Enter.
-새 키(`M-x`, `M-/`, `M-?`, `M-w`)는 Claude Code와 Windows Terminal의 기본 단축키와 겹치지 않습니다.
+새 키(`M-x`, `M-/`, `M-?`, `M-w`, `M-a`)는 Claude Code와 Windows Terminal의 기본 단축키와 겹치지 않습니다.
 키는 설정의 `[keys]`로 바꿀 수 있습니다(아래 [설정](#설정)).
 
 사이드바에 포커스가 있을 때(한글 자모도 같은 키로 인식; 단 한글 모드에서 `Shift+j`/`k`/`g`는 `ㅓ`/`ㅏ`/`ㅎ`
@@ -130,6 +131,7 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
 | `x` | 종료 (확인 후). 표시 중이던 세션이면 다음 세션(없으면 이전 세션)을 표시 |
 | `R` | 재개 |
 | `p` | 고정(pin) / 해제. 고정 세션은 맨 위에 모이고 이름 뒤에 `▪` |
+| `a` (`ㅁ`) | 오케스트레이션 켜기/끄기. 켜진 세션은 이름 뒤에 `⚙`, 사이드바 머리에 `⚙n`(켜진 세션 수) |
 | `J` / `K` (`Shift+↓` / `Shift+↑`) | 화면에 보이는 아래 / 위 행을 지나도록 순서 이동 (고정 세션끼리, 나머지끼리; 필터로 숨은 행은 건너뛰고, 상태별 묶음에서는 같은 묶음 안에서만) |
 | `o` | 상태별 묶어 보기 토글 (입력 필요 · 작업 중 · 완료 · 대기 · 종료) |
 | `Space` | 그리드에 넣을 세션 표시/해제 (최대 4개, 이름 뒤에 `▦`; 표시 후 커서가 다음 줄로) |
@@ -169,7 +171,7 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
 ### 명령 팔레트, 도움말, 테마
 
 - `M-x` 팔레트는 세션(Enter로 표시), 동작(새 세션, 표시 중인 세션의 재개·이름 변경·종료·고정·순서 이동·
-  이벤트·줌, 그리드, 테마 바꾸기, doctor, 도움말, detach), 최근 폴더(Enter로 그 폴더에서 새 세션)를 한 목록에서
+  오케스트레이션 토글(Toggle orchestration)·이벤트·줌, 그리드, 테마 바꾸기, doctor, 도움말, detach), 최근 폴더(Enter로 그 폴더에서 새 세션)를 한 목록에서
   찾습니다. `Tab`/`Shift+Tab`은 종류 필터(전체·세션·동작·폴더), 클릭으로 실행, `Esc`로 닫기. 그리드 위에서
   열면 세션 동작은 선택한 칸의 세션에 적용됩니다. 키 표시는 `[keys]`로 바꾼 키를 따릅니다(사이드바 바닥,
   placeholder도 같음).
@@ -181,10 +183,99 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
   사이드바, placeholder, 폼이 바로 새 테마로 그려지고, 선택은 다시 시작해도 유지됩니다(설정의 `ui.theme`를
   고치면 다시 설정을 따름). `adhoc theme`만 실행하면 목록과 현재 테마를 보여 줍니다.
 
+## 오케스트레이션
+
+사내 게이트웨이처럼 Workflow 도구(ultracode)를 쓸 수 없는 환경에서도, 세션의 **오케스트레이션**을 켜면 메인
+claude가 오케스트레이터로 일합니다: "이 기능 검토하고 구현해" 같은 요청을 독립 하위 작업으로 나누고, 내장
+플러그인의 역할 에이전트를 Agent 도구로 한 메시지에 여러 개 병렬로 띄운 뒤, reviewer/tester로 결과를 검증하고
+보고합니다. 오케스트레이터는 무거운 읽기·수정·실행을 직접 하지 않고 에이전트에게 맡기며(작업을 나누기 위한
+간단한 목록 확인, 결과물의 간단한 확인과 작은 연결 수정은 직접 함), 진행 상황도 사용자의 언어로 쓰고, 끝에
+무엇을 했는지·검증 근거·남은 문제(명세 없이 정한 동작은 따로)를 짧게 보고합니다. 고치기·재검증은 하위 작업마다
+최대 2회입니다.
+
+- **켜고 끄기**: `M-a`(`M-ㅁ`), 사이드바 `a`, 팔레트의 "Toggle orchestration", `adhoc orchestrate [on|off|toggle]
+  [<id|name>]`. 세션별로 DB에 저장되며 claude를 다시 시작하지 않고 **다음 프롬프트부터** 적용됩니다(턴이 도는
+  중에 바꿔도 사이드바 `⚙`는 바로 바뀜). 새 세션의 기본값은 프로필의 `orchestrate`입니다(내장 `orchestrator`
+  프로필은 켜짐). 새 세션 폼(`M-n`)에서 프로필을 `orchestrator`로 고르거나 `adhoc new --profile orchestrator`로
+  만들면 처음부터 켜진 세션이 됩니다. 늘 쓰려면 설정에 `[profiles.default] orchestrate = true`를 두세요.
+- **역할 에이전트** (`subagent_type`은 `adhoc:<역할>`; 모두 `model: inherit`라 세션의 모델을 그대로 씁니다.
+  게이트웨이가 `haiku`/`sonnet` 별칭을 따로 제공하지 않아도 동작):
+
+  | 역할 | 하는 일 | 파일 수정 |
+  |---|---|---|
+  | `planner` | 목표를 역할·파일 범위·의존성·검증 단계가 있는 하위 작업 계획으로 바꿈 | 안 함 |
+  | `explorer` | 코드·설정·데이터 흐름을 찾아 `file:line` 근거로 답함 | 안 함 |
+  | `researcher` | 공식 문서·릴리스 노트·에러 메시지 등 코드 밖의 사실을 출처와 함께 조사 | 안 함 |
+  | `implementer` | 브리프가 지정한 파일만 최소 diff로 구현·수정하고 빌드·테스트 실행 (커밋 안 함) | 함 |
+  | `tester` | 테스트를 작성·실행해 변경을 검증하거나 버그를 재현 (테스트 파일만 수정) | 테스트만 |
+  | `reviewer` | 변경을 반박하려는 적대적 검토, 근거를 단 PASS/FAIL 판정 | 안 함 |
+  | `git-steward` | 일반 git으로 상태·diff 확인, 브랜치, 의도한 파일만 커밋, 요청 시 push (force push 안 함) | git만 |
+  | `remote-ops` | SSH로 원격 호스트·네트워크 장비 점검·로그 수집. 파괴적 명령은 브리프가 명시할 때만, 실행한 명령을 모두 보고 (로컬 파일 편집 도구 없음) | 원격, 허가 시만 |
+  | `reporter` | 결과·로그·데이터로 독립된 보고서 파일(HTML/Markdown) 작성 | 보고서만 |
+
+  에이전트는 오케스트레이터의 대화를 볼 수 없으므로 브리프(목표, 정확한 경로·호스트, 제약, 돌려줄 내용)만으로
+  일하고, 요약 · 변경/발견(`file:line`) · 실행한 검증 · 남은 문제 형식으로 답합니다. 대화형 claude에서 에이전트는
+  백그라운드로 돌고, 끝나면 claude가 자동 턴(`<task-notification>`)으로 결과를 받아 이어 갑니다.
+- **동작 방식**: 켜진 세션에서는 플러그인의 `UserPromptSubmit` hook(동기)이 daemon에 묻고(`session.context`),
+  오케스트레이션 규약을 `additionalContext`로 돌려줍니다. 전체 규약은 `SessionStart`(시작·재개·`/clear`·compact
+  후)와, 아직 규약을 받지 않은 대화의 첫 프롬프트에만 넣고, 같은 대화의 이후 프롬프트에는 한 줄 알림(`[adhoc]
+  Orchestration mode is ON ... keep following the ... protocol given earlier`)만 넣어 규약이 프롬프트마다 쌓이지
+  않게 합니다. 서브에이전트 결과를 받는 자동 턴(`<task-notification>`)과 세션 안에서 실행한 다른 claude(예: Bash
+  도구의 `claude -p`)에는 넣지 않습니다. 규약을 받은 대화에서 끄면 다음 프롬프트에 "오케스트레이션 꺼짐"
+  안내를 한 번 넣어 이전 지시를 따르지 않게 합니다(daemon을 다시 시작해도 유지).
+- **지연**: daemon이 느리거나 멈춰 있어도 프롬프트는 최대 150 ms만 기다린 뒤 규약 없이 그대로 전송됩니다
+  (보통 hook 전체가 수 ms).
+- **동시 서브에이전트 상한**: 세션의 claude는 `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`를 프로필의
+  `max_subagents`(기본 10; 음수면 설정하지 않아 claude 기본값)로 받습니다. 생성 시 값이 세션에 기록되어 재개
+  때도 같습니다.
+- **규약 바꾸기**: `[orchestration] protocol_file`에 직접 쓴 규약 파일을 지정할 수 있습니다(`{{max_parallel}}`,
+  `{{roles}}` 치환; 10,000자 이상이거나 읽을 수 없으면 경고 후 내장 규약 사용). `max_parallel`(기본 6)은 한 번에
+  띄우는 에이전트 수 상한이며, 세션의 `max_subagents`가 더 작으면 그 값으로 줄여 넣습니다. `adhoc`을 다시 실행하면(daemon.reload) 다음 프롬프트부터 새 규약이 쓰입니다.
+- **에이전트 팀 트리**: 서브에이전트가 있는 세션 행 아래에 팀이 최대 4줄로 보입니다. 실행 중인 에이전트가
+  먼저(스피너와 실행 시간), 끝난 에이전트가 뒤에(`✓`) 오고, 역할 이름은 `adhoc:` 없이 역할 색으로 표시됩니다.
+  넘치면 마지막 줄이 `+n more`입니다. 실행 시간은 첫 1분 동안 초 단위(`42s`)입니다. 끝난 에이전트는 그 턴이
+  도는 동안, 턴이 끝난 뒤에는 60초 동안 남습니다(최근 5개까지). SendMessage로 이어서 일을 시킨 에이전트는 다시
+  실행 중으로 보이고, claude가 비정상 종료되면 실행 중이던 에이전트는 끝난 것으로 바뀝니다. 사이드바가 낮아지면
+  (compact) 트리는 접히고 `↯n`만 남습니다. 선택한 세션의 상세 패널(`── agents n ──`)은 팀 전체와 끝난
+  에이전트의 결과 첫 줄(`## Summary` 같은 제목 줄은 건너뜀)을 보여 주고, 이벤트 창(`l`)에는 SubagentStart/Stop이 역할(`adhoc:reviewer · <id> ·
+  결과`)과 함께 나옵니다.
+
+  ```text
+  ▌1 ⠹ 결제 모듈 리팩터링 ⚙ ↯2  12m
+  ▌    ~/src/api · Bash
+  ▌  ├ ⠹ implementer             2m
+  ▌  ├ ⠹ tester                 42s
+  ▌  └ ✓ reviewer
+  ```
+- 수동으로 한 번만 쓰려면 claude 입력창에서 `/adhoc:orchestrate <작업>` skill을 쓰세요. 오케스트레이션이 켜진
+  대화에서는 주입된 규약(설정한 `max_parallel`·`protocol_file`)을 따르고, 꺼진 대화에서는 내장 규약(한 번에 최대
+  6개)을 씁니다.
+- **팁**
+  - 요청에 결과물과 성공 기준을 넣으면 분해가 좋아집니다: "이 기능 검토하고 구현해. `go test ./...` 통과,
+    음수 입력 테스트 추가". 독립된 부분(파일·모듈·호스트·질문)이 여럿이면 에이전트가 한 메시지에 병렬로 뜹니다.
+  - 파일을 읽지도 명령을 실행하지도 않고 대화 내용만으로 답할 수 있는 질문, 조사·테스트가 필요 없는 한 파일의
+    몇 줄 수정, "직접 해"처럼 맡기지 말라고 한 경우에는 오케스트레이션을 건너뜁니다. 잠깐 직접 처리하게 하려면 그렇게 말하거나 `M-a`로 끄세요.
+  - 에이전트마다 모델 호출이 따로 들므로 토큰과 시간이 더 듭니다. 가벼운 대화 세션은 끄고, 구현·검토처럼
+    여러 단계인 작업 세션만 켜 두는 것이 좋습니다. 한 번에 띄우는 수는 `[orchestration] max_parallel`, 동시에
+    도는 수는 프로필의 `max_subagents`로 줄일 수 있습니다.
+  - 작은 모델(haiku)도 규약을 따르지만(아래 검증) 계획·브리프 품질은 큰 모델이 낫습니다. 코드 작업은
+    sonnet 이상을 권합니다.
+  - 권한 요청이 있는 모드에서는 에이전트의 도구 사용도 승인을 기다리며, 그동안 세션이 `⚠`(입력 필요)가
+    됩니다. 오래 맡겨 둘 작업은 `permission_mode`나 `extra_args = ["--allowedTools", ...]`로 필요한 도구를
+    미리 허용하세요.
+  - 진행 상황은 사이드바 트리(`⠹`/`✓`), 상세 패널, `adhoc events <세션>`(SubagentStart/Stop과 결과 첫 줄)으로
+    봅니다.
+- **실제 claude 검증** (`scripts/smoke-real.sh --orchestrate`, 아래 [개발](#개발)): haiku, 두 텍스트 파일을 각각
+  요약하고 비교하는 프롬프트에서 규약 초안은 3회 중 0회 에이전트를 띄웠고(직접 읽고 답함), 지금 규약은 3회 모두
+  `adhoc:explorer` 두 개를 한 메시지에 병렬로 띄웠습니다(한 번은 비교를 `adhoc:reporter`에 추가로 맡김). sonnet,
+  "add 함수를 검토하고 음수 처리 버그가 있으면 고치고 테스트를 추가해"에서는 `adhoc:implementer`가 고치고
+  테스트를 추가한 뒤 `adhoc:reviewer`가 독립 검증(PASS)하고 보고했습니다.
+
 ## 상태와 알림
 
 adhoc은 세션마다 claude를 `CLAUDE_CODE_PLUGIN_DIRS=<데이터 디렉터리>/plugin`(기본
-`~/.local/share/adhoc/plugin`)으로 띄웁니다. 이 내장 플러그인 `adhoc`은 hook만 등록하며, 각 hook은
+`~/.local/share/adhoc/plugin`)으로 띄웁니다. 이 내장 플러그인 `adhoc`은 hook과 역할 에이전트·`orchestrate`
+skill(위 [오케스트레이션](#오케스트레이션))을 등록하며, 각 hook은
 `adhoc hook <이벤트>`를 실행해 이벤트를 daemon에 넘깁니다(실패하면 `~/.local/state/adhoc/spool.jsonl`에
 쌓았다가 daemon이 다시 뜰 때 시간 순서대로 반영; 최대 8 MB). 사용자가 설치한 플러그인과 설정의 hook은
 그대로 함께 동작합니다. 셸에서 직접 `CLAUDE_CODE_PLUGIN_DIRS`를 쓰고 있었다면 adhoc 세션에서는 adhoc의
@@ -199,6 +290,9 @@ Bash 도구가 실행한 `claude -p`)의 hook은 pid로 걸러내므로 세션 �
 |---|---|
 | 사이드바 둘째 줄 | 디렉터리 · 실행 중인 도구(`Bash`), `permission: <도구>`, `question`, `trust`, `background`(서브에이전트가 백그라운드에서 실행 중), `compacting` |
 | `↯n` | 실행 중인 서브에이전트 수 |
+| `├ ⠹ implementer 2m` / `└ ✓ reviewer` | 세션 행 아래의 에이전트 팀 트리(최대 4줄, 끝난 에이전트는 턴이 끝난 뒤 60초·최근 5개; 위 [오케스트레이션](#오케스트레이션)) |
+| `── agents n ──` | 선택한 세션의 에이전트 전체와 끝난 에이전트의 결과 첫 줄 |
+| `⚙` | 오케스트레이션이 켜진 세션 (사이드바 머리의 `⚙n`은 켜진 세션 수) |
 | `── last message ──` | 선택한 세션의 마지막 답변(최대 6줄). 새 프롬프트를 보내면 지워집니다 |
 | 상태줄 오른쪽 | 색으로 구분한 개수: `⚡` 작업 중, `⚠` 입력 필요, `✓` 안 본 완료, `✗` 오류 |
 | 슬롯 위 테두리 | 표시 중인 세션의 `이름 · 상태[ · ↯n]` |
@@ -237,11 +331,16 @@ resume_prompt = "..."     # 중단된 세션 복구 시 넣는 '계속' 프롬�
 [profiles.default]
 model = ""                # 빈 값 = Claude 설정 따름
 permission_mode = ""      # 빈 값 = Claude 설정 따름 (재개 시에도 동일 규칙)
-orchestrate = false
+orchestrate = false       # 새 세션의 오케스트레이션 기본값 (M-a로 세션별 토글)
+max_subagents = 0         # CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: 0 = 기본 10, 음수 = 설정 안 함
 mcp = "inherit"           # inherit | none | <mcp json 파일 경로>
 
 [profiles.orchestrator]
 orchestrate = true
+
+[orchestration]
+protocol_file = ""        # 빈 값 = 내장 규약; "~/" 또는 config.toml 기준 상대 경로
+max_parallel = 6          # 한 메시지에 띄우는 에이전트 수 상한 ({{max_parallel}})
 
 [profiles.fast]           # 예: 가벼운 작업용 프로필
 model = "haiku"
@@ -268,7 +367,7 @@ passthrough = ["CORP_*"]  # 세션 환경에 추가로 넘길 변수 (끝에 * �
 ```
 
 `[keys]`의 동작 이름: `next`, `prev`, `jump1`…`jump9`, `attention`, `focus`, `new`, `palette`, `help`,
-`grid`, `resume`, `zoom`, `detach`. 키는 `C-`(Ctrl)나 `M-`(Alt)가 있어야 하고(F1–F12 제외), Alt+영문 키에는
+`grid`, `orchestrate`, `resume`, `zoom`, `detach`. 키는 `C-`(Ctrl)나 `M-`(Alt)가 있어야 하고(F1–F12 제외), Alt+영문 키에는
 2벌식 자모 키가 자동으로 함께 바인딩됩니다. 다음은 거부되어 바인딩하지 않습니다: `M-Enter`·`M-[`·`M-]`(Alt
 조합 포함), `C-c`·`C-d`·`C-m`·`C-i`·`C-[`·`C-h`·`C-j`, 알 수 없는 동작·키, 두 동작에 같은 키. 거부된
 항목만 있으면 그 동작은 기본 키를 유지합니다. Claude Code(`M-p`·`M-o`·`M-t`·`M-v`·`M-b`·`M-f`·`M-d`·`M-y`·`M-m`
@@ -280,7 +379,8 @@ passthrough = ["CORP_*"]  # 세션 환경에 추가로 넘길 변수 (끝에 * �
 
 세션의 환경 변수는 허용 목록(HOME, PATH, LANG, TERM, `ANTHROPIC_*`, 프록시, `WSL_*` 등)만 전달됩니다.
 `CLAUDECODE`, `CLAUDE_CODE_*`, `TMUX` 같은 변수는 제거되므로 Claude Code 세션 안이나 다른 tmux 안에서
-`adhoc`을 실행해도 안전합니다. 사내 게이트웨이 등 추가로 필요한 변수는 `env.passthrough`에 넣으세요.
+`adhoc`을 실행해도 안전합니다(adhoc이 직접 넣는 `CLAUDE_CODE_PLUGIN_DIRS`와
+`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`만 예외). 사내 게이트웨이 등 추가로 필요한 변수는 `env.passthrough`에 넣으세요.
 
 환경 변수 덮어쓰기:
 
@@ -402,6 +502,8 @@ adhoc nav next|prev|jump <n>|attention
 adhoc focus sidebar|slot|toggle
 adhoc theme [<이름>]             테마 목록 / 실행 중인 adhoc의 테마 바꾸기 (유지됨)
 adhoc grid toggle [<id|name>...] 그리드 보기 (세션 최대 4개; 인자 없으면 토글)
+adhoc orchestrate [on|off|toggle] [<id|name>]   오케스트레이션 켜기/끄기 (기본: 표시 중인 세션 토글;
+                                 이름이 on/off/toggle인 세션은 `adhoc orchestrate toggle <이름>`)
 adhoc help [--popup]             사용법 / --popup: 도움말 오버레이
 adhoc events <id|name> [--limit N] [--plain]   세션 이벤트 기록 (터미널에서는 q로 닫는 보기)
 adhoc notify test                [notify] 설정으로 테스트 알림 보내기
@@ -423,10 +525,14 @@ make lint                  # go vet
 make e2e                   # 중첩 tmux 하네스 + 가짜 claude 로 실제 키 입력 시나리오
 ADHOC_STRESS=1 go test -tags e2e -v -run TestRestoreStress ./internal/e2e/
                            # 복구 부하 점검 (선택, 약 30초): 세션 20개 중 8개 작업 중에 재부팅 2회, 2회차는 복구 중 daemon SIGKILL
-ADHOC_PERF=1 go test -tags e2e -v -run TestPerf ./internal/e2e/
+ADHOC_PERF=1 go test -tags e2e -v -run 'TestPerf$' ./internal/e2e/
                            # 체감 성능 측정 (선택, 약 30초): 세션 10개로 M-j·팔레트 지연 p50/p95, daemon·사이드바 CPU/RSS
+ADHOC_PERF=1 go test -tags e2e -v -run TestPerfOrchestration ./internal/e2e/
+                           # v0.5 측정 (선택, 약 70초): UserPromptSubmit hook 지연(오케스트레이션 on/off,
+                           # daemon 정상·바쁨·없음·멈춤), 세션 10개 × 서브에이전트 5개일 때 CPU/RSS
 go test -run '^$' -bench . ./internal/ui/sidebar/   # 사이드바 한 프레임 렌더 시간 (세션 20개)
 scripts/smoke-real.sh      # 실제 claude(haiku)로 스모크 테스트 (선택; 토큰 소량 사용)
+SMOKE_CWD=~/trusted scripts/smoke-real.sh --orchestrate   # 실제 claude 오케스트레이션 (역할 에이전트 2개 이상)
 scripts/release.sh v0.1.0  # dist/ 에 릴리스 tarball 2개 + checksums.txt
 ```
 
@@ -443,6 +549,16 @@ scripts/release.sh v0.1.0  # dist/ 에 릴리스 tarball 2개 + checksums.txt
   `--resume <uuid>` + 재개 프롬프트로 다시 시작되고(claude 프로세스 argv 확인) 턴을 끝내는지 봅니다.
   재개 턴이 git status 등을 확인하다 권한 요청에 막히지 않도록 기본 권한 모드는
   `bypassPermissions`(`SMOKE_RECOVERY_MODE`로 변경)이며, claude의 bypass 경고를 이미 수락한 환경이어야 합니다.
+- `SMOKE_CWD=<신뢰된 디렉터리> smoke-real.sh --orchestrate`는 오케스트레이션 시나리오입니다: `SMOKE_CWD` 아래에
+  임시 폴더(`orch.XXXXXX`, a.txt·b.txt)를 만들고 `orchestrate = true`인 `orchestrator` 프로필(`SMOKE_MODEL`,
+  기본 haiku)로 "a.txt와 b.txt를 각각 요약하고 두 요약을 비교해줘."를 보낸 뒤, 4분 안에 `adhoc:*` 에이전트의
+  SubagentStart가 2개 이상이고 턴이 끝나는지(done/idle, 실행 중인 에이전트 없음) 확인합니다. 끝나면 claude
+  transcript(읽기만)에서 규약 주입 횟수, Agent 호출과 한 메시지의 최대 개수(병렬 여부), reviewer/tester 사용,
+  오케스트레이터의 첫·마지막 답을 보여 주고(`scripts/orch-evidence.py`) 임시 폴더를 지웁니다.
+  `SMOKE_ORCH_DIR`(기존 폴더), `SMOKE_ORCH_PROMPT`, `SMOKE_ORCH_MODE`(기본 `default`, 읽기 도구만 미리 허용),
+  `SMOKE_ORCH_TIMEOUT`/`SMOKE_ORCH_DONE`/`SMOKE_ORCH_MIN_AGENTS`로 다른 작업도 시험할 수 있습니다.
+- e2e의 fakeclaude는 sync hook이 돌려준 `additionalContext`를 `$FAKECLAUDE_LOG.context`에 기록하고,
+  `/fake orchestrate [N]`으로 `adhoc:implementer`·`adhoc:reviewer` 백그라운드 에이전트를 흉내 냅니다.
 - 설계: [`docs/superpowers/specs/2026-11-28-adhoc-design.md`](docs/superpowers/specs/2026-11-28-adhoc-design.md),
   v0.1 계획: [`docs/superpowers/plans/2026-11-29-v0.1-core.md`](docs/superpowers/plans/2026-11-29-v0.1-core.md),
   v0.2 계획: [`docs/superpowers/plans/2026-11-29-v0.2-status.md`](docs/superpowers/plans/2026-11-29-v0.2-status.md),
@@ -485,10 +601,11 @@ a new-session form with recent folders and path completion.
 - **Keys:** `M-j`/`M-k` next/prev, `M-1..9` jump, `M-u` next session needing attention, `M-s` focus
   toggle, `M-n` new (recent folders by frecency with `↑`/`↓` and fuzzy filtering, `Tab` path completion,
   name suggested from the folder with a unique `-2` suffix, a one-line profile summary), `M-x` command palette (fuzzy, Hangul initial-consonant search), `M-/` or `M-?` help
-  overlay, `M-w` grid view, `M-r` resume, `M-z` zoom (the active tile in the grid), `M-q` detach, each Alt+letter also bound
+  overlay, `M-w` grid view, `M-r` resume, `M-a` orchestration on/off, `M-z` zoom (the active tile in the grid), `M-q` detach, each Alt+letter also bound
   to its Hangul 2-beolsik jamo; none clashes with Claude Code or Windows Terminal defaults. Sidebar: `j/k`
   move, `Enter` show, `/` fuzzy filter (`Enter` keeps, `Esc` clears), `n` new, `r` rename, `x` kill (a shown
-  session is replaced by its neighbour), `R` resume, `p` pin, `J`/`K` (or `Shift+↓`/`Shift+↑`, which also
+  session is replaced by its neighbour), `R` resume, `p` pin, `a` orchestration on/off (`⚙` on the row, `⚙n`
+  in the header), `J`/`K` (or `Shift+↓`/`Shift+↑`, which also
   work in Hangul IME mode where Shift+j/k/g stay ㅓ/ㅏ/ㅎ) move the row past the displayed neighbour within
   the pinned or unpinned group (hidden rows skipped, within a status group when grouped), `o` group by
   status, `Space` mark for the grid (up to 4), `w` grid of the marked, `l` events popup, `?` help,
@@ -504,8 +621,32 @@ a new-session form with recent folders and path completion.
   (only the name is shortened), the active tile's name highlighted; the status line adds `M-w leave` and
   `zoomed`. A session that exits in the grid leaves a tile naming it with its exit status, where `M-r`
   resumes it; a killed one leaves a free tile; nothing is orphaned. Tiled sessions count as seen.
+- **Orchestration (v0.5):** turn it on per session (`M-a`/`M-ㅁ`, sidebar `a`, palette "Toggle
+  orchestration", `adhoc orchestrate [on|off|toggle] [<id|name>]`; the profile's `orchestrate` is the
+  default, persisted per session) and the main claude acts as an orchestrator without the Workflow tool:
+  it splits the request into subtasks, launches the plugin's role agents (`adhoc:planner`, `explorer`,
+  `implementer`, `tester`, `reviewer`, `researcher`, `remote-ops`, `reporter`, `git-steward`) in parallel
+  with the Agent tool, verifies with reviewer/tester and reports. It delegates by default, small
+  multi-part requests included, and skips only one-step questions that need no files or commands or
+  when told to do the work itself (real claude: haiku launched two agents in one message in 3 of 3 runs,
+  0 of 3 with the first protocol draft). The sync `UserPromptSubmit` hook asks
+  the daemon (`session.context`) and returns the protocol as `additionalContext` (also once on
+  `SessionStart`); never for automatic `<task-notification>` turns or claudes nested in the session; a
+  switch-off injects a one-time "orchestration is off" notice (kept across daemon restarts). The full
+  protocol goes to `SessionStart` and the first prompt of a conversation without it; later prompts get a
+  one-line reminder. A slow or hung daemon delays a prompt by
+  at most 150 ms. Sessions get `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` from the profile's `max_subagents`
+  (default 10, negative = unset). `[orchestration] protocol_file` replaces the protocol
+  (`{{max_parallel}}`, `{{roles}}`; under 10,000 characters) and `max_parallel` (default 6) caps the
+  agents launched at once (capped by the session's `max_subagents`). `/adhoc:orchestrate <task>` is the manual skill. The sidebar draws the
+  agent team under each session row (up to 4 lines: running agents with a spinner and their age, then
+  finished ones with `✓`, roles without the `adhoc:` namespace in role colours, `+n more` when it
+  overflows; collapsed to `↯n` in compact mode). Finished agents stay while their turn runs, then 60 s,
+  at most 5; an agent continued with SendMessage shows as running again, and a crash ends the team. The detail
+  panel's `── agents n ──` lists the whole team with each finished agent's result, and the events
+  view shows SubagentStart/Stop with the role and the result head.
 - **Keys config:** `[keys]` maps actions (`next`, `prev`, `jump1..9`, `attention`, `focus`, `new`,
-  `palette`, `help`, `grid`, `resume`, `zoom`, `detach`) to tmux keys (a string, space-separated keys or an
+  `palette`, `help`, `grid`, `orchestrate`, `resume`, `zoom`, `detach`) to tmux keys (a string, space-separated keys or an
   array; `"none"` unbinds). Reserved keys (`M-Enter`, `M-[`, `M-]`, `C-c`, `C-d`, `C-m`, `C-i`, `C-[`,
   `C-h`, `C-j`) and bad entries are skipped with a warning (launcher, daemon log, `adhoc doctor` check
   `keys`); keys shadowing a Claude Code or Windows Terminal shortcut are bound with a warning. Running
@@ -517,9 +658,10 @@ a new-session form with recent folders and path completion.
   restyle at once and the choice persists until `ui.theme` in config.toml is edited.
 - **Config:** `~/.config/adhoc/config.toml` with `[claude]` (binary, default_profile, `restore`,
   `stagger_restore_seconds`, `resume_prompt`), `[profiles.<name>]` (model, permission_mode,
-  mcp, orchestrate), `[ui]` (theme, sidebar_width, icons, group_by_status), `[keys]`, `[notify]`,
-  `[env] passthrough`. Session panes get an allowlisted
-  environment; `CLAUDECODE`, `CLAUDE_CODE_*` and `TMUX` are stripped.
+  mcp, orchestrate, max_subagents), `[orchestration]` (protocol_file, max_parallel), `[ui]` (theme,
+  sidebar_width, icons, group_by_status), `[keys]`, `[notify]`, `[env] passthrough`. Session panes get an
+  allowlisted environment; `CLAUDECODE`, `CLAUDE_CODE_*` (except the `CLAUDE_CODE_PLUGIN_DIRS` and
+  `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` adhoc sets) and `TMUX` are stripped.
 - **Status and notifications:** sessions run with `CLAUDE_CODE_PLUGIN_DIRS=<data dir>/plugin` (the user's
   own value is appended only if `CLAUDE_CODE_PLUGIN_DIRS` is in `env.passthrough`); its hooks run
   `adhoc hook <Event>`, which forwards to the daemon or spools to `~/.local/state/adhoc/spool.jsonl`.
@@ -556,8 +698,12 @@ a new-session form with recent folders and path completion.
 - **Development:** `make build`, `make test`, `make lint`, `make e2e` (nested-tmux harness with a fake
   claude; `ADHOC_STRESS=1 go test -tags e2e -v -run TestRestoreStress ./internal/e2e/` adds the opt-in
   restore load check: 20 sessions, 8 mid-turn, two reboots, the second with the daemon SIGKILLed
-  mid-restore; `ADHOC_PERF=1 ... -run TestPerf` logs M-j and palette latency and idle CPU/RSS with 10
-  sessions), `scripts/smoke-real.sh` (real claude, haiku: a plain turn and an approved permission prompt;
+  mid-restore; `ADHOC_PERF=1 ... -run 'TestPerf$'` logs M-j and palette latency and idle CPU/RSS with 10
+  sessions; `ADHOC_PERF=1 ... -run TestPerfOrchestration` logs UserPromptSubmit hook latency with
+  orchestration on/off and the daemon idle, busy, absent or hung, and CPU/RSS while 10 sessions run 5
+  fake subagents each), `scripts/smoke-real.sh` (real claude, haiku: a plain turn and an approved permission prompt;
   `--recovery`: kill the tmux server mid-tool-call, rerun the launcher, check the `--resume` + resume-prompt
-  relaunch finishes its turn; runs in `bypassPermissions` unless `SMOKE_RECOVERY_MODE` says otherwise),
-  `scripts/release.sh vX.Y.Z`.
+  relaunch finishes its turn; runs in `bypassPermissions` unless `SMOKE_RECOVERY_MODE` says otherwise;
+  `--orchestrate` with `SMOKE_CWD`: an `orchestrate = true` profile summarises and compares two files in a
+  temp dir and must start >= 2 `adhoc:*` agents within 4 minutes and finish the turn, then prints transcript
+  evidence via `scripts/orch-evidence.py`), `scripts/release.sh vX.Y.Z`.

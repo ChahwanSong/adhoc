@@ -10,7 +10,9 @@
 // restart, ensureRunning, last shown session), hooks.go (hook.ingest,
 // spool replay, /clear re-key, event log), screen.go (screen fallback,
 // trust auto-answer), notify.go (commit of status changes, notifications,
-// border labels), ux.go (pin, reorder, theme switch), grid.go (grid view).
+// border labels), ux.go (pin, reorder, theme switch), grid.go (grid view),
+// orchestrate.go (session.context for the sync hooks, the orchestrate
+// flag, the subagent cap in the launch environment).
 //
 // Concurrency: d.mu serialises every tmux mutation and all in-memory state;
 // RPC handlers, the status loop, the hook ingest worker and the screen
@@ -33,6 +35,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -136,6 +139,16 @@ type Daemon struct {
 	nextSub    int
 	snap       rpc.Snapshot // last published
 	subsClosed bool
+
+	// In-session orchestration (orchestrate.go). protocols (the protocol
+	// text per {{max_parallel}}) is guarded by d.mu; session.context reads
+	// the ctxIndex publishLocked stores in ctxIx without d.mu. injected
+	// (guarded by ctxMu) maps a session id to the claude session id that
+	// last received the protocol.
+	protocols map[int]string
+	ctxIx     atomic.Pointer[ctxIndex]
+	ctxMu     sync.Mutex
+	injected  map[string]string
 }
 
 // session is the in-memory view of one non-archived store row.
@@ -156,6 +169,9 @@ type session struct {
 	// user shows the session first).
 	queued        bool
 	pendingPrompt string
+	// offOwed: the orchestration off notice of this session is stored
+	// (kvOrchOffPrefix) and not yet delivered.
+	offOwed bool
 }
 
 var _ rpc.Handler = (*Daemon)(nil)
@@ -186,7 +202,7 @@ func New(p paths.Paths, cfg config.Config, version string, adhocBin string) (*Da
 	logger, closer := openLog(p.LogDir)
 	tm := tmux.New(p.Socket)
 	bindings, keyErrs := tmux.Bindings(cfg.Keys, adhocBin)
-	return &Daemon{
+	d := &Daemon{
 		p:         p,
 		cfg:       cfg,
 		version:   version,
@@ -214,7 +230,10 @@ func New(p paths.Paths, cfg config.Config, version string, adhocBin string) (*Da
 		nudged:          map[string]bool{},
 		globals:         map[string]string{},
 		subs:            map[int]chan rpc.Snapshot{},
-	}, nil
+		injected:        map[string]string{},
+	}
+	d.loadProtocol()
+	return d, nil
 }
 
 // openLog appends to <logDir>/daemon.log, falling back to stderr.
@@ -322,6 +341,7 @@ func (d *Daemon) startup(ctx context.Context) error {
 		s := &session{rec: rec, info: info, dead: info.State == status.Exited}
 		d.loadTrust(ctx, s)
 		d.restoreHookInfo(ctx, s)
+		d.loadOffNotice(ctx, s)
 		d.sessions = append(d.sessions, s)
 	}
 	d.sortSessions()
@@ -508,6 +528,8 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 		return d.snapshot(), nil
 	case rpc.MethodHookIngest:
 		return nil, d.enqueueHook(ctx, params)
+	case rpc.MethodSessionContext:
+		return d.sessionContext(params)
 	case rpc.MethodSessionEvents:
 		return d.sessionEvents(ctx, params)
 	case rpc.MethodSessionRecentDirs:
@@ -596,6 +618,12 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return nil, d.pin(ctx, p.ID, p.Pinned)
+	case rpc.MethodSessionOrchestrate:
+		p, err := decode[rpc.OrchestrateParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.setOrchestrate(ctx, p)
 	case rpc.MethodSessionMove:
 		p, err := decode[rpc.MoveParams](params)
 		if err != nil {
@@ -675,6 +703,7 @@ func (d *Daemon) snapshot() rpc.Snapshot {
 // readers). Callers hold d.mu.
 func (d *Daemon) publishLocked(ctx context.Context) {
 	snap := d.buildSnapshot()
+	d.publishCtxIndex()
 	d.syncGlobals(ctx, snap)
 	d.syncLabels(ctx)
 
@@ -706,6 +735,7 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 	views := make([]rpc.SessionView, 0, len(d.sessions))
 	infos := make([]status.Info, 0, len(d.sessions))
 	shown := ""
+	now := time.Now()
 	for i, s := range d.sessions {
 		if d.isShown(s) {
 			shown = s.rec.ID
@@ -728,6 +758,8 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 			Subagents:   len(s.info.Subagents),
 			LastMessage: s.info.LastMessage,
 			Attention:   s.info.Attention(),
+			Orchestrate: s.rec.Orchestrate,
+			Agents:      agentViews(s.info, now),
 		})
 		infos = append(infos, s.info)
 	}
@@ -750,6 +782,25 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 		snap.Restore = &rst
 	}
 	return snap
+}
+
+// agentViews is info's agent team at now for the snapshot. The status loop
+// publishes every tickInterval, so a finished agent leaves the snapshot
+// within a tick of its status.RecentTTL.
+func agentViews(info status.Info, now time.Time) []rpc.AgentView {
+	team := info.Team(now)
+	if len(team) == 0 {
+		return nil
+	}
+	out := make([]rpc.AgentView, len(team))
+	for i, sa := range team {
+		v := rpc.AgentView{ID: sa.ID, Type: sa.Type, State: rpc.AgentRunning, Since: sa.Started}
+		if !sa.Running() {
+			v.State, v.Since, v.Summary = rpc.AgentDone, sa.Ended, sa.LastMessage
+		}
+		out[i] = v
+	}
+	return out
 }
 
 // syncGlobals writes @adhoc_status (status-right counters), @adhoc_title

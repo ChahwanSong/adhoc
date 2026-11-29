@@ -42,7 +42,29 @@
 # done/idle) whose transcript mentions DONE or the interruption. The
 # transcript under ~/.claude is only read, never written.
 #
-# Usage: scripts/smoke-real.sh [--recovery]
+# With --orchestrate it runs the orchestration scenario instead (plan v0.5
+# Task 5). The session uses a profile named "orchestrator" (orchestrate =
+# true, model SMOKE_MODEL) in a fresh directory SMOKE_CWD/orch.XXXXXX that
+# the script creates with two short text files a.txt and b.txt and deletes
+# afterwards (SMOKE_CWD must be given and trusted; the new directory is not a
+# git repository, so it inherits that trust). It checks that the session's
+# orchestrate flag is on, sends the prompt "a.txt와 b.txt를 각각 요약하고 두
+# 요약을 비교해줘." and requires at least SMOKE_ORCH_MIN_AGENTS (default 2)
+# SubagentStart events whose agent_type starts with "adhoc:" in `adhoc
+# events` within SMOKE_ORCH_TIMEOUT seconds (default 240), then the turn to
+# end: done/idle with no subagent running for 5 s, within SMOKE_ORCH_DONE
+# seconds of the prompt (default 480). A permission prompt fails the run:
+# the session runs in permission mode SMOKE_ORCH_MODE (default "default")
+# with read-only tools pre-approved (--allowedTools). Finally it prints the
+# evidence read (read-only) from claude's transcript: how often the protocol
+# was injected, every Agent call with its subagent_type, the most Agent
+# calls in one assistant message (parallel launch), whether a reviewer or
+# tester was used, and excerpts of the orchestrator's first and last reply.
+# SMOKE_ORCH_DIR runs the scenario in an existing directory instead (kept,
+# no files created) and SMOKE_ORCH_PROMPT replaces the prompt, e.g. for a
+# code task with SMOKE_ORCH_MODE=bypassPermissions.
+#
+# Usage: scripts/smoke-real.sh [--recovery | --orchestrate]
 # Environment:
 #   ADHOC_BIN          adhoc binary (default: <repo>/bin/adhoc; run `make build`)
 #   SMOKE_CWD          session directory (default: the repository root; see above)
@@ -50,18 +72,28 @@
 #   SMOKE_KEEP=1       keep the temp ADHOC_HOME (logs, db) after the run
 #   SMOKE_RECOVERY_MODE  permission mode of the --recovery session
 #                      (default: bypassPermissions; see above)
+#   SMOKE_MODEL        model of the session: haiku (default) or sonnet
+#   SMOKE_ORCH_MODE, SMOKE_ORCH_TIMEOUT, SMOKE_ORCH_DONE, SMOKE_ORCH_MIN_AGENTS,
+#   SMOKE_ORCH_DIR, SMOKE_ORCH_PROMPT  --orchestrate settings (see above)
 set -euo pipefail
 
+usage='usage: scripts/smoke-real.sh [--recovery | --orchestrate]'
 recovery=0
+orchestrate=0
 for arg in "$@"; do
 	case $arg in
 	--recovery) recovery=1 ;;
+	--orchestrate) orchestrate=1 ;;
 	*)
-		printf 'smoke: unknown argument %s (usage: scripts/smoke-real.sh [--recovery])\n' "$arg" >&2
+		printf 'smoke: unknown argument %s (%s)\n' "$arg" "$usage" >&2
 		exit 2
 		;;
 	esac
 done
+if ((recovery && orchestrate)); then
+	printf 'smoke: --recovery and --orchestrate are separate scenarios (%s)\n' "$usage" >&2
+	exit 2
+fi
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 adhoc=${ADHOC_BIN:-"$root/bin/adhoc"}
@@ -72,6 +104,13 @@ prompt="Reply with the single word OK"
 perm_name=smoke-perm.txt
 sleep_cmd="python3 -c 'import time; time.sleep(25)'" # --recovery
 perm_prompt="Use the Bash tool to run exactly this command in the current directory, then reply DONE: touch $perm_name"
+model=${SMOKE_MODEL:-haiku}
+orch_prompt=${SMOKE_ORCH_PROMPT:-"a.txt와 b.txt를 각각 요약하고 두 요약을 비교해줘."}
+orch_timeout=${SMOKE_ORCH_TIMEOUT:-240}
+orch_done=${SMOKE_ORCH_DONE:-480}
+orch_min=${SMOKE_ORCH_MIN_AGENTS:-2}
+orch_dir=""    # the directory --orchestrate created (deleted on exit)
+orch_parent="" # ... and where
 
 log() { printf 'smoke: %s\n' "$*"; }
 # clip TEXT prints TEXT on one line, cut to 200 characters (not bytes).
@@ -93,10 +132,23 @@ fail() {
 command -v tmux >/dev/null || fail "tmux is not installed"
 command -v claude >/dev/null || fail "claude is not on PATH"
 command -v timeout >/dev/null || fail "timeout (coreutils) is required"
+case $model in
+haiku | sonnet) ;;
+*) fail "SMOKE_MODEL must be haiku or sonnet, not '$model'" ;;
+esac
+for n in "$orch_timeout" "$orch_done" "$orch_min"; do
+	[[ $n =~ ^[0-9]+$ ]] || fail "SMOKE_ORCH_TIMEOUT, SMOKE_ORCH_DONE and SMOKE_ORCH_MIN_AGENTS must be numbers"
+done
+if ((orchestrate)) && [[ -z ${SMOKE_CWD:-} && -z ${SMOKE_ORCH_DIR:-} ]]; then
+	fail "--orchestrate needs SMOKE_CWD (a trusted directory to create its temp directory in) or SMOKE_ORCH_DIR"
+fi
+if ((orchestrate)) && [[ -n ${SMOKE_ORCH_DIR:-} ]]; then
+	cwd=$SMOKE_ORCH_DIR
+fi
 [[ -d $cwd ]] || fail "session directory $cwd does not exist"
 cwd=$(cd "$cwd" && pwd)
 perm_file="$cwd/$perm_name"
-((recovery)) || [[ ! -e $perm_file ]] || fail "$perm_file already exists; remove it first (the permission scenario creates and deletes it)"
+((recovery || orchestrate)) || [[ ! -e $perm_file ]] || fail "$perm_file already exists; remove it first (the permission scenario creates and deletes it)"
 if command -v jq >/dev/null; then
 	json_tool=jq
 elif command -v python3 >/dev/null; then
@@ -160,6 +212,10 @@ cleanup() {
 	if ((perm_sent)); then
 		rm -f "$perm_file"
 	fi
+	# Created by --orchestrate (mktemp), so it is ours.
+	if [[ -n $orch_dir && $orch_dir == "$orch_parent"/orch.* ]]; then
+		rm -rf "$orch_dir"
+	fi
 	if [[ ${SMOKE_KEEP:-0} == 1 || $rc -ne 0 ]]; then
 		log "kept ADHOC_HOME at $home"
 	else
@@ -176,18 +232,50 @@ unset ADHOC_CONFIG ADHOC_CLAUDE ADHOC_CLAUDE_HOME TMUX TMUX_PANE
 
 mkdir -p "$home/config"
 perm_mode=default
+profile=$name
 if ((recovery)); then
 	perm_mode=${SMOKE_RECOVERY_MODE:-bypassPermissions}
+elif ((orchestrate)); then
+	perm_mode=${SMOKE_ORCH_MODE:-default}
+	profile=orchestrator
 fi
-[[ $perm_mode =~ ^[A-Za-z]+$ ]] || fail "invalid SMOKE_RECOVERY_MODE '$perm_mode'"
+[[ $perm_mode =~ ^[A-Za-z]+$ ]] || fail "invalid permission mode '$perm_mode'"
 cat >"$home/config/config.toml" <<EOF
-[profiles.smoke]
-model = "haiku"
+[profiles.$profile]
+model = "$model"
 mcp = "none"
 permission_mode = "$perm_mode"
 EOF
 if ((recovery)); then
 	printf 'extra_args = ["--allowedTools", "Bash(%s)"]\n' "$sleep_cmd" >>"$home/config/config.toml"
+elif ((orchestrate)); then
+	# Agents read the files; pre-approve read-only tools so no permission
+	# prompt blocks the run in the default mode.
+	cat >>"$home/config/config.toml" <<'EOF'
+orchestrate = true
+extra_args = ["--allowedTools", "Read", "Glob", "Grep", "Bash(cat:*)", "Bash(head:*)", "Bash(wc:*)", "Bash(ls:*)", "Bash(diff:*)"]
+EOF
+	if [[ -z ${SMOKE_ORCH_DIR:-} ]]; then
+		orch_parent=$cwd
+		orch_dir=$(mktemp -d "$orch_parent/orch.XXXXXX")
+		cat >"$orch_dir/a.txt" <<'EOF'
+The Lighthouse Keeper
+Mara kept the lighthouse on Gull Rock for thirty years. Every night she climbed
+the 142 steps, trimmed the wick and watched the beam sweep the dark water. When
+the coast guard installed an automatic lamp, she stayed on anyway, logging the
+weather and the passing ships, because she believed a light needs someone who
+cares whether it shines.
+EOF
+		cat >"$orch_dir/b.txt" <<'EOF'
+Automated Lighthouses: A Short Report
+Since the 1990s most lighthouses have been automated. Solar-powered LED lamps,
+remote monitoring and backup batteries cut operating costs by about 80 percent
+and removed the need for resident keepers. Critics note that automation ended a
+centuries-old profession and that unmanned stations are slower to report
+wrecks, while supporters point to fewer outages and lower maintenance.
+EOF
+		cwd=$orch_dir
+	fi
 fi
 
 # session_field FIELD prints FIELD of the session named $name, or nothing.
@@ -225,7 +313,7 @@ log "socket $socket, ADHOC_HOME $home"
 timeout -s KILL 30 "$adhoc" --no-attach || fail "adhoc --no-attach failed"
 tm has-session || fail "adhoc --no-attach did not start tmux server $socket"
 
-timeout -s KILL 30 "$adhoc" new --name "$name" --cwd "$cwd" --profile "$name" >/dev/null ||
+timeout -s KILL 30 "$adhoc" new --name "$name" --cwd "$cwd" --profile "$profile" >/dev/null ||
 	fail "adhoc new failed"
 
 id=""
@@ -275,6 +363,82 @@ send_prompt() {
 	sleep 0.5
 	tm send-keys -t "$pane" Enter
 }
+
+# ---- orchestration (--orchestrate) ------------------------------------------
+if ((orchestrate)); then
+	on=$(session_field orchestrate)
+	[[ $on == true || $on == True ]] || fail "the orchestrator profile did not turn orchestration on (orchestrate='$on')"
+	log "orchestration on (model $model, permission mode $perm_mode, cwd $cwd)"
+	log "prompt: $orch_prompt"
+	t0=$SECONDS
+	send_prompt "$orch_prompt"
+
+	# orch_evidence prints what claude's transcript (read-only) shows, via
+	# scripts/orch-evidence.py.
+	orch_evidence() {
+		local transcript
+		transcript=$(find "$HOME/.claude/projects" -maxdepth 2 -name "$id.jsonl" -print -quit 2>/dev/null || true)
+		if [[ -z $transcript ]] || ! command -v python3 >/dev/null; then
+			log "warning: no transcript $id.jsonl under ~/.claude/projects or no python3; no transcript evidence"
+			return 0
+		fi
+		python3 -I "$root/scripts/orch-evidence.py" "$transcript" || log "warning: orch-evidence.py failed"
+	}
+
+	# Enough adhoc:* agents started in time, then the turn is over: done or
+	# idle with no subagent running, for 5 s (automatic turns that report
+	# the agents' results can follow a short gap). A turn that ends with too
+	# few agents fails after those 5 s instead of waiting for the timeout.
+	events=""
+	agents=0
+	saw_working=0
+	quiet=-1
+	first_agents=-1
+	orchestrated() {
+		local state sub over=0
+		state=$(session_field state)
+		case $state in
+		working) saw_working=1 ;;
+		needs_input)
+			orch_evidence
+			fail "the session asks for input ($(session_field detail)); the orchestration run must not need a prompt (see SMOKE_ORCH_MODE)"
+			;;
+		exited | error) fail "session ended up $state ($(session_field detail))" ;;
+		esac
+		events=$(timeout -s KILL 10 "$adhoc" events "$id" --plain --limit 500 2>/dev/null) || events=""
+		agents=$(awk '$3 == "SubagentStart" && $4 ~ /^adhoc:/ { n++ } END { print n + 0 }' <<<"$events")
+		sub=$(session_field subagents)
+		if [[ $state == done || $state == idle ]] && ((saw_working)) && [[ ${sub:-0} == 0 ]]; then
+			((quiet >= 0)) || quiet=$SECONDS
+			((SECONDS - quiet < 5)) || over=1
+		else
+			quiet=-1
+		fi
+		if ((agents < orch_min)); then
+			if ((over || SECONDS - t0 >= orch_timeout)); then
+				orch_evidence
+				((over)) &&
+					fail "the turn ended after $((SECONDS - t0))s with $agents SubagentStart event(s) of an adhoc:* agent (want >= $orch_min)"
+				fail "only $agents SubagentStart event(s) of an adhoc:* agent within ${orch_timeout}s (want >= $orch_min)"
+			fi
+			return 1
+		fi
+		if ((first_agents < 0)); then
+			first_agents=$((SECONDS - t0))
+			log "$agents adhoc:* agents started within ${first_agents}s"
+		fi
+		((over))
+	}
+	wait_for "$orch_done" ">= $orch_min adhoc:* agents and the end of the turn" orchestrated
+	log "turn over after $((SECONDS - t0))s: $(clip "$(session_field lastMessage)")"
+	log "agents started (adhoc events):"
+	awk '$3 == "SubagentStart" { n[$4]++ } END { for (t in n) printf "smoke:   %s x%d\n", t, n[t] }' <<<"$events" | sort
+	log "SubagentStop events: $(awk '$3 == "SubagentStop" && $4 ~ /^adhoc:/ { n++ } END { print n + 0 }' <<<"$events")"
+
+	orch_evidence
+	log "PASS (orchestrate)"
+	exit 0
+fi
 
 # ---- recovery (--recovery) --------------------------------------------------
 if ((recovery)); then

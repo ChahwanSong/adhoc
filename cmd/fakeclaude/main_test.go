@@ -494,6 +494,29 @@ func TestLogRecordsArgvAndEnv(t *testing.T) {
 	}
 }
 
+// TestLogRecordsMaxSubagents: the subagent cap adhoc sets on purpose (v0.5)
+// is logged with its value and not reported as a leaked variable.
+func TestLogRecordsMaxSubagents(t *testing.T) {
+	e := newEnv(t)
+	p := start(t, e, []string{envMaxSubagents + "=7"}, "--resume", testUUID)
+	p.wait(5 * time.Second)
+	data, err := os.ReadFile(e.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l struct {
+		HasClaudeEnv bool     `json:"hasClaudeEnv"`
+		ClaudeEnv    []string `json:"claudeEnv"`
+		MaxSubagents string   `json:"maxSubagents"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(data))), &l); err != nil {
+		t.Fatalf("log %q: %v", data, err)
+	}
+	if l.HasClaudeEnv || len(l.ClaudeEnv) != 0 || l.MaxSubagents != "7" {
+		t.Errorf("log = %+v", l)
+	}
+}
+
 func TestVersionPrintsAndLogsNoStart(t *testing.T) {
 	e := newEnv(t)
 	for _, arg := range []string{"--version", "-v"} {

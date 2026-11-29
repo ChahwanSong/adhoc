@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -59,5 +60,13 @@ func TestConfigProblems(t *testing.T) {
 	ps := ConfigProblems(cfg, errs)
 	if len(ps) != 3 || ps[0] != "w1" || !strings.Contains(ps[1], "zzz") || !strings.Contains(ps[2], `"nope"`) {
 		t.Errorf("problems = %q", ps)
+	}
+
+	// An unusable protocol_file is reported (the built-in text is used).
+	cfg = f.env().Config
+	cfg.Orchestration.ProtocolFile = filepath.Join(t.TempDir(), "missing.txt")
+	if ps := ConfigProblems(cfg, nil); len(ps) != 1 || !strings.HasPrefix(ps[0], "[orchestration]") ||
+		!strings.Contains(ps[0], "missing.txt") {
+		t.Errorf("protocol_file problems = %q", ps)
 	}
 }

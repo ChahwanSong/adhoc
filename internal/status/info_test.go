@@ -34,6 +34,18 @@ func TestInfoEqual(t *testing.T) {
 		"subagent":  func(i *Info) { i.Subagents = map[string]Subagent{"a2": sa} },
 		"no agents": func(i *Info) { i.Subagents = nil },
 		"agentType": func(i *Info) { i.Subagents = map[string]Subagent{"a1": {ID: "a1", Type: "x", Started: t0}} },
+		"recent":    func(i *Info) { i.Recent = []Subagent{sa} },
+		"turnAt":    func(i *Info) { i.TurnAt = t1 },
+		"convAt":    func(i *Info) { i.ConvAt = t1 },
+		"agentHeld": func(i *Info) {
+			i.Subagents = map[string]Subagent{"a1": {ID: "a1", Type: sa.Type, Started: t0, Held: t1}}
+		},
+		"agentMsg": func(i *Info) {
+			i.Subagents = map[string]Subagent{"a1": {ID: "a1", Type: sa.Type, Started: t0, LastMessage: "x"}}
+		},
+		"agentEnd": func(i *Info) {
+			i.Subagents = map[string]Subagent{"a1": {ID: "a1", Type: sa.Type, Started: t0, Ended: t1}}
+		},
 	} {
 		other := base
 		mut(&other)
@@ -75,6 +87,12 @@ func TestV01ReducersKeepHookFields(t *testing.T) {
 		}
 	}
 	check("ApplyProc", ApplyProc(prev, claude.ProcStatus{Status: "idle"}, t1))
-	check("ApplyDeath", ApplyDeath(prev, 1, 0, t1))
 	check("MarkSeen", MarkSeen(prev))
+	// ApplyDeath keeps them too, except that the turn is over: the running
+	// subagents finish at the death (a crash fires no Stop or SessionEnd).
+	dead := ApplyDeath(prev, 1, 0, t1)
+	if dead.Tool != prev.Tool || dead.LastMessage != prev.LastMessage || !dead.HookAt.Equal(t0) ||
+		len(dead.Subagents) != 0 || len(dead.Recent) != 1 || !dead.Recent[0].Ended.Equal(t1) {
+		t.Errorf("ApplyDeath: %+v", dead)
+	}
 }

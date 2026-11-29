@@ -117,6 +117,42 @@ func TestEventsViewFillsHeight(t *testing.T) {
 	}
 }
 
+// TestEventsViewSubagentRoles: subagent events show the agent's role in
+// its role colour, the rest of the detail as plain text; other events and
+// a bare role are drawn intact.
+func TestEventsViewSubagentRoles(t *testing.T) {
+	now := time.Now()
+	evs := []rpc.EventView{
+		{TS: now, Kind: "SubagentStart", Detail: "adhoc:implementer · a6417e54"},
+		{TS: now, Kind: "SubagentStop", Detail: "adhoc:reviewer · a6f78106 · PASS: 문제 없음"},
+		{TS: now, Kind: "SubagentStart", Detail: "Explore"},
+		{TS: now, Kind: "Stop", Detail: "adhoc:reviewer · not an agent row"},
+	}
+	m := newEvents("팀", func() ([]rpc.EventView, error) { return evs, nil })
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	m.Update(m.load()())
+	out := plainView(m)
+	for _, want := range []string{"adhoc:implementer · a6417e54", "adhoc:reviewer · a6f78106 · PASS: 문제 없음", "Explore", "not an agent row"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	th := m.st.th
+	raw := m.View().Content
+	if want := lipgloss.NewStyle().Foreground(th.Role("adhoc:reviewer")).Render("adhoc:reviewer"); !strings.Contains(raw, want) {
+		t.Errorf("reviewer role not in its colour")
+	}
+	if want := lipgloss.NewStyle().Foreground(th.Role("adhoc:implementer")).Render("adhoc:implementer"); !strings.Contains(raw, want) {
+		t.Errorf("implementer role not in its colour")
+	}
+	if got, want := m.kindStyle("SubagentStart").GetForeground(), th.Working; got != want {
+		t.Errorf("SubagentStart kind colour = %v, want %v", got, want)
+	}
+	if got, want := m.kindStyle("SubagentStop").GetForeground(), th.Done; got != want {
+		t.Errorf("SubagentStop kind colour = %v, want %v", got, want)
+	}
+}
+
 func TestEventsViewEmpty(t *testing.T) {
 	m := newEvents("x", func() ([]rpc.EventView, error) { return nil, nil })
 	m.Update(m.load()())

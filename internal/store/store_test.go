@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -73,6 +74,7 @@ func TestCreateGetRoundTrip(t *testing.T) {
 		Model:           "haiku",
 		PermissionMode:  "acceptEdits",
 		Orchestrate:     true,
+		MaxSubagents:    4,
 		DesiredState:    DesiredStopped,
 		Status:          "needs_input",
 		StatusDetail:    "exit 1",
@@ -375,5 +377,48 @@ func TestSetSortOrders(t *testing.T) {
 	}
 	if err := s.SetSortOrders(ctx, nil); err != nil {
 		t.Errorf("empty batch: %v", err)
+	}
+}
+
+// TestMigrateAddsMaxSubagents opens a v0.4 database (schema version 2): the
+// v0.5 migration adds max_subagents with 0 ("ask the profile") for existing
+// rows and keeps everything else.
+func TestMigrateAddsMaxSubagents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "adhoc.db")
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := append([]string{`CREATE TABLE schema_version (version INTEGER NOT NULL)`}, migrations[:2]...)
+	stmts = append(stmts,
+		`INSERT INTO schema_version (version) VALUES (2)`,
+		`INSERT INTO sessions (id, name, orchestrate, desired_state) VALUES ('old', 'legacy', 1, 'running')`)
+	for _, q := range stmts {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			db.Close()
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("open v0.4 database: %v", err)
+	}
+	defer s.Close()
+	got, err := s.GetSession(ctx, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "legacy" || !got.Orchestrate || got.MaxSubagents != 0 {
+		t.Errorf("migrated row = %+v", got)
+	}
+	got.MaxSubagents = -1
+	if err := s.UpdateSession(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if back, _ := s.GetSession(ctx, "old"); back.MaxSubagents != -1 {
+		t.Errorf("MaxSubagents after update = %d, want -1", back.MaxSubagents)
 	}
 }

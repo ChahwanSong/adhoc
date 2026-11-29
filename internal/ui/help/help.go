@@ -100,6 +100,7 @@ var fixedSections = []Section{
 		row("kill (asks first; shows the next session)", "x"),
 		row("resume", "R"),
 		row("pin / unpin (pinned rows come first)", "p"),
+		row("orchestration on / off (⚙; from the next prompt)", "a"),
 		row("move down / up past the row shown below / above", "J", "K", "S-↓", "S-↑"),
 		row("group by status (ui.group_by_status)", "o"),
 		row("mark / unmark for the grid (up to 4; Esc clears)", "Space"),
