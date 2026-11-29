@@ -275,6 +275,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.setFlash("! " + msg.err.Error())
 	case infoMsg:
 		return m, m.setFlash(msg.text)
+	case reportURLCopiedMsg:
+		return m, tea.Batch(tea.SetClipboard(msg.url), m.setFlash(msg.text))
 	case flashDoneMsg:
 		if msg.seq == m.flashSeq {
 			m.flash = ""

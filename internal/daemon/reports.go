@@ -283,7 +283,7 @@ func (d *Daemon) loadReports(ctx context.Context) {
 		if url, err := r.srv.Start(); err != nil {
 			d.log.Printf("reports: start server: %v", err)
 		} else {
-			d.log.Printf("reports: server at %s", url)
+			d.log.Printf("reports: server at %s", reports.DisplayURL(url, "…"))
 		}
 	}
 }
@@ -348,7 +348,7 @@ func (d *Daemon) reportsOpen(ctx context.Context, p rpc.ReportsOpenParams) (rpc.
 		// xdg-open): start the 127.0.0.1-only server for this daemon's
 		// lifetime (not remembered) so there is a URL to paste.
 		if url, serr := r.srv.Start(); serr == nil {
-			d.log.Printf("reports: server at %s (started because opening failed)", url)
+			d.log.Printf("reports: server at %s (started because opening failed)", reports.DisplayURL(url, "…"))
 			if r.rebuildViews() {
 				d.kickTick()
 			}
@@ -357,7 +357,11 @@ func (d *Daemon) reportsOpen(ctx context.Context, p rpc.ReportsOpenParams) (rpc.
 	res.URL, _ = r.srv.URLFor(path)
 	if err != nil {
 		if res.URL != "" {
-			err = fmt.Errorf("%w; open %s in a browser", err, res.URL)
+			// The URL carries the server's capability token: it travels in
+			// the result (clients copy or print it), never in an error text
+			// that UIs draw.
+			res.OpenError = err.Error()
+			return res, nil
 		}
 		return res, err
 	}
@@ -377,7 +381,7 @@ func (d *Daemon) reportsServe(ctx context.Context, p rpc.ReportsServeParams) (rp
 	if on {
 		var url string
 		if url, err = r.srv.Start(); err == nil {
-			d.log.Printf("reports: server at %s", url)
+			d.log.Printf("reports: server at %s", reports.DisplayURL(url, "…"))
 		}
 	} else {
 		sctx, cancel := context.WithTimeout(ctx, reportsStopTimeout)

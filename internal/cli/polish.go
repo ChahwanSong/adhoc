@@ -127,6 +127,11 @@ func (a *app) reportOpen(args []string) error {
 	if err != nil {
 		return err
 	}
+	if open.OpenError != "" {
+		// An explicit command: the full URL is printed for the user to paste.
+		fmt.Fprintf(a.stdout, "could not open a browser: %s\nurl: %s\n", reports.Clean(open.OpenError), reports.Clean(open.URL))
+		return exitError(1)
+	}
 	fmt.Fprintf(a.stdout, "opened %s\n", reports.Clean(path))
 	if open.URL != "" {
 		fmt.Fprintf(a.stdout, "url: %s\n", reports.Clean(open.URL))

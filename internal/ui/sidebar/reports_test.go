@@ -158,10 +158,12 @@ func TestReportsTabKeys(t *testing.T) {
 	if !strings.Contains(m.flash, "server is off") {
 		t.Errorf("y without a server flashed %q", m.flash)
 	}
-	s.ReportsURL = "http://127.0.0.1:7337"
-	s.Reports[1].URL = "http://127.0.0.1:7337/home/u/reports/evil.html"
+	const tok = "0123456789abcdef0123456789abcdef"
+	s.ReportsURL = "http://127.0.0.1:7337/" + tok
+	s.Reports[1].URL = "http://127.0.0.1:7337/" + tok + "/home/u/reports/evil.html"
 	m.apply(s)
-	if cmd := press(m, "y"); cmd == nil || !strings.Contains(m.flash, "copied http://127.0.0.1:7337/home/u/reports/evil.html") {
+	// The URL (with the server's capability token) is copied, never shown.
+	if cmd := press(m, "y"); cmd == nil || !strings.Contains(m.flash, "copied the report URL (http://127.0.0.1:7337/") || strings.Contains(m.flash, tok) {
 		t.Errorf("y flashed %q", m.flash)
 	}
 	run(press(m, "r"))

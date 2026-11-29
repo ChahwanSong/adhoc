@@ -24,6 +24,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/ChahwanSong/adhoc/internal/reports"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/ui/fuzzy"
 )
@@ -186,7 +187,8 @@ func (m *model) reportKey(k tea.KeyPressMsg) tea.Cmd {
 		case v.URL == "":
 			return m.setFlash("! the report server is off; s starts it")
 		}
-		return tea.Batch(tea.SetClipboard(v.URL), m.setFlash("copied "+v.URL))
+		// The URL carries the server's capability token: copied, never shown.
+		return tea.Batch(tea.SetClipboard(v.URL), m.setFlash("copied the report URL ("+serverDisplayURL(v.URL, m.icons.Ellipsis)+")"))
 	case "r": // also ㄱ
 		return tea.Batch(m.call(rpc.MethodReportsList, nil), m.setFlash("rescanning"+m.icons.Ellipsis))
 	}
@@ -208,13 +210,23 @@ func (m *model) openReport(v rpc.ReportView) tea.Cmd {
 		if err := c.Call(ctx, rpc.MethodReportsOpen, rpc.ReportsOpenParams{Path: v.Path}, &res); err != nil {
 			return actionErrMsg{err}
 		}
-		text := "opened " + name
-		if res.URL != "" {
-			text += " " + res.URL
+		if res.OpenError != "" {
+			// No browser could be started; the daemon served the report
+			// instead. Its URL carries the server's capability token, so it
+			// goes to the clipboard rather than onto the screen.
+			if res.URL != "" {
+				return reportURLCopiedMsg{url: res.URL, text: "! " + res.OpenError + "; URL copied (" +
+					serverDisplayURL(res.URL, m.icons.Ellipsis) + "), paste it into a browser"}
+			}
+			return actionErrMsg{errors.New(res.OpenError)}
 		}
-		return infoMsg{text}
+		return infoMsg{"opened " + name}
 	})
 }
+
+// reportURLCopiedMsg copies url to the clipboard and flashes text (which
+// must not contain the URL itself).
+type reportURLCopiedMsg struct{ url, text string }
 
 // serveReports toggles the report server and flashes its URL.
 func (m *model) serveReports() tea.Cmd {
@@ -230,7 +242,7 @@ func (m *model) serveReports() tea.Cmd {
 			return actionErrMsg{err}
 		}
 		if res.Running {
-			return infoMsg{"serving " + res.URL}
+			return infoMsg{"serving at " + serverDisplayURL(res.URL, "…") + " (y copies a report's URL)"}
 		}
 		return infoMsg{"report server stopped"}
 	}
@@ -394,7 +406,7 @@ func (p painter) reportPanel(s rpc.Snapshot, v rpc.ReportView, room int) []strin
 func reportURLText(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		return cleanLine(raw)
+		return serverDisplayURL(raw, "…")
 	}
 	return cleanLine(u.Scheme+"://"+u.Host) + "/… · y copy"
 }
@@ -413,20 +425,9 @@ func (p painter) reportsEmpty(budget int) []string {
 	return out
 }
 
-// serverDisplayURL is the report server's URL as shown on screen: scheme
-// and host:port only. The path is the server's capability token, a secret
-// that must not appear in screenshots or a shared screen; `y` copies the
-// full URL of a report instead.
-func serverDisplayURL(u, ellipsis string) string {
-	rest, ok := strings.CutPrefix(u, "http://")
-	if !ok {
-		return u
-	}
-	if i := strings.IndexByte(rest, '/'); i >= 0 && i+1 < len(rest) {
-		return "http://" + rest[:i] + "/" + ellipsis
-	}
-	return u
-}
+// serverDisplayURL is the report server's URL as shown on screen
+// (reports.DisplayURL: no capability token); `y` copies the full URL.
+func serverDisplayURL(u, ellipsis string) string { return reports.DisplayURL(u, ellipsis) }
 
 // reportsFooter is the key hints of the Reports tab.
 func (p painter) reportsFooter(s rpc.Snapshot, flash string, editing, haveRow bool) []string {

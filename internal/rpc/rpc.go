@@ -191,7 +191,12 @@ type ReportsOpenParams struct {
 // and the report's server URL ("" while the server is stopped).
 type ReportsOpenResult struct {
 	Command []string `json:"command"`
-	URL     string   `json:"url,omitempty"`
+	// URL is the report's server URL (it carries the server's capability
+	// token: clients copy or print it on request, never draw it).
+	URL string `json:"url,omitempty"`
+	// OpenError is why no browser could be started when the daemon fell
+	// back to serving the report (URL is then set); "" when it opened.
+	OpenError string `json:"openError,omitempty"`
 }
 
 // ReportsServeParams: On true starts the server, false stops it, nil

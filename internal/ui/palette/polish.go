@@ -27,7 +27,7 @@ func polishItems(s rpc.Snapshot, env Env, sep, reportsKey string, rpcCall func(s
 			rpcCall(rpc.MethodUIFocus, rpc.FocusParams{Target: rpc.FocusReports}))
 		if s.ReportsURL != "" {
 			off := false
-			action("Stop report server", "serving at "+cleanLine(s.ReportsURL), "",
+			action("Stop report server", "serving at "+reports.DisplayURL(s.ReportsURL, "…"), "",
 				rpcCall(rpc.MethodReportsServe, rpc.ReportsServeParams{On: &off}))
 		} else {
 			on := true

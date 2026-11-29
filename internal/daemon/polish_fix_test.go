@@ -82,9 +82,15 @@ func TestReportsOpenFailureGivesURL(t *testing.T) {
 		_, ok := reportByPath(s, rep)
 		return ok
 	})
-	err := e.call(rpc.MethodReportsOpen, rpc.ReportsOpenParams{Path: rep}, nil)
-	if err == nil || !strings.Contains(err.Error(), "http://127.0.0.1:") {
-		t.Fatalf("reports.open with a failing opener = %v, want an error naming the URL", err)
+	// The served URL (with the server's capability token) comes back in the
+	// result for the client to copy or print, never inside an error text.
+	var res rpc.ReportsOpenResult
+	err := e.call(rpc.MethodReportsOpen, rpc.ReportsOpenParams{Path: rep}, &res)
+	if err != nil || res.OpenError == "" || !strings.HasPrefix(res.URL, "http://127.0.0.1:") {
+		t.Fatalf("reports.open with a failing opener = %v, %+v; want OpenError and the URL in the result", err, res)
+	}
+	if strings.Contains(res.OpenError, res.URL) {
+		t.Errorf("OpenError repeats the URL: %q", res.OpenError)
 	}
 	e.waitState("server URL in the snapshot", 10*time.Second, func(s rpc.Snapshot) bool {
 		r, _ := reportByPath(s, rep)
