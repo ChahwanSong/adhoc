@@ -4,9 +4,11 @@ package daemon
 // session.new with Worktree first creates <repo>/.adhoc/worktrees/<slug>
 // on branch adhoc/<slug> (gitx.AddWorktree, outside d.mu: a checkout can
 // take a while) and then starts the session inside it. The daemon never
-// removes a worktree: session.kill returns it (rpc.KillResult) and the
-// client removes it, safely or forced, as the user chose, once claude has
-// stopped.
+// removes a worktree a session ran in: session.kill returns it
+// (rpc.KillResult, with the other sessions still working inside it) and
+// the client removes it, safely or forced, as the user chose;
+// gitx.RemoveWorktree first waits for claude and whatever it started to
+// leave the directory.
 
 import (
 	"context"
@@ -16,29 +18,43 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ChahwanSong/adhoc/internal/claude"
 	"github.com/ChahwanSong/adhoc/internal/gitx"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 )
 
-// worktreeFallbackSlug names the worktree of a session whose name has no
-// usable characters (gitx.Slugify returned "").
+// worktreeFallbackSlug names the worktree of a session whose name and
+// directory have no usable characters (gitx.Slugify returned "").
 const worktreeFallbackSlug = "session"
 
 // newWorktree is the worktree a session.new created.
 type newWorktree struct {
 	path, branch string
 	cwd          string // the session's directory inside it
+	head         string // the commit it was created at
 }
 
 // newSessionRPC handles session.new: for a worktree session it creates the
 // worktree first (without d.mu), then creates the session as usual under
-// d.mu. When the session cannot be created the fresh worktree is removed
-// again (only if it is still clean; its branch is kept).
+// d.mu. When the session cannot be created the fresh worktree and its
+// branch are discarded again (gitx.DiscardWorktree: only while nothing but
+// the checkout is in it).
 func (d *Daemon) newSessionRPC(ctx context.Context, p rpc.NewParams) (any, error) {
 	var wt *newWorktree
 	if p.Worktree {
+		// Checks that would fail newSession anyway come first, so a
+		// doomed request leaves no worktree or branch behind.
+		d.mu.Lock()
+		ready, cerr := d.ready, d.checkClaude()
+		d.mu.Unlock()
+		if !ready {
+			return nil, errors.New("daemon is not running")
+		}
+		if cerr != nil {
+			return nil, cerr
+		}
 		var err error
-		if wt, err = d.addWorktree(ctx, p); err != nil {
+		if wt, err = d.addWorktree(ctx, &p); err != nil {
 			return nil, err
 		}
 		d.log.Printf("worktree %s (branch %s) created for session %q", wt.path, wt.branch, p.Name)
@@ -47,18 +63,54 @@ func (d *Daemon) newSessionRPC(ctx context.Context, p rpc.NewParams) (any, error
 	if err != nil && wt != nil {
 		rctx, cancel := context.WithTimeout(context.Background(), gitx.LongTimeout)
 		defer cancel()
-		if _, rerr := gitx.RemoveWorktree(rctx, wt.path, false); rerr != nil {
+		if rerr := gitx.DiscardWorktree(rctx, wt.path, wt.head); rerr != nil {
 			d.log.Printf("remove worktree %s of a failed session.new: %v", wt.path, rerr)
 		}
 	}
 	return res, err
 }
 
+// othersIn names the sessions other than s that work inside the worktree
+// at path (their cwd is in it): removing it would pull the directory from
+// under them.
+func (d *Daemon) othersIn(s *session, path string) []string {
+	if path == "" {
+		return nil
+	}
+	dirs := []string{filepath.Clean(path)}
+	if real, err := filepath.EvalSymlinks(path); err == nil && real != dirs[0] {
+		dirs = append(dirs, real)
+	}
+	var names []string
+	for _, o := range d.sessions {
+		if o == s {
+			continue
+		}
+		for _, dir := range dirs {
+			if o.rec.Worktree == path || within(filepath.Clean(o.rec.Cwd), dir) {
+				names = append(names, o.rec.Name)
+				break
+			}
+		}
+	}
+	return names
+}
+
+// within reports whether p is dir or lies inside it (lexically).
+func within(p, dir string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && filepath.IsLocal(rel)
+}
+
 // addWorktree creates the worktree of a session.new with Worktree. The
-// slug comes from the session name (or the directory's name); the
-// session's directory is the same subdirectory of the worktree as Cwd is of
-// its work tree, when that exists in the worktree, else its top.
-func (d *Daemon) addWorktree(ctx context.Context, p rpc.NewParams) (*newWorktree, error) {
+// slug comes from the session name (else the directory's name); the
+// session's directory is the same subdirectory of the worktree as Cwd is
+// of its work tree, when that exists in the worktree, else its top.
+//
+// A claude.json trusting the source directory makes p.Trust true: the
+// worktree is a new git root claude has never been told to trust, but it
+// is a checkout of that same repository.
+func (d *Daemon) addWorktree(ctx context.Context, p *rpc.NewParams) (*newWorktree, error) {
 	cwd := strings.TrimSpace(p.Cwd)
 	if cwd == "" {
 		cwd = d.p.Home
@@ -82,6 +134,9 @@ func (d *Daemon) addWorktree(ctx context.Context, p rpc.NewParams) (*newWorktree
 	}
 	slug := gitx.Slugify(name)
 	if slug == "" {
+		slug = gitx.Slugify(filepath.Base(cwd)) // a Hangul-only name, say
+	}
+	if slug == "" {
 		slug = worktreeFallbackSlug
 	}
 	ctx, cancel := context.WithTimeout(ctx, gitx.LongTimeout)
@@ -98,11 +153,20 @@ func (d *Daemon) addWorktree(ctx context.Context, p rpc.NewParams) (*newWorktree
 		return nil, err
 	}
 	wt := &newWorktree{path: path, branch: branch, cwd: path}
+	if st, err := gitx.GetStatus(ctx, path); err == nil {
+		wt.head = st.Head
+	}
 	if real, err := filepath.EvalSymlinks(cwd); err == nil {
 		if rel, err := filepath.Rel(root, real); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
 			if fi, err := os.Stat(filepath.Join(path, rel)); err == nil && fi.IsDir() {
 				wt.cwd = filepath.Join(path, rel)
 			}
+		}
+	}
+	if !p.Trust && d.p.ClaudeJSON != "" {
+		if ok, err := claude.IsTrusted(d.p.ClaudeJSON, cwd); err == nil && ok {
+			p.Trust = true
+			d.log.Printf("worktree %s: trusted like its repository %s", path, cwd)
 		}
 	}
 	return wt, nil

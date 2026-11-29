@@ -21,7 +21,6 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/config"
 	"github.com/ChahwanSong/adhoc/internal/daemon"
-	"github.com/ChahwanSong/adhoc/internal/gitx"
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/ui/form"
@@ -157,7 +156,11 @@ func (a *app) cmdForm(args []string) error {
 			return fmt.Errorf("no session %q", args[1])
 		}
 		useTheme()
-		return form.RunKill(p.CtlSocket, form.KillTarget{ID: v.ID, Name: v.Name, Worktree: v.Worktree, Branch: v.Branch})
+		t := form.KillTarget{ID: v.ID, Name: v.Name, Worktree: v.Worktree, Branch: v.Branch}
+		if v.Worktree != "" {
+			t.Others = sessionsIn(snap, v.Worktree, v.ID)
+		}
+		return form.RunKill(p.CtlSocket, t)
 	case "confirm":
 		if len(args) != 2 {
 			return usagef("form confirm: want <title>")
@@ -183,13 +186,35 @@ func newFormDir(p paths.Paths) string {
 	var snap rpc.Snapshot
 	if err := callAt(p, rpc.MethodStateGet, nil, &snap); err == nil {
 		if v, ok := findSession(snap, snap.Shown); ok && snap.Shown != "" && v.Cwd != "" {
-			return v.Cwd
+			return mainCheckoutDir(v)
 		}
 	}
 	if cwd, err := os.Getwd(); err == nil {
 		return cwd
 	}
 	return p.Home
+}
+
+// mainCheckoutDir is where a new session next to v starts: v's cwd, but
+// for a worktree session the same directory in the repository's own
+// checkout (<repo>/.adhoc/worktrees/<slug>/sub -> <repo>/sub, when that
+// exists), so M-n does not put a second session inside v's worktree.
+func mainCheckoutDir(v rpc.SessionView) string {
+	wt := filepath.Clean(v.Worktree)
+	if v.Worktree == "" || filepath.Base(filepath.Dir(wt)) != "worktrees" || filepath.Base(filepath.Dir(filepath.Dir(wt))) != ".adhoc" {
+		return v.Cwd
+	}
+	repo := filepath.Dir(filepath.Dir(filepath.Dir(wt)))
+	rel, err := filepath.Rel(wt, filepath.Clean(v.Cwd))
+	if err != nil || !filepath.IsLocal(rel) {
+		rel = "."
+	}
+	for _, d := range []string{filepath.Join(repo, rel), repo} {
+		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
+			return d
+		}
+	}
+	return v.Cwd
 }
 
 // newFormDefaults pre-fills the new-session form opened in dir. The form
@@ -374,6 +399,15 @@ func (a *app) cmdNew(args []string) error {
 	if err := callAtTimeout(p, rpc.MethodSessionNew, params, &res, timeout); err != nil {
 		return err
 	}
+	if *worktree && res.Worktree == "" {
+		// A daemon from before v0.6 ignores Worktree and starts claude in
+		// the checkout itself: stop that session at once.
+		var kerr error
+		if res.ID != "" {
+			kerr = callAt(p, rpc.MethodSessionKill, rpc.IDParams{ID: res.ID}, nil)
+		}
+		return errors.Join(rpc.ErrNoWorktree, kerr)
+	}
 	fmt.Fprintln(a.stdout, res.ID)
 	if res.Worktree != "" {
 		fmt.Fprintf(a.stderr, "worktree %s (branch %s)\n", oneLine(res.Worktree), oneLine(res.Branch))
@@ -386,125 +420,6 @@ func (a *app) cmdIDMethod(cmd, method string, args []string) error {
 		return usagef("%s: want <id|name>", cmd)
 	}
 	return a.call(method, rpc.IDParams{ID: args[0]}, nil)
-}
-
-// Worktree choices of `adhoc kill --worktree`.
-const (
-	wtKeep   = "keep"   // leave the worktree (default)
-	wtRemove = "remove" // remove it only if nothing would be lost
-	wtForce  = "force"  // remove it whatever it holds (typed confirmation)
-)
-
-// deleteWord is what the user types to confirm deleting a worktree.
-const deleteWord = "delete"
-
-// cmdKill is `kill <id|name> [--yes] [--worktree keep|remove|force]
-// [--confirm delete]`. A worktree session's worktree is kept unless
-// --worktree says otherwise; it is removed only after claude stopped.
-// remove refuses when anything would be lost (and, on a terminal, offers
-// the forced removal after typing "delete"); force asks for "delete" on a
-// terminal and needs --confirm delete elsewhere. The branch is always
-// kept.
-func (a *app) cmdKill(args []string) error {
-	fs := flag.NewFlagSet("kill", flag.ContinueOnError)
-	yes := fs.Bool("yes", false, "do not ask for confirmation")
-	fs.BoolVar(yes, "y", false, "do not ask for confirmation")
-	wtMode := fs.String("worktree", "", "worktree session: keep (default), remove (only if nothing would be lost) or force")
-	confirm := fs.String("confirm", "", `with --worktree force without a terminal: must be "delete"`)
-	pos, err := parseFlags(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) != 1 {
-		return usagef("kill: want <id|name>")
-	}
-	switch *wtMode {
-	case "", wtKeep, wtRemove, wtForce:
-	default:
-		return usagef("kill: --worktree wants keep, remove or force")
-	}
-	confirmed := *wtMode == wtForce && *confirm == deleteWord
-	switch {
-	case *confirm != "" && *confirm != deleteWord:
-		return usagef(`kill: --confirm wants "delete"`)
-	case *wtMode == wtForce && !confirmed && !a.interactive:
-		return usagef("kill: --worktree force deletes everything in the worktree; add --confirm delete (stdin is not a terminal)")
-	case !*yes && !confirmed && !a.interactive:
-		return usagef("kill: refusing without --yes (stdin is not a terminal)")
-	}
-	if *wtMode == wtForce && !confirmed {
-		// Ask with the worktree's path; a session without one only gets
-		// the usual question.
-		p, err := a.paths()
-		if err != nil {
-			return err
-		}
-		var snap rpc.Snapshot
-		if err := callAt(p, rpc.MethodStateGet, nil, &snap); err != nil {
-			return err
-		}
-		if v, ok := findSession(snap, pos[0]); ok && v.Worktree != "" {
-			fmt.Fprintf(a.stdout, "This stops %s and deletes its worktree %s with everything in it\n(uncommitted, untracked and ignored files; branch %s is kept).\nType %s to confirm: ",
-				oneLine(v.Name), oneLine(v.Worktree), oneLine(v.Branch), deleteWord)
-			if !a.readWord(deleteWord) {
-				return exitError(1)
-			}
-			confirmed = true
-		}
-	}
-	if !*yes && !confirmed {
-		fmt.Fprintf(a.stdout, "Kill session %s? [y/N] ", pos[0])
-		if ans := strings.ToLower(strings.TrimSpace(a.readLine())); ans != "y" && ans != "yes" {
-			return exitError(1)
-		}
-	}
-	var kr rpc.KillResult
-	if err := a.call(rpc.MethodSessionKill, rpc.IDParams{ID: pos[0]}, &kr); err != nil {
-		return err
-	}
-	if kr.Worktree == "" {
-		return nil
-	}
-	switch *wtMode {
-	case wtRemove:
-		return a.removeWorktree(kr, false, true)
-	case wtForce:
-		return a.removeWorktree(kr, true, false)
-	}
-	fmt.Fprintf(a.stdout, "worktree kept: %s (branch %s); remove it with 'git worktree remove %s'\n",
-		oneLine(kr.Worktree), oneLine(kr.Branch), shellArg(kr.Worktree))
-	return nil
-}
-
-// removeWorktree removes a killed session's worktree. A refused safe
-// removal prints what would be lost and, when offer is set and stdin is a
-// terminal, removes it anyway after the user types "delete".
-func (a *app) removeWorktree(kr rpc.KillResult, force, offer bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), gitx.LongTimeout+30*time.Second)
-	defer cancel()
-	res, err := gitx.RemoveWorktree(ctx, kr.Worktree, force)
-	var ue *gitx.UnsafeRemoveError
-	if errors.As(err, &ue) && offer && a.interactive {
-		a.printClean(ue.Error())
-		fmt.Fprintf(a.stdout, "The session is stopped. Type %s to remove the worktree anyway, anything else keeps it: ", deleteWord)
-		if !a.readWord(deleteWord) {
-			fmt.Fprintf(a.stdout, "worktree kept: %s\n", oneLine(kr.Worktree))
-			return exitError(1)
-		}
-		res, err = gitx.RemoveWorktree(ctx, kr.Worktree, true)
-	}
-	if err != nil {
-		return fmt.Errorf("session stopped, worktree kept: %w", err)
-	}
-	branch := res.Branch
-	if branch == "" {
-		branch = kr.Branch
-	}
-	fmt.Fprintf(a.stdout, "worktree removed: %s (branch %s kept)\n", oneLine(kr.Worktree), oneLine(branch))
-	if res.KeptRef != "" {
-		fmt.Fprintf(a.stdout, "its detached HEAD is kept as %s\n", oneLine(res.KeptRef))
-	}
-	return nil
 }
 
 // readWord reads one line from stdin and reports whether it is word.

@@ -72,6 +72,12 @@ func TestNewFormWorktree(t *testing.T) {
 	if v := formView(m); strings.Contains(v, "Worktree") {
 		t.Errorf("worktree row outside a repository:\n%s", v)
 	}
+	// The worktree was asked for: say it cannot be, then create a plain
+	// session on the next Enter.
+	drive(t, m, "enter")
+	if len(sent) != 0 || m.worktree || !strings.Contains(m.err, "not in a git repository") {
+		t.Fatalf("outside a repository: sent %+v, worktree %v, err %q", sent, m.worktree, m.err)
+	}
 	drive(t, m, "enter")
 	if len(sent) != 1 || sent[0].Worktree || sent[0].Base != "" {
 		t.Fatalf("sent outside a repository = %+v", sent)
@@ -142,8 +148,17 @@ func TestKillFormWorktree(t *testing.T) {
 		if v := formView(m); !strings.Contains(v, "worktree /r/.adhoc/worktrees/x (branch adhoc/x)") {
 			t.Errorf("view:\n%s", v)
 		}
-		if !runKill(m, "k") || killed != 1 || len(f.calls) != 0 {
-			t.Errorf("keep: killed %d, removals %v", killed, f.calls)
+		if runKill(m, "k") || killed != 1 || len(f.calls) != 0 || m.step != killDone {
+			t.Fatalf("keep: killed %d, removals %v, step %d", killed, f.calls, m.step)
+		}
+		// The kept path and the command that removes it later show
+		// before the popup closes.
+		if v := formView(m); !strings.Contains(v, "worktree kept") || !strings.Contains(v, "/r/.adhoc/worktrees/x") ||
+			!strings.Contains(v, "adhoc worktree remove /r/.adhoc/worktrees/x") {
+			t.Errorf("keep result:\n%s", v)
+		}
+		if !runKill(m, "x") {
+			t.Error("a key did not close the result")
 		}
 	})
 	t.Run("remove refused then forced", func(t *testing.T) {

@@ -56,15 +56,34 @@ func RunNew(sock string, defaults NewDefaults) error {
 		m.trusted = func(dir string) (bool, error) { return claude.IsTrusted(defaults.ClaudeJSON, dir) }
 	}
 	m.repoCheck = gitRoot
-	m.create = func(p rpc.NewParams) error {
+	m.create = newCreate(sock)
+	_, err := run(m)
+	return err
+}
+
+// newCreate sends session.new to the daemon at sock. A worktree session
+// that comes back without a worktree (a daemon from before v0.6 ignores
+// the parameter and starts claude in the checkout itself) is stopped
+// again and reported as rpc.ErrNoWorktree.
+func newCreate(sock string) func(rpc.NewParams) error {
+	return func(p rpc.NewParams) error {
 		timeout := callTimeout
 		if p.Worktree {
 			timeout = rpc.NewWorktreeTimeout // the checkout takes a while in a big repository
 		}
-		return sendTimeout(sock, rpc.MethodSessionNew, p, &rpc.NewResult{}, timeout)
+		var res rpc.NewResult
+		if err := sendTimeout(sock, rpc.MethodSessionNew, p, &res, timeout); err != nil {
+			return err
+		}
+		if p.Worktree && res.Worktree == "" {
+			var kerr error
+			if res.ID != "" {
+				kerr = send(sock, rpc.MethodSessionKill, rpc.IDParams{ID: res.ID}, nil)
+			}
+			return errors.Join(rpc.ErrNoWorktree, kerr)
+		}
+		return nil
 	}
-	_, err := run(m)
-	return err
 }
 
 // recentLimit is how many recent directories the form asks for.
@@ -384,11 +403,12 @@ type newModel struct {
 	// git work tree. repoFor is the directory the last check was for and
 	// repoRoot its work tree top ("" = not a repository, or not known
 	// yet); repoCheck (nil = never offer) runs off the UI goroutine.
-	repoCheck func(dir string) string
-	repoFor   string
-	repoRoot  string
-	worktree  bool
-	baseRef   textinput.Model // the worktree's start ("" = HEAD)
+	repoCheck   func(dir string) string
+	repoFor     string
+	repoRoot    string
+	repoPending bool // the check for repoFor has not answered yet
+	worktree    bool
+	baseRef     textinput.Model // the worktree's start ("" = HEAD)
 }
 
 // repoMsg is the result of checking whether dir is in a git work tree.
@@ -425,7 +445,7 @@ func (m *newModel) checkRepo() tea.Cmd {
 	if err != nil || dir == m.repoFor {
 		return nil
 	}
-	m.repoFor, m.repoRoot = dir, ""
+	m.repoFor, m.repoRoot, m.repoPending = dir, "", true
 	check := m.repoCheck
 	return func() tea.Msg { return repoMsg{dir: dir, root: check(dir)} }
 }
@@ -454,6 +474,9 @@ func (m *newModel) worktreeSlug() string {
 	}
 	if s := gitx.Slugify(name); s != "" {
 		return s
+	}
+	if s := gitx.Slugify(filepath.Base(m.repoFor)); s != "" {
+		return s // like the daemon: the directory's name
 	}
 	return "session"
 }
@@ -654,7 +677,7 @@ func (m *newModel) Init() tea.Cmd { return m.checkRepo() }
 func (m *newModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if r, ok := msg.(repoMsg); ok {
 		if r.dir == m.repoFor {
-			m.repoRoot = r.root
+			m.repoRoot, m.repoPending = r.root, false
 		}
 		if !slices.Contains(m.order(), m.field) {
 			m.focus(fieldDir)
@@ -827,7 +850,17 @@ func (m *newModel) submit() tea.Cmd {
 	if len(m.profiles) > 0 {
 		p.Profile = m.profiles[m.profile]
 	}
-	if m.worktree && m.inRepo() {
+	if m.worktree && m.repoCheck != nil && (m.repoPending || m.repoFor != dir) {
+		// The check for this directory has not answered yet: wait for it
+		// rather than silently dropping the worktree.
+		m.repoFor, m.repoRoot, m.repoPending = dir, m.repoCheck(dir), false
+	}
+	if m.worktree && !m.inRepo() {
+		m.worktree = false
+		m.err = "not in a git repository, so no worktree; enter again to start the session in the directory itself"
+		return nil
+	}
+	if m.worktree {
 		p.Worktree, p.Base = true, strings.TrimSpace(m.baseRef.Value())
 	}
 	if m.trusted != nil {
@@ -884,17 +917,24 @@ const (
 func (m *newModel) View() tea.View {
 	st := m.st
 	if m.step == stepTrust {
-		return screen([]string{
+		where := []string{st.text.Render(tildePath(m.pending.Cwd, m.home))}
+		if m.pending.Worktree {
+			// claude runs in the new worktree, a git root of its own: the
+			// answer applies to it.
+			where = append(where, st.muted.Render("(the session runs in its new worktree "+
+				filepath.Join(".adhoc", "worktrees", m.worktreeSlug())+" there)"))
+		}
+		return screen(append(append([]string{
 			st.warning.Render("Trust this folder?"),
 			"",
-			st.text.Render(tildePath(m.pending.Cwd, m.home)),
+		}, where...), []string{
 			"",
 			st.muted.Render("Claude does not trust it yet and will ask first."),
 			st.muted.Render(`y: adhoc answers "Yes, I trust this folder" for you.`),
 			st.muted.Render(`n: you answer Claude's prompt ("No, exit" ends it).`),
 			"",
 			st.hints("y", "trust", "n", "don't", "esc", "back"),
-		}, nil)
+		}...), nil)
 	}
 
 	inner := max(m.width-2, labelWidth+8) // screen() adds a one-cell margin
@@ -991,7 +1031,7 @@ func (m *newModel) View() tea.View {
 		val := st.muted.Render("[ ] off: run in the directory itself")
 		if m.worktree {
 			slug := m.worktreeSlug()
-			val = st.text.Render("[x] .adhoc/worktrees/" + slug + " on adhoc/" + slug)
+			val = st.text.Render("[x] .adhoc/worktrees/"+slug+" on adhoc/"+slug) + st.muted.Render(" (-2, -3… if taken)")
 		}
 		if m.field == fieldWorktree {
 			val += st.key.Render("  space")

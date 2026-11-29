@@ -314,6 +314,46 @@ func Diff(ctx context.Context, dir string, staged bool) (string, error) {
 }
 
 // trimPartialRune drops a UTF-8 sequence cut short at the end of s.
+// CommitTrees identifies exactly what a commit in dir would record, unlike
+// the display diffs, which are capped at DiffMaxBytes: index is the tree
+// `git commit` records (write-tree of the index) and all the tree
+// `git commit -a` records (the work tree of tracked files, from
+// `git stash create`, which writes objects but no ref; HEAD's tree when
+// nothing changed). A state git cannot commit as is (unmerged entries, no
+// initial commit for -a) yields a stable "state:" marker instead of a tree,
+// so two snapshots still compare equal only when nothing changed in between
+// as far as git can tell.
+func CommitTrees(ctx context.Context, dir string) (index, all string, err error) {
+	index, err = run(ctx, dir, opts{readOnly: true}, "write-tree")
+	if err != nil {
+		if errors.Is(err, ErrNotRepo) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return "", "", err
+		}
+		index = "state:unmerged"
+	}
+	stash, err := run(ctx, dir, opts{readOnly: true}, "stash", "create")
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return "", "", err
+		}
+		// No initial commit (or unmerged entries): commit -a records the
+		// index there, so the index tree identifies it.
+		return index, index, nil
+	}
+	rev := "HEAD"
+	if stash != "" {
+		rev = stash
+	}
+	all, err = run(ctx, dir, opts{readOnly: true}, "rev-parse", "--verify", "--quiet", rev+"^{tree}")
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return "", "", err
+		}
+		return index, index, nil
+	}
+	return index, all, nil
+}
+
 func trimPartialRune(s string) string {
 	for i := 0; i < utf8.UTFMax-1 && s != ""; i++ {
 		if r, size := utf8.DecodeLastRuneInString(s); r != utf8.RuneError || size != 1 {

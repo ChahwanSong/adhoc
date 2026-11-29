@@ -168,8 +168,11 @@ func AddWorktree(ctx context.Context, repo, slug, base string) (path, branch str
 
 // wtEntry is one entry of `git worktree list --porcelain`.
 type wtEntry struct {
-	path string
-	bare bool
+	path     string
+	bare     bool
+	branch   string // checked-out branch, e.g. "adhoc/x" ("" when detached)
+	prunable bool   // its directory is gone
+	locked   bool
 }
 
 // worktreeList parses `git worktree list --porcelain -z`; the main
@@ -186,8 +189,15 @@ func worktreeList(ctx context.Context, dir string) ([]wtEntry, error) {
 			if p, ok := strings.CutPrefix(f, "worktree "); ok {
 				e.path = filepath.Clean(p)
 			}
-			if f == "bare" {
+			switch {
+			case f == "bare":
 				e.bare = true
+			case strings.HasPrefix(f, "branch refs/heads/"):
+				e.branch = strings.TrimPrefix(f, "branch refs/heads/")
+			case f == "prunable" || strings.HasPrefix(f, "prunable "):
+				e.prunable = true
+			case f == "locked" || strings.HasPrefix(f, "locked "):
+				e.locked = true
 			}
 		}
 		if e.path != "" {
@@ -338,10 +348,13 @@ type UnsafeRemoveError struct {
 	Detached bool
 	// Uncommitted entries (lost by a forced removal).
 	Staged, Unstaged, Untracked, Conflicts int
+	// Changed lists those entries ("modified: a.go", "untracked: notes/"),
+	// at most maxListed.
+	Changed []string
 	// Ignored lists ignored files and directories (.env, local databases,
 	// notes) that removing deletes, at most maxListed; regenerable build
 	// and dependency directories (node_modules/, target/, ...) are left
-	// out.
+	// out unless a git repository or worktree lives inside them.
 	Ignored []string
 	// Hidden lists files marked assume-unchanged or skip-worktree whose
 	// content differs from the index: edits `git status` does not show.
@@ -351,6 +364,11 @@ type UnsafeRemoveError struct {
 	// on a detached HEAD a forced removal keeps them under a
 	// refs/adhoc/removed/ ref.
 	Unpushed []string
+	// Orphaned lists commits reachable only from what the worktree's git
+	// directory holds: its HEAD reflog (a commit made on a detached HEAD,
+	// then left) and its per-worktree refs (refs/worktree/*, refs/bisect/*).
+	// A forced removal keeps them under refs/adhoc/removed/ refs.
+	Orphaned []string
 	// Submodules describes initialized submodules with uncommitted changes
 	// or local-only commits ("sub: 2 uncommitted", "sub: 1a2b3c4 msg"):
 	// their repositories live inside the worktree's git directory and are
@@ -361,6 +379,20 @@ type UnsafeRemoveError struct {
 func (e *UnsafeRemoveError) Error() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "worktree %s not removed:", e.Path)
+	for _, l := range e.Lines() {
+		b.WriteString("\n" + l)
+	}
+	b.WriteString("\nremove with force to delete the worktree anyway")
+	if e.Branch != "" {
+		fmt.Fprintf(&b, " (branch %s is kept)", e.Branch)
+	}
+	return b.String()
+}
+
+// Lines describes what removing would lose: one "- " line per finding,
+// each followed by its items indented by four spaces.
+func (e *UnsafeRemoveError) Lines() []string {
+	var lines []string
 	var parts []string
 	for _, c := range []struct {
 		n    int
@@ -370,21 +402,24 @@ func (e *UnsafeRemoveError) Error() string {
 			parts = append(parts, fmt.Sprintf("%d %s", c.n, c.what))
 		}
 	}
-	if len(parts) > 0 {
-		fmt.Fprintf(&b, "\n- uncommitted changes (%s): lost if removed", strings.Join(parts, ", "))
-	}
 	list := func(head string, items []string) {
-		if len(items) == 0 {
-			return
-		}
-		b.WriteString("\n- " + head + ":")
+		lines = append(lines, "- "+head+":")
 		for _, it := range items {
-			b.WriteString("\n    " + it)
+			lines = append(lines, "    "+it)
 		}
 	}
-	list(fmt.Sprintf("%s ignored file(s) deleted with the worktree", countText(len(e.Ignored), maxListed)), e.Ignored)
-	list(fmt.Sprintf("%s hidden edit(s) (assume-unchanged/skip-worktree files): lost if removed", countText(len(e.Hidden), maxListed)), e.Hidden)
-	list("submodule work deleted with the worktree", e.Submodules)
+	if len(parts) > 0 {
+		list(fmt.Sprintf("uncommitted changes (%s): lost if removed", strings.Join(parts, ", ")), e.Changed)
+	}
+	if len(e.Ignored) > 0 {
+		list(fmt.Sprintf("%s ignored file(s) deleted with the worktree", countText(len(e.Ignored), maxListed)), e.Ignored)
+	}
+	if len(e.Hidden) > 0 {
+		list(fmt.Sprintf("%s hidden edit(s) (assume-unchanged/skip-worktree files): lost if removed", countText(len(e.Hidden), maxListed)), e.Hidden)
+	}
+	if len(e.Submodules) > 0 {
+		list("submodule work deleted with the worktree", e.Submodules)
+	}
 	if n := len(e.Unpushed); n > 0 {
 		where := "on no remote or other branch"
 		if e.Branch != "" {
@@ -394,11 +429,11 @@ func (e *UnsafeRemoveError) Error() string {
 		}
 		list(fmt.Sprintf("%s commit(s) %s", countText(n, MaxUnpushed), where), e.Unpushed)
 	}
-	b.WriteString("\nremove with force to delete the worktree anyway")
-	if e.Branch != "" {
-		fmt.Fprintf(&b, " (branch %s is kept)", e.Branch)
+	if n := len(e.Orphaned); n > 0 {
+		list(fmt.Sprintf("%s commit(s) reachable only from this worktree's HEAD history or its own refs (a forced removal keeps them under refs/adhoc/removed/)",
+			countText(n, MaxUnpushed)), e.Orphaned)
 	}
-	return b.String()
+	return lines
 }
 
 // countText is n, with " or more" when it reached the cap.
@@ -415,59 +450,49 @@ func (e *UnsafeRemoveError) Is(target error) bool { return target == ErrUnsafeRe
 // RemoveResult describes a removal.
 type RemoveResult struct {
 	Branch string // the worktree's branch, kept ("" when detached)
-	// KeptRef names the ref a forced removal of a detached HEAD with
-	// local-only commits created so they stay reachable
-	// (refs/adhoc/removed/<name>-<short id>); "" when none was needed.
+	// KeptRef names the first of KeptRefs ("" when there are none).
 	KeptRef string
+	// KeptRefs are the refs a forced removal created so that commits only
+	// the worktree reached stay reachable: its detached HEAD (first) and
+	// the tips of its HEAD reflog and per-worktree refs
+	// (refs/adhoc/removed/<name>-<short id>).
+	KeptRefs []string
+	// Gone: the worktree's directory no longer existed; only its stale
+	// registration was removed (the branch is kept).
+	Gone bool
 }
 
 // RemoveWorktree removes the adhoc worktree at path (it must be the top of
-// a linked worktree under <work tree>/.adhoc/worktrees). Without force it
+// a linked worktree under <work tree>/.adhoc/worktrees). It first waits up
+// to IdleWait for the processes working inside it to exit and keeps it
+// with a *BusyError, even with force, while any still do. Without force it
 // refuses with an *UnsafeRemoveError when removing would lose anything:
 // uncommitted changes (untracked files included, whatever
 // status.showUntrackedFiles says), ignored files other than regenerable
 // build directories, edits hidden by assume-unchanged or skip-worktree,
-// work in initialized submodules, or commits that exist only in this
-// worktree. With force it removes it anyway, first pointing
-// refs/adhoc/removed/<name>-<id> at a detached HEAD whose commits would
-// otherwise become unreachable. The worktree's branch is always kept.
+// work in initialized submodules, commits that exist only in this
+// worktree, or commits only its HEAD reflog or per-worktree refs reach.
+// With force it removes it anyway, first pointing refs/adhoc/removed/
+// refs at commits that would otherwise become unreachable. The worktree's
+// branch is always kept. When the directory is already gone, its stale
+// registration is cleaned up instead (Gone).
 func RemoveWorktree(ctx context.Context, path string, force bool) (RemoveResult, error) {
 	var res RemoveResult
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return res, err
 	}
-	if _, err := os.Lstat(path); err != nil {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return removeMissing(ctx, path)
+	} else if err != nil {
 		return res, fmt.Errorf("worktree %s: %w", path, err)
 	}
-	root, err := Root(ctx, path)
+	owner, gitDir, err := adhocWorktree(ctx, path)
 	if err != nil {
 		return res, err
 	}
-	if !sameFile(root, path) {
-		return res, fmt.Errorf("%s is not the top of a worktree (that is %s)", path, root)
-	}
-	dirs, err := run(ctx, path, opts{readOnly: true}, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-	if err != nil {
-		return res, err
-	}
-	gitDir, commonDir, _ := strings.Cut(dirs, "\n")
-	if sameFile(gitDir, commonDir) {
-		return res, fmt.Errorf("refusing to remove %s: it is the main worktree", path)
-	}
-	list, err := worktreeList(ctx, path)
-	if err != nil {
-		return res, err
-	}
-	owner := ""
-	for _, e := range list {
-		if !e.bare && !sameFile(e.path, path) && under(path, filepath.Join(e.path, filepath.FromSlash(WorktreeDir))) {
-			owner = e.path
-			break
-		}
-	}
-	if owner == "" {
-		return res, fmt.Errorf("refusing to remove %s: not an adhoc worktree (under <work tree>/%s)", path, WorktreeDir)
+	if procs := waitIdle(ctx, path); len(procs) > 0 {
+		return res, &BusyError{Path: path, Procs: procs}
 	}
 	rep, err := removalReport(ctx, path, gitDir)
 	if err != nil {
@@ -477,12 +502,24 @@ func RemoveWorktree(ctx context.Context, path string, force bool) (RemoveResult,
 	if !force && !rep.safe() {
 		return res, rep.UnsafeRemoveError
 	}
-	if force && rep.Detached && len(rep.Unpushed) > 0 && rep.head != "" {
-		name := fmt.Sprintf("refs/adhoc/removed/%s-%s", filepath.Base(path), rep.head[:min(len(rep.head), 12)])
-		if _, err := run(ctx, path, opts{}, "update-ref", "-m", "adhoc: keep the detached HEAD of a removed worktree", name, rep.head); err != nil {
-			return res, fmt.Errorf("keep the detached HEAD before removing: %w", err)
+	if force {
+		var tips []string
+		if rep.Detached && len(rep.Unpushed) > 0 && rep.head != "" {
+			tips = append(tips, rep.head)
 		}
-		res.KeptRef = name
+		if tips, err = independent(ctx, path, append(tips, rep.orphanTips...)); err != nil {
+			return res, fmt.Errorf("keep the worktree's commits before removing: %w", err)
+		}
+		for _, oid := range tips {
+			name := fmt.Sprintf("refs/adhoc/removed/%s-%s", filepath.Base(path), oid[:min(len(oid), 12)])
+			if _, err := run(ctx, path, opts{}, "update-ref", "-m", "adhoc: keep commits of a removed worktree", name, oid); err != nil {
+				return res, fmt.Errorf("keep the worktree's commits before removing: %w", err)
+			}
+			res.KeptRefs = append(res.KeptRefs, name)
+		}
+		if len(res.KeptRefs) > 0 {
+			res.KeptRef = res.KeptRefs[0]
+		}
 	}
 	args := []string{"worktree", "remove"}
 	// git refuses to remove a worktree with initialized submodules without
@@ -494,28 +531,148 @@ func RemoveWorktree(ctx context.Context, path string, force bool) (RemoveResult,
 	return res, err
 }
 
+// adhocWorktree checks that path is the top of a linked worktree under
+// <work tree>/.adhoc/worktrees and returns that work tree (owner) and the
+// worktree's git directory.
+func adhocWorktree(ctx context.Context, path string) (owner, gitDir string, err error) {
+	root, err := Root(ctx, path)
+	if err != nil {
+		return "", "", err
+	}
+	if !sameFile(root, path) {
+		return "", "", fmt.Errorf("%s is not the top of a worktree (that is %s)", path, root)
+	}
+	dirs, err := run(ctx, path, opts{readOnly: true}, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	if err != nil {
+		return "", "", err
+	}
+	gitDir, commonDir, _ := strings.Cut(dirs, "\n")
+	if sameFile(gitDir, commonDir) {
+		return "", "", fmt.Errorf("refusing to remove %s: it is the main worktree", path)
+	}
+	list, err := worktreeList(ctx, path)
+	if err != nil {
+		return "", "", err
+	}
+	for _, e := range list {
+		if !e.bare && !sameFile(e.path, path) && under(path, filepath.Join(e.path, filepath.FromSlash(WorktreeDir))) {
+			return e.path, gitDir, nil
+		}
+	}
+	return "", "", fmt.Errorf("refusing to remove %s: not an adhoc worktree (under <work tree>/%s)", path, WorktreeDir)
+}
+
+// removeMissing handles RemoveWorktree of a path that no longer exists
+// (deleted while adhoc was not looking): when the work tree it was under
+// still registers it, the stale registration is removed (git worktree
+// remove of a missing directory deletes nothing else), so the name can be
+// used again. The branch is kept.
+func removeMissing(ctx context.Context, path string) (RemoveResult, error) {
+	res := RemoveResult{Gone: true}
+	parent := filepath.Dir(path)
+	if filepath.Base(parent) != filepath.Base(filepath.FromSlash(WorktreeDir)) ||
+		filepath.Base(filepath.Dir(parent)) != filepath.Base(filepath.Dir(filepath.FromSlash(WorktreeDir))) {
+		return res, fmt.Errorf("worktree %s: %w", path, fs.ErrNotExist)
+	}
+	base := filepath.Dir(filepath.Dir(parent))
+	list, err := worktreeList(ctx, base)
+	if err != nil {
+		if errors.Is(err, ErrNotRepo) {
+			return res, nil // the repository is gone too: nothing registers it
+		}
+		return res, err
+	}
+	want := filepath.Join(resolve(parent), filepath.Base(path))
+	for _, e := range list {
+		if e.bare || (e.path != path && e.path != want) {
+			continue
+		}
+		res.Branch = e.branch
+		if !e.prunable {
+			return res, fmt.Errorf("worktree %s: missing, but git does not report it as prunable", path)
+		}
+		if e.locked {
+			return res, fmt.Errorf("worktree %s is gone but locked; unlock it with 'git worktree unlock %s' and remove it again", path, path)
+		}
+		top, err := worktreeBase(ctx, base)
+		if err != nil {
+			return res, err
+		}
+		_, err = run(ctx, top, opts{timeout: LongTimeout}, "worktree", "remove", e.path)
+		return res, err
+	}
+	return res, nil // not registered: nothing left to do
+}
+
+// DiscardWorktree removes a worktree AddWorktree has just created when
+// the session it was made for could not start: only when its HEAD is
+// still oid and it holds nothing but the checkout (no change, untracked
+// or ignored file), and then also deletes its branch if that still points
+// at oid. Otherwise it falls back to the safe RemoveWorktree.
+func DiscardWorktree(ctx context.Context, path, oid string) error {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	owner, _, err := adhocWorktree(ctx, path)
+	if err != nil {
+		return err
+	}
+	out, err := run(ctx, path, opts{readOnly: true}, "status", "--porcelain=v2", "--branch", "-z",
+		"--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
+	if err != nil {
+		return err
+	}
+	st, err := parseStatus(out)
+	if err != nil {
+		return err
+	}
+	pristine := oid != "" && st.Head == oid && !st.Detached && st.Branch != ""
+	for _, f := range strings.Split(out, "\x00") {
+		if f != "" && f[0] != '#' {
+			pristine = false
+		}
+	}
+	if !pristine {
+		_, err := RemoveWorktree(ctx, path, false)
+		return err
+	}
+	if _, err := run(ctx, owner, opts{timeout: LongTimeout}, "worktree", "remove", path); err != nil {
+		return err
+	}
+	_, err = run(ctx, owner, opts{}, "update-ref", "-m", "adhoc: drop the branch of a session that did not start",
+		"-d", "refs/heads/"+st.Branch, oid)
+	return err
+}
+
 // report is removalReport's result.
 type report struct {
 	*UnsafeRemoveError
-	head       string // HEAD commit id ("" = unborn)
-	submodules bool   // the worktree has initialized submodules
+	head       string   // HEAD commit id ("" = unborn)
+	submodules bool     // the worktree has initialized submodules
+	orphanTips []string // full ids of the commits behind Orphaned that the worktree's reflog or refs name
 }
 
 func (r report) safe() bool {
 	e := r.UnsafeRemoveError
 	return e.Staged+e.Unstaged+e.Untracked+e.Conflicts == 0 && len(e.Ignored) == 0 &&
-		len(e.Hidden) == 0 && len(e.Unpushed) == 0 && len(e.Submodules) == 0
+		len(e.Hidden) == 0 && len(e.Unpushed) == 0 && len(e.Orphaned) == 0 && len(e.Submodules) == 0
 }
 
 // regenerable are ignored directories (by base name) that removing a
 // worktree may delete without asking: dependency and build output that
-// the project recreates.
+// the project recreates (unless a git repository or worktree lives
+// inside, see nestedRepo).
 var regenerable = map[string]bool{
 	"node_modules": true, ".venv": true, "venv": true, "__pycache__": true,
 	".pytest_cache": true, ".mypy_cache": true, ".ruff_cache": true, ".tox": true,
 	".gradle": true, ".next": true, ".turbo": true, ".parcel-cache": true,
 	"target": true, "dist": true, "build": true, ".cache": true,
 }
+
+// maxScan bounds how many entries of regenerable directories removalReport
+// looks through for nested repositories.
+const maxScan = 500_000
 
 // removalReport collects what removing the worktree at path (git dir
 // gitDir) would lose. It reads the work tree with its own flags, never the
@@ -534,10 +691,23 @@ func removalReport(ctx context.Context, path, gitDir string) (report, error) {
 	e := r.UnsafeRemoveError
 	e.Branch, e.Detached, r.head = st.Branch, st.Detached, st.Head
 	e.Staged, e.Unstaged, e.Untracked, e.Conflicts = st.Staged, st.Unstaged, st.Untracked, st.Conflicts
+	e.Changed = changedEntries(out)
+	budget := maxScan
 	for _, f := range strings.Split(out, "\x00") {
 		p, ok := strings.CutPrefix(f, "! ")
-		if !ok || (strings.HasSuffix(p, "/") && regenerable[filepath.Base(strings.TrimSuffix(p, "/"))]) {
+		if !ok {
 			continue
+		}
+		if strings.HasSuffix(p, "/") && regenerable[filepath.Base(strings.TrimSuffix(p, "/"))] {
+			nested, complete := nestedRepo(ctx, filepath.Join(path, filepath.FromSlash(p)), &budget)
+			switch {
+			case nested != "":
+				p += " (holds the git repository " + filepath.ToSlash(filepath.Join(strings.TrimSuffix(p, "/"), nested)) + ")"
+			case !complete:
+				p += " (too large to check for git repositories inside)"
+			default:
+				continue
+			}
 		}
 		if len(e.Ignored) < maxListed {
 			e.Ignored = append(e.Ignored, p)
@@ -550,6 +720,9 @@ func removalReport(ctx context.Context, path, gitDir string) (report, error) {
 		if e.Unpushed, err = Unpushed(ctx, path); err != nil {
 			return r, err
 		}
+		if e.Orphaned, r.orphanTips, err = orphaned(ctx, path); err != nil {
+			return r, err
+		}
 	}
 	if entries, err := os.ReadDir(filepath.Join(gitDir, "modules")); err == nil && len(entries) > 0 {
 		r.submodules = true
@@ -558,6 +731,187 @@ func removalReport(ctx context.Context, path, gitDir string) (report, error) {
 		}
 	}
 	return r, nil
+}
+
+// changedEntries lists the uncommitted entries of NUL-separated `status
+// --porcelain=v2` output as "<kind>: <path>", at most maxListed (with an
+// "and N more" line past that).
+func changedEntries(out string) []string {
+	var list []string
+	n := 0
+	fields := strings.Split(out, "\x00")
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if f == "" {
+			continue
+		}
+		var kind, p string
+		switch f[0] {
+		case '1', '2':
+			parts := strings.SplitN(f, " ", 9)
+			if f[0] == '2' {
+				parts = strings.SplitN(f, " ", 10)
+				i++ // the rename source
+			}
+			if len(f) < 4 || len(parts) < 9 {
+				continue
+			}
+			p = parts[len(parts)-1]
+			switch xy := f[2:4]; {
+			case strings.Contains(xy, "D"):
+				kind = "deleted"
+			case f[0] == '2':
+				kind = "renamed"
+			case strings.Contains(xy, "A"):
+				kind = "added"
+			default:
+				kind = "modified"
+			}
+		case 'u':
+			parts := strings.SplitN(f, " ", 11)
+			if len(parts) < 11 {
+				continue
+			}
+			kind, p = "conflicted", parts[10]
+		case '?':
+			kind, p = "untracked", strings.TrimPrefix(f, "? ")
+		default:
+			continue
+		}
+		if n++; n <= maxListed {
+			list = append(list, kind+": "+p)
+		}
+	}
+	if n > maxListed {
+		list = append(list, fmt.Sprintf("and %d more", n-maxListed))
+	}
+	return list
+}
+
+// nestedRepo looks inside dir (an ignored directory removalReport would
+// otherwise skip) for a ".git" entry: a nested repository or linked
+// worktree whose commits and files removing would delete. It returns the
+// first one's path relative to dir, and complete=false when the budget of
+// entries (shared by one report) or ctx ran out first. Symlinks are not
+// followed.
+func nestedRepo(ctx context.Context, dir string, budget *int) (found string, complete bool) {
+	complete = true
+	stop := errors.New("stop")
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil // unreadable: git status could not see inside either
+		}
+		if *budget--; *budget < 0 || ctx.Err() != nil {
+			complete = false
+			return stop
+		}
+		if d.Name() == ".git" && p != dir {
+			found, _ = filepath.Rel(dir, filepath.Dir(p))
+			return stop
+		}
+		return nil
+	})
+	return found, complete
+}
+
+// orphaned lists ("<short id> <subject>", newest first, at most
+// MaxUnpushed) the commits that only dir's worktree reaches through what
+// its own git directory holds, the HEAD reflog and per-worktree refs
+// (refs/worktree/*, refs/bisect/*, refs/rewritten/*), and that no branch,
+// remote-tracking branch, tag, refs/adhoc/ ref or the current HEAD
+// reaches. tips are the full ids of those reflog entries and refs that
+// are themselves such commits.
+func orphaned(ctx context.Context, dir string) (lines, tips []string, err error) {
+	seen := map[string]bool{}
+	var starts []string
+	add := func(oid string) {
+		if oid = strings.TrimSpace(oid); oid != "" && !seen[oid] {
+			seen[oid] = true
+			starts = append(starts, oid)
+		}
+	}
+	logs, err := run(ctx, dir, opts{readOnly: true}, "reflog", "show", "--format=%H", "HEAD", "--")
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, oid := range strings.Split(logs, "\n") {
+		add(oid)
+	}
+	refs, err := run(ctx, dir, opts{readOnly: true}, "for-each-ref", "--format=%(objecttype) %(objectname) %(*objectname)",
+		"refs/worktree/", "refs/bisect/", "refs/rewritten/")
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, l := range strings.Split(refs, "\n") {
+		f := strings.Fields(l)
+		switch {
+		case len(f) >= 2 && f[0] == "commit":
+			add(f[1])
+		case len(f) >= 3 && f[0] == "tag":
+			add(f[2])
+		}
+	}
+	if len(starts) == 0 {
+		return nil, nil, nil
+	}
+	not := []string{"--not", "--branches", "--remotes", "--tags", "--glob=refs/adhoc", "HEAD"}
+	stdin := strings.Join(starts, "\n") + "\n"
+	all, err := run(ctx, dir, opts{readOnly: true, stdin: stdin}, append(append([]string{"rev-list", "--stdin"}, not...), "--")...)
+	if err != nil {
+		return nil, nil, err
+	}
+	if all == "" {
+		return nil, nil, nil
+	}
+	lost := map[string]bool{}
+	for _, oid := range strings.Split(all, "\n") {
+		lost[oid] = true
+	}
+	for _, oid := range starts {
+		if lost[oid] {
+			tips = append(tips, oid)
+		}
+	}
+	out, err := run(ctx, dir, opts{readOnly: true, stdin: stdin}, append(append([]string{"log", "--no-color", "--format=%h %s",
+		fmt.Sprintf("--max-count=%d", MaxUnpushed), "--stdin"}, not...), "--")...)
+	if err != nil {
+		return nil, nil, err
+	}
+	if out != "" {
+		lines = strings.Split(out, "\n")
+	}
+	return lines, tips, nil
+}
+
+// independent reduces oids to those no other one of them reaches (git
+// merge-base --independent), keeping the order of their first mention.
+func independent(ctx context.Context, dir string, oids []string) ([]string, error) {
+	var uniq []string
+	seen := map[string]bool{}
+	for _, o := range oids {
+		if !seen[o] {
+			seen[o] = true
+			uniq = append(uniq, o)
+		}
+	}
+	if len(uniq) < 2 {
+		return uniq, nil
+	}
+	out, err := run(ctx, dir, opts{readOnly: true}, append([]string{"merge-base", "--independent"}, uniq...)...)
+	if err != nil {
+		return nil, err
+	}
+	keep := map[string]bool{}
+	for _, o := range strings.Split(out, "\n") {
+		keep[o] = true
+	}
+	var res []string
+	for _, o := range uniq {
+		if keep[o] {
+			res = append(res, o)
+		}
+	}
+	return res, nil
 }
 
 // hiddenEdits lists the files flagged assume-unchanged or skip-worktree

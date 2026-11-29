@@ -87,7 +87,7 @@ func (a *app) launch(args []string) error {
 	tm.ConfigFile = p.TmuxConf
 	tm.Env = serverEnv(a.environ(), cfg.Env.Passthrough, a.getenv, p.Socket)
 	if err := exportPluginDirs(ctx, tm, a.installPlugin(p, exe, cfg.Env.Passthrough)); err != nil {
-		fmt.Fprintf(a.stderr, "adhoc: warning: %v\n", err)
+		fmt.Fprintf(a.stderr, "adhoc: warning: %s\n", cleanErrorText(err.Error()))
 	}
 
 	if tm.HasServer(ctx) && a.insideServer(ctx, tm) {
@@ -111,7 +111,7 @@ func (a *app) launch(args []string) error {
 		if *noAttach {
 			return err
 		}
-		fmt.Fprintf(a.stderr, "adhoc: warning: %v; see %s\n", err, filepath.Join(p.LogDir, "daemon.log"))
+		fmt.Fprintf(a.stderr, "adhoc: warning: %s; see %s\n", cleanErrorText(err.Error()), filepath.Join(p.LogDir, "daemon.log"))
 	} else if running {
 		// The re-sourced conf may carry a new ui.theme or [keys]: the
 		// daemon re-reads them so its snapshots (the UIs' theme and key
@@ -242,7 +242,7 @@ func (a *app) ensureServer(ctx context.Context, tm *tmux.Client, exe string) err
 	}
 
 	if _, err := tm.Run(ctx, "source-file", tm.ConfigFile); err != nil {
-		fmt.Fprintf(a.stderr, "adhoc: warning: reload tmux.conf: %v\n", err)
+		fmt.Fprintf(a.stderr, "adhoc: warning: reload tmux.conf: %s\n", cleanErrorText(err.Error()))
 	}
 	if _, err := tm.Run(ctx, "has-session", "-t", "="+tmux.DefaultSession); err != nil {
 		// The server survived without our session (exit-empty off).

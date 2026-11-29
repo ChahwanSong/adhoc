@@ -632,7 +632,7 @@ func (d *Daemon) kill(ctx context.Context, id string) (rpc.KillResult, error) {
 	if err != nil {
 		return rpc.KillResult{}, err
 	}
-	res := rpc.KillResult{Worktree: s.rec.Worktree, Branch: s.rec.Branch}
+	res := rpc.KillResult{Worktree: s.rec.Worktree, Branch: s.rec.Branch, Others: d.othersIn(s, s.rec.Worktree)}
 	var nb *session
 	if d.isShown(s) && !d.gridActive() {
 		nb = d.neighbour(s)

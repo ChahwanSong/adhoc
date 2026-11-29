@@ -248,3 +248,61 @@ func TestKillWorktreeSessionSafety(t *testing.T) {
 		t.Error("the worktree's commit is gone")
 	}
 }
+
+// TestKillSharedWorktreeKept: a session opened inside another session's
+// worktree keeps that worktree alive: killing the owner with --worktree
+// remove refuses before killing, a kept worktree names the adhoc command
+// that removes it later, and that command waits until the guest is gone.
+func TestKillSharedWorktreeKept(t *testing.T) {
+	h := New(t)
+	gitIdentity(h)
+	repo := newGitRepo(h, "shared")
+	owner := newSessionIn(h, "owner", repo, "--worktree")
+	wt := filepath.Join(repo, ".adhoc", "worktrees", "owner")
+	guest := newSessionIn(h, "guest", wt)
+	_, err := h.CLI("kill", owner, "--yes", "--worktree", "remove")
+	if err == nil || !strings.Contains(err.Error(), "also used by session guest") || !exists(wt) {
+		t.Fatalf("kill owner: %v, worktree exists %v", err, exists(wt))
+	}
+	// The owner was not killed: keep its worktree this time.
+	out := h.MustCLI("kill", owner, "--yes")
+	if !strings.Contains(out, "adhoc worktree remove "+wt) {
+		t.Errorf("keep output: %q", out)
+	}
+	if _, err := h.CLI("worktree", "remove", wt); err == nil || !strings.Contains(err.Error(), "used by session guest") || !exists(wt) {
+		t.Fatalf("worktree remove under the guest: %v", err)
+	}
+	h.MustCLI("kill", guest, "--yes")
+	h.WaitState(func(s rpc.Snapshot) bool { _, ok := Session(s, guest); return !ok }, 5*time.Second)
+	if out := h.MustCLI("worktree", "remove", wt); !strings.Contains(out, "worktree removed") || exists(wt) {
+		t.Errorf("worktree remove: %q, exists %v", out, exists(wt))
+	}
+}
+
+// TestKillWaitsForWriters: a process the session started that outlives
+// claude's SIGHUP (a background task) and still writes into the worktree
+// is waited for; its late write is then seen by the safety check, so the
+// worktree is kept with it.
+func TestKillWaitsForWriters(t *testing.T) {
+	root := t.TempDir()
+	wrapper := filepath.Join(root, "claude-wrapper")
+	script := "#!/bin/sh\n" +
+		"( trap '' HUP; sleep 3; echo 'final output' > \"$PWD/result.txt\" ) </dev/null >/dev/null 2>&1 &\n" +
+		"exec " + FakeBin() + " \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := New(t, WithClaude(wrapper))
+	gitIdentity(h)
+	repo := newGitRepo(h, "writing")
+	id := newSessionIn(h, "writer", repo, "--worktree")
+	wt := filepath.Join(repo, ".adhoc", "worktrees", "writer")
+	start := time.Now()
+	_, err := h.CLI("kill", id, "--yes", "--worktree", "remove")
+	if err == nil || !strings.Contains(err.Error(), "untracked: result.txt") {
+		t.Fatalf("kill after %v: %v", time.Since(start), err)
+	}
+	if b, rerr := os.ReadFile(filepath.Join(wt, "result.txt")); rerr != nil || !strings.Contains(string(b), "final output") {
+		t.Fatalf("the late write is lost: %v", rerr)
+	}
+}

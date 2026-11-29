@@ -6,7 +6,9 @@
 // Subcommands: daemon, sidebar, placeholder, form new|rename <id>|confirm
 // <title>, palette, nav next|prev|jump <n>|attention, theme [<name>], grid
 // toggle [<id|name>...], new --name N --cwd D
-// [--profile P] [--trust], show <id|name>, kill <id|name> [--yes],
+// [--profile P] [--trust] [--worktree [--base R]], show <id|name>, kill
+// <id|name> [--yes] [--worktree keep|remove|force], worktree remove
+// [--force] <path>,
 // resume [<id|name>] (no argument = shown session), rename <id|name> <new>,
 // focus sidebar|slot|toggle, list [--json], events <id|name> [--limit N]
 // [--plain], git [status|diff|log|commit|push] [<id|name>], notify test,
@@ -37,6 +39,7 @@ import (
 	"github.com/ChahwanSong/adhoc/internal/config"
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
+	"github.com/ChahwanSong/adhoc/internal/ui/gitview"
 )
 
 const (
@@ -113,7 +116,10 @@ func (a *app) exitCode(args []string, err error) int {
 	if errors.As(err, &ee) {
 		return int(ee)
 	}
-	fmt.Fprintf(a.stderr, "adhoc: %v\n", err)
+	// Errors often carry text from git (remote "remote:" lines, hook output,
+	// file names) or claude; strip control characters so it cannot drive the
+	// user's terminal (escape-sequence injection).
+	fmt.Fprintf(a.stderr, "adhoc: %s\n", cleanErrorText(err.Error()))
 	// Key bindings and hooks discard output (run-shell -b … >/dev/null), so
 	// failures of non-interactive invocations are also logged to a file.
 	if !isTerminal(a.stderr) {
@@ -182,6 +188,8 @@ func (a *app) run(args []string) error {
 		return a.cmdEvents(rest)
 	case "git":
 		return a.cmdGit(rest)
+	case "worktree":
+		return a.cmdWorktree(rest)
 	case "notify":
 		return a.cmdNotify(rest)
 	case "doctor":
@@ -216,6 +224,13 @@ Usage:
                                       kept, or removed if nothing would be lost
                                       (remove), or deleted after typing
                                       "delete" (force); its branch is kept
+  adhoc worktree remove [--force] <path>
+                                      remove a kept worktree: refuses when
+                                      anything would be lost, or while a
+                                      session or process works in it;
+                                      --force deletes it after typing
+                                      "delete" (--confirm delete without a
+                                      terminal); its branch is kept
   adhoc orchestrate [on|off|toggle] [<id|name>]
                                       in-session orchestration: claude splits
                                       work across role subagents (default:
@@ -342,7 +357,18 @@ func (a *app) logError(args []string, err error) {
 		return
 	}
 	defer f.Close()
-	log.New(f, "", log.LstdFlags).Printf("adhoc %s: %v", strings.Join(args, " "), err)
+	log.New(f, "", log.LstdFlags).Printf("adhoc %s: %s", cleanErrorText(strings.Join(args, " ")), cleanErrorText(err.Error()))
+}
+
+// cleanErrorText makes untrusted multi-line text (git/claude output wrapped in
+// errors) safe to print: each line loses control characters, ANSI/OSC escape
+// sequences and bidi overrides (gitview.Clean), while line breaks are kept.
+func cleanErrorText(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = gitview.Clean(l)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func isTerminal(w io.Writer) bool {

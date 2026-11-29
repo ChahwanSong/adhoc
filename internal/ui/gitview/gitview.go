@@ -164,12 +164,21 @@ type commitSnap struct {
 	files        []gitx.Change
 	more         bool
 	staged, work string // the diffs (work only matters for commit -a)
+	// indexTree / allTree are the full-state identities of what `git commit`
+	// and `git commit -a` record (gitx.CommitTrees). The diffs above are
+	// capped for display, so they alone cannot detect a change beyond the
+	// cap between the confirmation and the commit.
+	indexTree, allTree string
 }
 
 // digest identifies what a commit (with all: commit -a) would record.
 func (s commitSnap) digest(all bool) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00%s\x00%d %d %d\x00", s.status.Head, s.status.Branch, s.status.Staged, s.status.Unstaged, s.status.Conflicts)
+	fmt.Fprintf(h, "index=%s\x00", s.indexTree)
+	if all {
+		fmt.Fprintf(h, "all=%s\x00", s.allTree)
+	}
 	for _, c := range s.files {
 		if c.Kind != gitx.ChangeUntracked {
 			fmt.Fprintf(h, "%c%c%c %s\x00%s\x00", c.Kind, c.Index, c.Work, c.Path, c.Orig)
@@ -219,7 +228,10 @@ func takeSnap(ctx context.Context, dir string) (commitSnap, error) {
 	if s.staged, err = gitx.Diff(ctx, dir, true); err != nil {
 		return s, err
 	}
-	s.work, err = gitx.Diff(ctx, dir, false)
+	if s.work, err = gitx.Diff(ctx, dir, false); err != nil {
+		return s, err
+	}
+	s.indexTree, s.allTree, err = gitx.CommitTrees(ctx, dir)
 	return s, err
 }
 

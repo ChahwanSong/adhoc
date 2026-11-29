@@ -99,11 +99,16 @@ type GitRefreshParams struct {
 
 // KillResult is the session.kill result (v0.6): the session's isolated
 // worktree and branch, which the daemon leaves in place ("" for an
-// ordinary session). The caller removes the worktree (gitx.RemoveWorktree)
-// when the user chose to, after claude has stopped.
+// ordinary session). The caller removes the worktree (gitx.RemoveWorktree,
+// which first waits for claude and what it started to exit) when the user
+// chose to, unless Others is set.
 type KillResult struct {
 	Worktree string `json:"worktree,omitempty"`
 	Branch   string `json:"branch,omitempty"`
+	// Others names the sessions still working inside the worktree (their
+	// cwd is in it, e.g. one opened there with M-n): the worktree must be
+	// kept while they exist.
+	Others []string `json:"others,omitempty"`
 }
 
 // ContextTimeout bounds the session.context round trip of a sync hook,
@@ -341,6 +346,14 @@ type NewResult struct {
 	Worktree string `json:"worktree,omitempty"`
 	Branch   string `json:"branch,omitempty"`
 }
+
+// ErrNoWorktree is what a client reports when a session.new with Worktree
+// came back without one: the daemon predates v0.6 (it ignores unknown
+// parameters) and started claude in the checkout itself, so the client
+// stops that session again.
+var ErrNoWorktree = errors.New("the running adhoc daemon is older than this adhoc and cannot create worktree sessions; " +
+	"the session it started in the checkout was stopped. Restart the daemon (sessions keep running): " +
+	"tmux -L <socket, default adhoc> respawn-pane -k -t adhoc:adhocd")
 
 // NewWorktreeTimeout is how long a client waits for a session.new with
 // Worktree: creating the worktree checks out the whole tree, which takes a

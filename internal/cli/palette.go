@@ -63,7 +63,7 @@ func (a *app) paletteEnv(p paths.Paths, cfg config.Config, th theme.Theme, ic th
 		// show it, and any error, until a key closes the popup.
 		var ee exitError
 		if err != nil && !errors.As(err, &ee) {
-			fmt.Fprintf(a.stdout, "\nadhoc: %v\n", err)
+			fmt.Fprintf(a.stdout, "\nadhoc: %s\n", cleanErrorText(err.Error()))
 		}
 		fmt.Fprint(a.stdout, "\npress any key to close")
 		waitKey(a.stdin)

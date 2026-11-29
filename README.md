@@ -230,11 +230,13 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
 
 새 세션 폼에서 폴더가 git 저장소 안이면 **Worktree** 줄이 나타납니다(`Space`로 켜기). 켜면 세션이 그
 저장소의 새 worktree `<저장소>/.adhoc/worktrees/<이름>`에서 새 브랜치 `adhoc/<이름>`으로 시작해, 같은
-저장소의 다른 세션이나 내 작업 사본을 건드리지 않습니다(`<이름>`은 세션 이름의 영문·숫자 부분, 겹치면 `-2`,
-`-3`…). **Base** 칸에 시작할 브랜치나 커밋을 적을 수 있습니다(비우면 HEAD). 하위 폴더를 골랐다면 worktree의
+저장소의 다른 세션이나 내 작업 사본을 건드리지 않습니다(`<이름>`은 세션 이름의 영문·숫자 부분, 없으면 폴더
+이름, 겹치면 `-2`, `-3`…). **Base** 칸에 시작할 브랜치나 커밋을 적을 수 있습니다(비우면 HEAD). 하위 폴더를 골랐다면 worktree의
 같은 하위 폴더에서 시작합니다. `.adhoc/`는 저장소의 `.git/info/exclude`에만 추가되고(추적되는 `.gitignore`는
 고치지 않음) 원래 체크아웃은 그대로입니다. CLI: `adhoc new --name fix --cwd ~/src/api --worktree [--base main]`.
-bare 저장소 + worktree 구성이면 세션 폴더의 worktree 아래에 만듭니다.
+bare 저장소 + worktree 구성이면 세션 폴더의 worktree 아래에 만듭니다. 원래 폴더를 claude가 신뢰한다면 같은
+저장소의 체크아웃인 새 worktree에서도 claude의 신뢰 질문에 대신 답합니다. worktree 세션을 보는 중에 `M-n`을
+누르면 새 세션 폼은 그 worktree가 아니라 저장소 본래 체크아웃의 같은 폴더에서 열립니다.
 
 worktree 세션을 종료하면(사이드바 `x`, 팔레트 "Kill session") 무엇을 할지 묻습니다:
 
@@ -243,15 +245,21 @@ worktree 세션을 종료하면(사이드바 `x`, 팔레트 "Kill session") 무�
   `status.showUntrackedFiles` 설정과 무관), `.env`·로컬 DB·메모 같은 gitignore된 파일(단 `node_modules/`,
   `target/`, `.venv/`, `dist/`, `build/` 같은 다시 만들 수 있는 폴더는 제외), assume-unchanged/skip-worktree
   파일의 숨은 수정, 초기화된 submodule의 변경이나 로컬 커밋, 이 worktree에만 있는 커밋(원격에도 다른 로컬
-  브랜치에도 없는 것)이 있으면 지우지 않고 그 목록을 보여 줍니다. 그 자리에서 `delete`를 입력하면 그래도
-  지우고, `Esc`면 남깁니다.
+  브랜치에도 없는 것, 이 worktree의 HEAD 기록(reflog)이나 `refs/worktree/*`로만 닿는 것 포함)이 있으면 지우지
+  않고 그 목록(파일 이름 포함)을 보여 줍니다. 다시 만들 수 있는 폴더라도 안에 git 저장소나 worktree가 있으면
+  지우지 않습니다. 그 자리에서 `delete`를 입력하면 그래도 지우고, `Esc`면 남깁니다(목록이 길면 `↑`/`↓`로
+  넘겨 봄).
 - `f` `delete`를 입력해 확인한 뒤 세션을 종료하고 worktree를 내용째 지움.
 
-어느 경우든 브랜치 `adhoc/<이름>`은 지우지 않으므로 그 브랜치의 커밋은 남습니다(detached HEAD의 커밋은 강제로
-지울 때 `refs/adhoc/removed/<이름>-<id>`로 보존). worktree는 claude가 멈춘 뒤에만 건드립니다. CLI:
-`adhoc kill <세션> [--worktree keep|remove|force]`(기본 keep; remove가 거절되면 터미널에서는 `delete` 입력으로
-강제 가능; force는 터미널에서 `delete` 입력, 스크립트에서는 `--confirm delete` 필요). 남긴 worktree는
-`git worktree remove <경로>`로 직접 지울 수 있습니다.
+어느 경우든 브랜치 `adhoc/<이름>`은 지우지 않으므로 그 브랜치의 커밋은 남습니다(detached HEAD나 reflog에만
+있던 커밋은 강제로 지울 때 `refs/adhoc/removed/<이름>-<id>`로 보존). 지우기 전에 claude와 그것이 띄운
+프로세스(백그라운드 작업 등)가 worktree를 떠나기를 최대 10초 기다리고, 그래도 그 안에서 일하는 프로세스가
+있으면(`--worktree force`라도) 지우지 않고 그 목록을 보여 줍니다. 다른 세션이 그 worktree 안에서 일하고
+있으면(예: 거기서 `M-n`으로 연 세션) 역시 남깁니다. CLI: `adhoc kill <세션> [--worktree keep|remove|force]`
+(기본 keep; remove가 거절되면 터미널에서는 `delete` 입력으로 강제 가능; force는 터미널에서 `delete` 입력,
+스크립트에서는 `--confirm delete` 필요). 남긴 worktree는 나중에 `adhoc worktree remove <경로>`(같은 안전
+검사; `--force`는 `delete` 확인)로 지웁니다. `git worktree remove`는 gitignore된 파일(`.env` 등)을 확인 없이
+지우므로 권하지 않습니다. 폴더가 이미 사라진 worktree는 남은 등록만 정리합니다.
 
 주의: 원래 체크아웃에서 `git clean -ffdx`(f 두 번)를 실행하면 git이 `.adhoc/` 아래의 worktree까지 지워
 커밋 안 된 작업이 사라집니다(`-fdx`는 건너뜀). 남은 등록은 `git worktree prune`으로 정리하세요.
@@ -589,6 +597,8 @@ adhoc list [--json]              GIT 칸: main*↑2 같은 배지
 adhoc show|kill|rename <id|name> ...   (kill --yes 는 확인 생략)
 adhoc kill <id|name> [--worktree keep|remove|force] [--confirm delete]
                                  worktree 세션: 남김(기본) / 잃을 것이 없을 때만 지움 / delete 확인 후 지움
+adhoc worktree remove [--force [--confirm delete]] <경로>
+                                 남긴 worktree를 같은 안전 검사로 지움 (브랜치는 남김)
 adhoc resume [<id|name>]         인자가 없으면 표시 중인 세션
 adhoc nav next|prev|jump <n>|attention
 adhoc focus sidebar|slot|toggle
@@ -781,9 +791,15 @@ internal git server; no GitHub-specific tooling).
   (`.env`, local DBs; regenerable dirs like `node_modules/`, `target/`, `.venv/` excepted), edits hidden by
   assume-unchanged/skip-worktree, initialized submodules' changes and local commits, and commits that
   exist only in this worktree (not on a remote or another local branch); a refusal lists them. The branch
-  is never deleted; a forced removal of a detached HEAD keeps it as `refs/adhoc/removed/<name>-<id>`. The
-  worktree is touched only after claude stopped. Caution: `git clean -ffdx` in the main checkout deletes
-  `.adhoc/` worktrees too.
+  is never deleted; a forced removal keeps commits only the worktree reached (a detached HEAD, its HEAD
+  reflog, `refs/worktree/*`) as `refs/adhoc/removed/<name>-<id>`. Regenerable dirs holding a nested
+  repository or worktree are not skipped; refusals list the changed files by name. Removal first waits
+  up to 10 s for claude and anything it started to leave the worktree and keeps it (even when forced)
+  while processes still work there or another session's cwd is inside it. `adhoc worktree remove
+  [--force] <path>` removes a kept worktree later with the same checks (plain `git worktree remove`
+  deletes ignored files unchecked); a worktree whose folder is gone only has its registration cleaned up.
+  A trusted source folder also trusts its worktree; M-n next to a worktree session opens in the main
+  checkout. Caution: `git clean -ffdx` in the main checkout deletes `.adhoc/` worktrees too.
 - **Keys config:** `[keys]` maps actions (`next`, `prev`, `jump1..9`, `attention`, `focus`, `new`,
   `palette`, `help`, `grid`, `orchestrate`, `resume`, `git`, `zoom`, `detach`) to tmux keys (a string, space-separated keys or an
   array; `"none"` unbinds). Reserved keys (`M-Enter`, `M-[`, `M-]`, `C-c`, `C-d`, `C-m`, `C-i`, `C-[`,
