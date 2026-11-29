@@ -14,7 +14,9 @@
 //
 // Tab switches to the Hosts tab (hosts.go, v0.7): the remote inventory
 // with reachability, SSH windows and quick exec. M-h (a daemon focus
-// request, Snapshot.TabSeq) opens it from anywhere.
+// request, Snapshot.TabSeq) opens it from anywhere. The Flows tab
+// (flows.go, v0.8) follows the flow engine's flows; Tab cycles through
+// the tabs of the tab line, Shift+Tab backwards.
 package sidebar
 
 import (
@@ -133,6 +135,12 @@ type model struct {
 	tab        string
 	hostCursor string
 	folded     map[string]bool
+
+	// Flows tab (flows.go, v0.8): the selected row's key ("f:<flow>" or
+	// "t:<flow>/<task>") and the flows the user folded (false) or
+	// unfolded (true); the others follow flowExpanded's default.
+	flowCursor string
+	flowOpen   map[string]bool
 }
 
 // Option configures New.
@@ -296,6 +304,10 @@ func (m *model) animate() tea.Cmd {
 		return nil
 	}
 	step := animSteps(m.snap)
+	if m.tab == rpc.TabFlows && len(m.snap.Grid) == 0 {
+		// The Flows tab spins for running flows, not for sessions.
+		step = flowsAnimating(m.snap)
+	}
 	if step == 0 {
 		return nil
 	}
@@ -519,12 +531,19 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	if m.editing {
 		return m.filterKey(k)
 	}
-	if m.tab == rpc.TabHosts {
+	switch m.tab {
+	case rpc.TabHosts:
 		return m.hostKey(k)
+	case rpc.TabFlows:
+		return m.flowKey(k)
 	}
 	switch keyName(k) {
-	case "tab", "shift+tab":
-		m.setTab(rpc.TabHosts)
+	case "tab":
+		m.cycleTab(1)
+	case "shift+tab":
+		m.cycleTab(-1)
+	case "N":
+		return m.pop.open(popupFlowNew())
 	case "j", "down":
 		m.step(1)
 	case "k", "up":
@@ -696,11 +715,14 @@ func (m *model) filterKey(k tea.KeyPressMsg) tea.Cmd {
 
 // cursorStep moves the cursor of the active tab delta rows.
 func (m *model) cursorStep(delta int) {
-	if m.tab == rpc.TabHosts {
+	switch m.tab {
+	case rpc.TabHosts:
 		m.hostStep(delta)
-		return
+	case rpc.TabFlows:
+		m.flowStep(delta)
+	default:
+		m.step(delta)
 	}
-	m.step(delta)
 }
 
 // filterInput feeds msg to the filter input; a changed query puts the
@@ -710,9 +732,12 @@ func (m *model) filterInput(msg tea.Msg) tea.Cmd {
 	var cmd tea.Cmd
 	m.filter, cmd = m.filter.Update(msg)
 	if m.filter.Value() != before {
-		if m.tab == rpc.TabHosts {
+		switch m.tab {
+		case rpc.TabHosts:
 			m.firstHostRow()
-		} else {
+		case rpc.TabFlows:
+			m.flowMove(m.flowRows(), 0)
+		default:
 			m.stepTo(false)
 		}
 	}
@@ -739,6 +764,9 @@ func (m *model) click(x, y int) tea.Cmd {
 	}
 	if ok && m.tab == rpc.TabHosts {
 		return m.clickHost(h.session)
+	}
+	if ok && m.tab == rpc.TabFlows {
+		return m.clickFlow(h.session)
 	}
 	if !ok || h.session < 0 || h.session >= len(m.snap.Sessions) {
 		return nil
@@ -792,17 +820,27 @@ func (m *model) run(calls ...rpcCall) tea.Cmd {
 func (m *model) compose() frame {
 	order, match := m.visible()
 	o := renderOpts{flash: m.flash, order: order, match: match, groups: m.groups, marked: m.marked,
-		tabs: len(m.snap.Hosts) > 0 || m.tab == rpc.TabHosts}
+		tabs: len(visibleTabs(m.snap, m.tab)) > 1}
 	if !m.online {
 		o.banner = "daemon reconnecting" + m.icons.Ellipsis
 	}
 	var rows []hostRow
+	var frows []flowRow
 	shown, total := len(order), len(m.snap.Sessions)
-	if m.tab == rpc.TabHosts {
+	switch m.tab {
+	case rpc.TabHosts:
 		rows = m.hostRows()
 		shown, total = 0, len(m.snap.Hosts)
 		for _, r := range rows {
 			if r.host >= 0 {
+				shown++
+			}
+		}
+	case rpc.TabFlows:
+		frows = m.flowRows()
+		shown, total = 0, len(m.snap.Flows)
+		for _, r := range frows {
+			if r.task < 0 {
 				shown++
 			}
 		}
@@ -815,10 +853,13 @@ func (m *model) compose() frame {
 		}
 		o.filter = &f
 	}
-	if m.tab == rpc.TabHosts {
-		p := painter{th: m.th, ic: m.icons, w: max(m.width, 1), frame: m.frame,
-			compact: m.height > 0 && m.height < compactHeight, pulseAlt: m.th.PulseShade()}
+	p := painter{th: m.th, ic: m.icons, w: max(m.width, 1), frame: m.frame,
+		compact: m.height > 0 && m.height < compactHeight, pulseAlt: m.th.PulseShade()}
+	switch m.tab {
+	case rpc.TabHosts:
 		return hostsLayout(m.snap, rows, m.hostIndex(rows), m.width, m.height, m.folded, o, p)
+	case rpc.TabFlows:
+		return flowsLayout(m.snap, frows, m.flowIndex(frows), m.height, m.flowOpen, o, p)
 	}
 	return layout(m.snap, m.cursor, m.width, m.height, m.th, m.icons, m.frame, o)
 }

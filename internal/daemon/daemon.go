@@ -15,7 +15,8 @@
 // flag, the subagent cap in the launch environment), git.go (the git
 // poller behind the branch badges), remote.go (v0.7: the host inventory,
 // reachability probes and the guard's hosts cache), remote_ssh.go (SSH
-// windows).
+// windows), flows.go (v0.8: flow runner windows, flow.update, restarting
+// running flows).
 //
 // Concurrency: d.mu serialises every tmux mutation and all in-memory state;
 // RPC handlers, the status loop, the hook ingest worker and the screen
@@ -171,6 +172,15 @@ type Daemon struct {
 	// sshSeen is each SSH window's last state, to probe again when one
 	// connects or disconnects (guarded by d.mu).
 	sshSeen map[string]string
+
+	// flowsLive is the latest progress of the flow runners (flows.go,
+	// v0.8), kept without d.mu; flows is the journal side of the
+	// published flows (flowviews.go), read by flowsLoop every
+	// flowPollActive (an unfinished flow) or flowPollIdle.
+	flowsLive      flowLive
+	flows          *flowViews
+	flowPollActive time.Duration
+	flowPollIdle   time.Duration
 }
 
 // session is the in-memory view of one non-archived store row.
@@ -255,6 +265,9 @@ func New(p paths.Paths, cfg config.Config, version string, adhocBin string) (*Da
 		injected:        map[string]string{},
 		hosts:           newHostsState(),
 		getenv:          os.Getenv,
+		flows:           newFlowViews(time.Now()),
+		flowPollActive:  flowPollActive,
+		flowPollIdle:    flowPollIdle,
 	}
 	d.git = newGitPoller(d.kickTick, d.log.Printf)
 	d.loadProtocol()
@@ -305,6 +318,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 	wg.Go(func() { d.notifyLoop(ctx) })
 	wg.Go(func() { d.git.run(ctx) })
 	wg.Go(func() { d.hostsLoop(ctx) })
+	wg.Go(func() { d.restoreFlows(ctx) })
+	wg.Go(func() { d.flowsLoop(ctx) })
 	wg.Go(func() {
 		if _, err := d.restore(ctx); err != nil && ctx.Err() == nil {
 			d.log.Printf("restore: %v", err)
@@ -468,6 +483,7 @@ func (d *Daemon) tick(ctx context.Context) {
 	}
 	d.observe(ctx, procs)
 	d.reapSSH(ctx)
+	d.reapFlows(ctx)
 	d.reconcileGrid(ctx)
 	d.syncSizes(ctx)
 	// Events spooled while this daemon was briefly unreachable (startup
@@ -593,6 +609,12 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 	case rpc.MethodHostsRefresh:
 		d.hostsRefresh()
 		return nil, nil
+	case rpc.MethodFlowUpdate:
+		p, err := decode[rpc.FlowUpdateParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return nil, d.flowUpdate(p)
 	}
 	return d.locked(ctx, func() (any, error) { return d.handleLocked(ctx, method, params) })
 }
@@ -660,7 +682,7 @@ func (d *Daemon) handleLocked(ctx context.Context, method string, params json.Ra
 		if err != nil {
 			return nil, err
 		}
-		if p.Target == rpc.FocusHosts || p.Target == rpc.FocusSessions {
+		if p.Target == rpc.FocusHosts || p.Target == rpc.FocusSessions || p.Target == rpc.FocusFlows {
 			return nil, d.focusTab(ctx, p.Target)
 		}
 		return nil, d.setFocus(ctx, p.Target)
@@ -714,6 +736,12 @@ func (d *Daemon) handleLocked(ctx context.Context, method string, params json.Ra
 			return nil, err
 		}
 		return nil, d.tmuxEvent(ctx, p)
+	case rpc.MethodFlowStart:
+		p, err := decode[rpc.FlowStartParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.startFlow(ctx, p.ID)
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
 }
@@ -855,6 +883,7 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 	snap.HostsSources = d.hosts.sourceList()
 	snap.ShownSSH = d.shownSSH()
 	snap.Tab, snap.TabSeq = d.tab, d.tabSeq
+	snap.Flows = d.flowSnapshot()
 	return snap
 }
 

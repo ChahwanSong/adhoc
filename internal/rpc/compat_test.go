@@ -49,6 +49,39 @@ func TestSessionViewJSONBackwardCompatible(t *testing.T) {
 	}
 }
 
+// v0.8: Flows are omitted when there are none (older peers see the same
+// JSON) and round-trip with their tasks.
+func TestSnapshotFlowsOptional(t *testing.T) {
+	b, err := json.Marshal(Snapshot{Version: "v"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"flows"`) {
+		t.Errorf("empty Flows not omitted: %s", b)
+	}
+	at := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	s := Snapshot{Flows: []FlowView{{ID: "3f2a9c1b", Goal: "README에 사용법", Cwd: "/w", State: "running", Detail: "level 1",
+		Done: 1, Total: 2, Running: true, Created: at, Updated: at,
+		Tasks: []FlowTaskView{
+			{ID: "a", Title: "A", Role: "explorer", Kind: "read", State: "done", Attempt: 1, Started: at, Ended: at, Session: true},
+			{ID: "b", Role: "implementer", Kind: "write", State: "needs_approval", Approve: []string{"Bash(rm -rf build)"}},
+		}}}}
+	b, err = json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Snapshot
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back.Flows, s.Flows) {
+		t.Errorf("round trip = %+v", back.Flows)
+	}
+	if strings.Contains(string(b), `"ended":"0001`) || strings.Contains(string(b), `"needsRule"`) {
+		t.Errorf("zero task fields not omitted: %s", b)
+	}
+}
+
 // A v0.3 snapshot carries Restore only while a restore runs, so v0.2 peers
 // see the same JSON as before; a v0.2 snapshot decodes with Restore nil.
 func TestSnapshotRestoreOptional(t *testing.T) {

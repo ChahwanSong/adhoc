@@ -570,7 +570,10 @@ func TestFakeClearAndCompactHooks(t *testing.T) {
 	pl.waitCount(t, evStop, 1)
 	p.waitStatus("idle", 2*time.Second)
 	p.send("/fake clear")
-	recs := pl.waitCount(t, evSessionStart, 2)
+	// SessionEnd is async: its record may land after the next SessionStart's.
+	recs := pl.waitRecords(t, 5*time.Second, "SessionEnd and a 2nd SessionStart", func(r []hookRecord) bool {
+		return count(r, evSessionEnd) >= 1 && count(r, evSessionStart) >= 2
+	})
 	end, ss := last(recs, evSessionEnd), last(recs, evSessionStart)
 	newID := ss.str(t, "session_id")
 	if end.str(t, "reason") != "clear" || end.str(t, "session_id") != testUUID {
@@ -595,7 +598,10 @@ func TestFakeClearAndCompactHooks(t *testing.T) {
 	}
 
 	p.send("/fake compact 0.2")
-	recs = pl.waitCount(t, evPostCompact, 1)
+	// PreCompact and PostCompact are async, so either may be recorded last.
+	recs = pl.waitRecords(t, 5*time.Second, "PreCompact, PostCompact and a 3rd SessionStart", func(r []hookRecord) bool {
+		return count(r, evPreCompact) >= 1 && count(r, evPostCompact) >= 1 && count(r, evSessionStart) >= 3
+	})
 	if pc := last(recs, evPreCompact); pc.str(t, "trigger") != "manual" {
 		t.Errorf("PreCompact = %s", pc.Stdin)
 	}

@@ -1035,3 +1035,32 @@ func resolve(p string) string {
 	}
 	return filepath.Clean(p)
 }
+
+// FindWorktree returns the worktree AddWorktree(ctx, repo, slug, ...)
+// would have made under the exact name slug (no -2, -3 suffix) when it is
+// registered, its directory exists and it has branch adhoc/<slug>
+// checked out: a caller that crashed between creating a worktree and
+// recording it can adopt it instead of making a second one.
+func FindWorktree(ctx context.Context, repo, slug string) (path, branch string, ok bool, err error) {
+	if !ValidSlug(slug) {
+		return "", "", false, fmt.Errorf("invalid worktree name %q", slug)
+	}
+	top, err := worktreeBase(ctx, repo)
+	if err != nil {
+		return "", "", false, err
+	}
+	list, err := worktreeList(ctx, repo)
+	if err != nil {
+		return "", "", false, err
+	}
+	want := filepath.Join(top, filepath.FromSlash(WorktreeDir), slug)
+	for _, e := range list {
+		if e.path != want || e.prunable || e.branch != BranchPrefix+slug {
+			continue
+		}
+		if st, err := os.Stat(e.path); err == nil && st.IsDir() {
+			return e.path, e.branch, true, nil
+		}
+	}
+	return "", "", false, nil
+}

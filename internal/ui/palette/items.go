@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/status"
 	"github.com/ChahwanSong/adhoc/internal/tmux"
@@ -104,6 +106,9 @@ func DefaultEnv(sock string) Env {
 //     and Zoom; Grid (while a session runs or the
 //     grid is up), Theme: <each>, with an inventory (v0.7) Hosts and
 //     Exec on group <each>, then Doctor, Help and Detach.
+//   - Flows (v0.8): New flow… (the new-flow form), with flows the Flows
+//     tab and per flow Follow, Approve (a waiting task), Cancel and
+//     Resume (flowItems).
 //   - Hosts (v0.7, KindHost): "SSH to <host>" per inventory host; Enter
 //     opens its SSH window.
 //   - Directories: distinct session directories, most recently active
@@ -253,6 +258,18 @@ func Items(s rpc.Snapshot, env Env) []Item {
 			action("Exec on group "+g.name, fmt.Sprintf("run a command on %s with adhoc exec", plural(g.count, "host")), "",
 				func() error { return env.Exec(false, "exec-popup", "-g", g.name) })
 		}
+	}
+	if env.Exec != nil {
+		// v0.8: the flow engine.
+		action("New flow…", "plan, parallel headless workers, integrate, verify (adhoc flow new)", "",
+			func() error { return env.Exec(false, "form", "flow-new") })
+	}
+	if env.Call != nil && len(s.Flows) > 0 {
+		action("Flows", "the Flows tab: progress, approvals, logs", "",
+			rpcCall(rpc.MethodUIFocus, rpc.FocusParams{Target: rpc.FocusFlows}))
+	}
+	if env.Exec != nil {
+		items = append(items, flowItems(s, sep, env.Exec)...)
 	}
 	if env.Exec != nil {
 		action("Doctor", "check the environment", "", func() error { return env.Exec(true, "doctor") })
@@ -451,4 +468,48 @@ func plural(n int, word string) string {
 		return "1 " + word
 	}
 	return strconv.Itoa(n) + " " + word + "s"
+}
+
+// Flow states the palette acts on (flow.Flow* and flow.Task* values).
+const (
+	flowDone          = "done"
+	flowFailed        = "failed"
+	flowNeedsApproval = "needs_approval"
+	flowCancelled     = "cancelled"
+)
+
+// flowItems are the per-flow actions (v0.8): follow every flow; approve
+// a task waiting for approval (when its rules are known), cancel an
+// unfinished flow and resume a stopped one. The journal operations run
+// in their forms (`adhoc form flow <verb>`), which ask first where it
+// matters and show the result.
+func flowItems(s rpc.Snapshot, sep string, exec func(hold bool, args ...string) error) []Item {
+	var items []Item
+	action := func(title, sub string, args ...string) {
+		items = append(items, Item{Kind: KindAction, Title: title, Subtitle: sub,
+			Run: func() error { return exec(false, args...) }})
+	}
+	for _, v := range s.Flows {
+		goal := cleanLine(ansi.Strip(v.Goal)) // model text: escapes go entirely
+		if r := []rune(goal); len(r) > 48 {
+			goal = string(r[:47]) + "…"
+		}
+		state := strings.ReplaceAll(v.State, "_", " ")
+		sub := v.ID + sep + state + sep + strconv.Itoa(v.Done) + "/" + strconv.Itoa(v.Total) + " tasks"
+		action("Follow flow: "+goal, sub, "flow", "show", v.ID, "--follow")
+		for _, t := range v.Tasks {
+			if t.State == flowNeedsApproval && !t.NeedsRule && len(t.Approve) > 0 {
+				action("Approve flow task: "+cleanLine(t.ID), goal+sep+"allow "+cleanLine(strings.Join(t.Approve, ", ")),
+					"form", "flow", "approve", v.ID, t.ID)
+			}
+		}
+		final := v.State == flowDone || v.State == flowFailed || v.State == flowNeedsApproval || v.State == flowCancelled
+		switch {
+		case !final || v.Running:
+			action("Cancel flow: "+goal, sub+sep+"asks first", "form", "flow", "cancel", v.ID)
+		case v.State != flowDone:
+			action("Resume flow: "+goal, sub+sep+"done tasks are kept", "form", "flow", "resume", v.ID)
+		}
+	}
+	return items
 }

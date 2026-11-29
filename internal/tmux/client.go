@@ -90,6 +90,9 @@ const (
 	// While a session pane is borrowed into a tile, the tile stands in for
 	// it in the session's home window, the way the slot placeholder does.
 	RoleTile = "tile"
+	// RoleFlow marks the pane of a hidden flow window running `adhoc flow
+	// run <id>` (v0.8); the window is named "flow-<id>".
+	RoleFlow = "flow"
 )
 
 // waitDelay bounds how long Wait keeps reading pipes after the tmux client

@@ -17,14 +17,16 @@
 // exec [-g group] [-H host,...] [-t tag] [flags] -- <command>,
 // ssh <host>, ssh-loop [--auto-reconnect D] <host>, exec-popup [-g group]
 // [-H host,...] [-t tag],
-// hook-tmux died <pane> <status> <signal>, hook <Event>, version,
+// hook-tmux died <pane> <status> <signal>, hook <Event>, flow
+// new|list|show|logs|resume|cancel|approve|promote|run, version,
 // help [--popup]; launcher flag --no-attach.
 //
 // Files: cli.go (router and shared helpers), launch.go (launcher),
 // commands.go (RPC subcommands, forms, UI processes), hook.go (tmux and
 // claude hooks, plugin install), events.go (events, notify test),
 // doctor.go (doctor, setup-wsl), git.go (git view and git commands),
-// exec.go (remote exec), sshloop.go (SSH windows, quick-exec popup).
+// exec.go (remote exec), sshloop.go (SSH windows, quick-exec popup),
+// flow.go (the flow engine's commands and runner).
 package cli
 
 import (
@@ -214,6 +216,8 @@ func (a *app) run(args []string) error {
 		return a.cmdSSHLoop(rest)
 	case "exec-popup":
 		return a.cmdExecPopup(rest)
+	case "flow":
+		return a.cmdFlow(rest)
 	default:
 		return usagef("unknown command %q", cmd)
 	}
@@ -255,7 +259,7 @@ Usage:
                                       toggle the shown session; applies from
                                       the next prompt; a session named
                                       on/off/toggle: orchestrate toggle <name>)
-  adhoc focus sidebar|slot|toggle|hosts|sessions
+  adhoc focus sidebar|slot|toggle|hosts|sessions|flows
                                       move keyboard focus (hosts/sessions:
                                       the sidebar on that tab)
   adhoc theme [<name>]                list the colour themes, or switch the
@@ -286,6 +290,30 @@ Usage:
   adhoc ssh [--close] <host>          open (or show) the host's SSH window in
                                       the slot, or close it; q at its
                                       reconnect prompt closes it too
+  adhoc flow new "<goal>" [--cwd D] [--max-par N] [--in-place]
+                 [--allow-remote] [--yolo] [--model M] [--report]
+                                      run a multi-agent flow: plan, parallel
+                                      headless workers (write tasks in their
+                                      own worktrees), integrate on branch
+                                      adhoc/flow-<id>, review, summary; it
+                                      runs in a hidden window and survives
+                                      the terminal and reboots
+  adhoc flow list [--json]            list flows (* = runner active)
+  adhoc flow show <id> [--json] [--follow] [--task T]
+                                      a flow's tasks and summary; --follow on
+                                      a terminal is the live view (tasks and
+                                      the selected task's log; j/k, q)
+  adhoc flow logs <id> [task] [--raw] the workers' logs
+  adhoc flow resume <id>              run a stopped flow again: done tasks
+                                      are kept, interrupted ones continue
+                                      their sessions, failed ones start over
+  adhoc flow cancel <id> [--grace 5s] stop a flow and its workers
+  adhoc flow approve <id> <task> [--rule RULE]...
+                                      allow a task's denied tool calls for
+                                      this flow and re-run only that task
+  adhoc flow promote <id> <task> [--trust]
+                                      continue a task's worker conversation
+                                      in an interactive session
   adhoc notify test                   send a test notification ([notify] config)
   adhoc doctor [--json] [--probe]     check the environment (WSL, tmux, claude,
                                       gateway env, ...); --probe sends one tiny
@@ -298,9 +326,10 @@ Usage:
   adhoc version                       print the version
 
 Internal (run by tmux and claude): daemon, sidebar, placeholder [--tile], palette,
-form new|rename|kill|confirm, hook-tmux died <pane> <status> <signal>,
+form new|rename|kill|confirm|flow-new|flow <verb>, hook-tmux died <pane> <status> <signal>,
 hook <Event> (claude plugin hooks), ssh-loop <host> (SSH windows),
-exec-popup [-g GROUP] [-H HOST,...] [-t TAG] (quick exec).
+exec-popup [-g GROUP] [-H HOST,...] [-t TAG] (quick exec), flow run <id>
+(a flow's runner).
 
 Global keys (no prefix; Hangul 2-beolsik jamo work too; [keys] in
 config.toml rebinds them):

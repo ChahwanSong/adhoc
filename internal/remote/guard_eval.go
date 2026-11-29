@@ -534,6 +534,7 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 				// A local program the guard cannot name ($x, "$(command
 				// -v ssh)") may be ssh: scan the whole line.
 				g.rawFallback()
+				g.flowFallback(g.raw)
 			}
 			return
 		}
@@ -542,7 +543,12 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 		if at == nil && (name == "cd" || name == "pushd" || name == "popd") {
 			// Relative local paths are no longer known (a subshell's cd
 			// would not even last): they count as unreadable from now on.
-			g.cwd = ""
+			g.cwd, g.cdSeen = "", true
+		}
+		if at == nil && g.flowMode {
+			// Every stage of an unwrap (sudo, env, timeout, xargs ...)
+			// comes through here.
+			g.flowLocal(name, args, ci, stdinArgs)
 		}
 		if !w0.quoted {
 			switch name {
@@ -883,7 +889,7 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 	case "sudo":
 		rest, mode := skipOpts(args, "ughpCDrtUTR", []string{"--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--role", "--type", "--other-user", "--command-timeout"})
 		if at == nil && (strings.Contains(mode, "D") || hasFlagPrefix(texts(args[:len(args)-len(rest)]), "--chdir")) {
-			g.cwd = "" // sudo -D: relative paths are no longer known
+			g.cwd, g.cdSeen = "", true // sudo -D: relative paths are no longer known
 		}
 		rest = skipAssignments(rest)
 		switch {
@@ -909,7 +915,7 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 		for i < len(args) {
 			a := args[i].text
 			if at == nil && (a == "-C" || strings.HasPrefix(a, "--chdir") || (strings.HasPrefix(a, "-C") && !strings.HasPrefix(a, "--"))) {
-				g.cwd = "" // env -C: relative paths are no longer known
+				g.cwd, g.cdSeen = "", true // env -C: relative paths are no longer known
 			}
 			switch {
 			case a == "--":

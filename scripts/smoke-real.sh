@@ -64,7 +64,29 @@
 # no files created) and SMOKE_ORCH_PROMPT replaces the prompt, e.g. for a
 # code task with SMOKE_ORCH_MODE=bypassPermissions.
 #
-# Usage: scripts/smoke-real.sh [--recovery | --orchestrate]
+# With --flow it runs the flow engine scenario instead (plan v0.8 Task 5):
+# no session; it creates a temp git repository SMOKE_FLOW_REPO (default
+# $HOME/workspace/.adhoc-smoke/flowrepo, which must not exist) holding a
+# tiny shell project (README.md, add.sh), runs `adhoc flow new` there with
+# SMOKE_FLOW_GOAL (default "README에 사용법 섹션을 추가하고, add.sh에 두 수를
+# 더하는 함수와 테스트를 작성해") and --model SMOKE_MODEL, and follows `adhoc
+# flow show --json` until the flow stops (SMOKE_FLOW_TIMEOUT seconds,
+# default 900). Real `claude -p` workers run with the default role
+# permission profiles (the -p mode skips the trust dialog). It requires the
+# flow to end done with >= 2 tasks, at least one write task, every write
+# task done with a passing review, a merge commit on adhoc/flow-<id> and
+# main unchanged, and checks the goal on the flow branch: a usage section
+# in README.md, an add function in add.sh and a changed test file. It
+# prints the flow, each task's outcome (role, kind, state, try, review,
+# result), the summary, the branch history and the new files. A flow that
+# waits for approval fails the run (its denials are printed) unless
+# SMOKE_FLOW_APPROVE=1, which approves the denied calls and continues;
+# SMOKE_FLOW_RUN_TESTS=1 also runs the changed test files with bash in the
+# flow worktree (model-written code: off by default). The repository (with
+# the flow's worktrees) is deleted afterwards, and a still running flow is
+# cancelled first.
+#
+# Usage: scripts/smoke-real.sh [--recovery | --orchestrate | --flow]
 # Environment:
 #   ADHOC_BIN          adhoc binary (default: <repo>/bin/adhoc; run `make build`)
 #   SMOKE_CWD          session directory (default: the repository root; see above)
@@ -75,23 +97,27 @@
 #   SMOKE_MODEL        model of the session: haiku (default) or sonnet
 #   SMOKE_ORCH_MODE, SMOKE_ORCH_TIMEOUT, SMOKE_ORCH_DONE, SMOKE_ORCH_MIN_AGENTS,
 #   SMOKE_ORCH_DIR, SMOKE_ORCH_PROMPT  --orchestrate settings (see above)
+#   SMOKE_FLOW_REPO, SMOKE_FLOW_GOAL, SMOKE_FLOW_TIMEOUT, SMOKE_FLOW_APPROVE,
+#   SMOKE_FLOW_RUN_TESTS  --flow settings (see above)
 set -euo pipefail
 
-usage='usage: scripts/smoke-real.sh [--recovery | --orchestrate]'
+usage='usage: scripts/smoke-real.sh [--recovery | --orchestrate | --flow]'
 recovery=0
 orchestrate=0
+flow=0
 for arg in "$@"; do
 	case $arg in
 	--recovery) recovery=1 ;;
 	--orchestrate) orchestrate=1 ;;
+	--flow) flow=1 ;;
 	*)
 		printf 'smoke: unknown argument %s (%s)\n' "$arg" "$usage" >&2
 		exit 2
 		;;
 	esac
 done
-if ((recovery && orchestrate)); then
-	printf 'smoke: --recovery and --orchestrate are separate scenarios (%s)\n' "$usage" >&2
+if ((recovery + orchestrate + flow > 1)); then
+	printf 'smoke: --recovery, --orchestrate and --flow are separate scenarios (%s)\n' "$usage" >&2
 	exit 2
 fi
 
@@ -111,6 +137,12 @@ orch_done=${SMOKE_ORCH_DONE:-480}
 orch_min=${SMOKE_ORCH_MIN_AGENTS:-2}
 orch_dir=""    # the directory --orchestrate created (deleted on exit)
 orch_parent="" # ... and where
+flow_repo=${SMOKE_FLOW_REPO:-"$HOME/workspace/.adhoc-smoke/flowrepo"}
+flow_goal=${SMOKE_FLOW_GOAL:-"README에 사용법 섹션을 추가하고, add.sh에 두 수를 더하는 함수와 테스트를 작성해"}
+flow_timeout=${SMOKE_FLOW_TIMEOUT:-900}
+flow_id=""          # the flow --flow started
+flow_made_repo=0    # --flow created $flow_repo, so it is ours to delete
+flow_made_parent=0  # ... and its parent directory
 
 log() { printf 'smoke: %s\n' "$*"; }
 # clip TEXT prints TEXT on one line, cut to 200 characters (not bytes).
@@ -148,7 +180,7 @@ fi
 [[ -d $cwd ]] || fail "session directory $cwd does not exist"
 cwd=$(cd "$cwd" && pwd)
 perm_file="$cwd/$perm_name"
-((recovery || orchestrate)) || [[ ! -e $perm_file ]] || fail "$perm_file already exists; remove it first (the permission scenario creates and deletes it)"
+((recovery || orchestrate || flow)) || [[ ! -e $perm_file ]] || fail "$perm_file already exists; remove it first (the permission scenario creates and deletes it)"
 if command -v jq >/dev/null; then
 	json_tool=jq
 elif command -v python3 >/dev/null; then
@@ -187,8 +219,24 @@ claude_proc() {
 	return 1
 }
 
+# flow_procs prints the pids of live processes running with
+# $ADHOC_FLOW=$flow_id (the flow's runner and claude workers).
+flow_procs() {
+	local d
+	[[ -n $flow_id ]] || return 0
+	for d in /proc/[0-9]*; do
+		[[ -O $d ]] || continue # only our own processes
+		{ tr '\0' '\n' <"$d/environ"; } 2>/dev/null | grep -qx "ADHOC_FLOW=$flow_id" && printf '%s\n' "${d#/proc/}"
+	done
+	return 0
+}
+
 cleanup() {
 	local rc=$? sock="" pids="" p pid
+	# A flow still running is cancelled first: its runner stops the workers.
+	if [[ -n $flow_id ]] && [[ -n $(flow_procs) ]]; then
+		timeout -s KILL 30 "$adhoc" flow cancel "$flow_id" >/dev/null 2>&1 || true
+	fi
 	if tm has-session 2>/dev/null; then
 		sock=$(tm display-message -p '#{socket_path}' 2>/dev/null || true)
 		for p in $(tm list-panes -a -F '#{pane_id}' 2>/dev/null || true); do
@@ -207,6 +255,21 @@ cleanup() {
 	# tmux 3.4 does not always unlink its socket on kill-server.
 	if [[ -n $sock && $sock == */"$socket" ]]; then
 		rm -f "$sock"
+	fi
+	# Flow workers we started that outlived their runner: their groups.
+	for _ in $(seq 40); do
+		[[ -n $(flow_procs) ]] || break
+		sleep 0.25
+	done
+	for pid in $(flow_procs); do
+		kill -TERM -- "-$(ps -o pgid= -p "$pid" | tr -d ' ')" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+	done
+	# Created by --flow (it did not exist before), so it is ours.
+	if ((flow_made_repo)); then
+		rm -rf "$flow_repo"
+		if ((flow_made_parent)); then
+			rmdir "$(dirname "$flow_repo")" 2>/dev/null || true
+		fi
 	fi
 	# It did not exist before the run (checked above).
 	if ((perm_sent)); then
@@ -312,6 +375,146 @@ wait_for() {
 log "socket $socket, ADHOC_HOME $home"
 timeout -s KILL 30 "$adhoc" --no-attach || fail "adhoc --no-attach failed"
 tm has-session || fail "adhoc --no-attach did not start tmux server $socket"
+
+# ---- flow (--flow) ----------------------------------------------------------
+if ((flow)); then
+	command -v git >/dev/null || fail "--flow needs git"
+	[[ $json_tool == jq ]] || fail "--flow needs jq"
+	for n in "$flow_timeout"; do
+		[[ $n =~ ^[0-9]+$ ]] || fail "SMOKE_FLOW_TIMEOUT must be a number"
+	done
+	[[ ! -e $flow_repo ]] || fail "$flow_repo already exists; remove it first (--flow creates and deletes it)"
+	flow_parent_dir=$(dirname "$flow_repo")
+	if [[ ! -d $flow_parent_dir ]]; then
+		mkdir -p "$flow_parent_dir"
+		flow_made_parent=1
+	fi
+	mkdir "$flow_repo"
+	flow_made_repo=1
+	# g ARGS... runs git in the temp repository with a timeout. It has its
+	# own identity (the flow commits and merges there), never the user's.
+	g() { timeout -s KILL 30 git -C "$flow_repo" "$@"; }
+	g init -q -b main
+	g config user.name "adhoc smoke"
+	g config user.email "smoke@adhoc.invalid"
+	g config commit.gpgsign false
+	cat >"$flow_repo/README.md" <<'EOF'
+# calc
+
+A tiny collection of shell arithmetic helpers.
+EOF
+	cat >"$flow_repo/add.sh" <<'EOF'
+#!/usr/bin/env bash
+# add.sh: arithmetic helpers for calc.
+EOF
+	chmod +x "$flow_repo/add.sh"
+	g add README.md add.sh
+	g commit -q -m "initial calc project"
+	flow_base=$(g rev-parse HEAD)
+	log "temp repository $flow_repo (base $flow_base)"
+
+	log "goal: $flow_goal (model $model)"
+	t0=$SECONDS
+	out=$(timeout -s KILL 30 "$adhoc" flow new "$flow_goal" --cwd "$flow_repo" --model "$model" 2>&1) ||
+		fail "adhoc flow new failed: $out"
+	flow_id=$(sed -n 's/^flow \([0-9a-f]\{8\}\) created$/\1/p' <<<"$out" | head -n 1)
+	[[ -n $flow_id ]] || fail "no flow id in: $out"
+	log "flow $flow_id started"
+
+	flow_json() { timeout -s KILL 10 "$adhoc" flow show "$flow_id" --json 2>/dev/null; }
+	last_line=""
+	approvals=0
+	finished() {
+		local js line state
+		js=$(flow_json) || return 1
+		state=$(jq -r '.state' <<<"$js")
+		line=$(jq -r '"\(.state) \(.done)/\(.total)" + ([.tasks[] | " \(.id)=\(.state)" + (if .attempt > 1 then "×\(.attempt)" else "" end)] | join(""))' <<<"$js")
+		if [[ $line != "$last_line" ]]; then
+			log "[$((SECONDS - t0))s] $line"
+			last_line=$line
+		fi
+		case $state in
+		done | failed | cancelled)
+			[[ $(jq -r '.running' <<<"$js") != true ]]
+			return
+			;;
+		needs_approval)
+			[[ $(jq -r '.running' <<<"$js") != true ]] || return 1
+			if [[ ${SMOKE_FLOW_APPROVE:-0} != 1 ]]; then
+				jq -r '.tasks[] | select(.state == "needs_approval") | "smoke:   denied in \(.id): \([.denials[]? | "\(.tool) \(.input)"] | join("; "))"' <<<"$js"
+				return 0
+			fi
+			local task
+			for task in $(jq -r '.tasks[] | select(.state == "needs_approval") | .id' <<<"$js"); do
+				log "approving $task (SMOKE_FLOW_APPROVE=1): $(timeout -s KILL 30 "$adhoc" flow approve "$flow_id" "$task" 2>&1 | head -n 1)"
+				approvals=$((approvals + 1))
+			done
+			return 1
+			;;
+		esac
+		return 1
+	}
+	wait_for "$flow_timeout" "flow $flow_id to finish" finished
+	elapsed=$((SECONDS - t0))
+	js=$(flow_json) || fail "adhoc flow show --json failed"
+
+	log "---- adhoc flow show $flow_id ----"
+	timeout -s KILL 10 "$adhoc" flow show "$flow_id" | sed 's/^/smoke:   /'
+	log "---- per-task outcomes ----"
+	jq -r '.tasks[] | "smoke:   \(.id) [\(.role), \(.kind)] \(.state), try \(.attempt)" +
+		(if .review then ", review \(.review.verdict)" + (if (.review.issues | length) > 0 then " (\(.review.issues | join("; ")))" else "" end) else "" end)' <<<"$js"
+	jq -r '.tasks[] | "\(.id)\t\(.result // "" | gsub("[[:cntrl:]]+"; " "))"' <<<"$js" |
+		while IFS=$'\t' read -r tid text; do
+			printf 'smoke:     %s: %s\n' "$tid" "$(clip "$text")"
+		done
+	log "---- summary ----"
+	jq -r '.summary // ""' <<<"$js" | tr -d '\000-\010\013-\037\177' | sed 's/^/smoke:   /'
+
+	state=$(jq -r '.state' <<<"$js")
+	total=$(jq -r '.total' <<<"$js")
+	writes=$(jq '[.tasks[] | select(.kind == "write")] | length' <<<"$js")
+	unreviewed=$(jq -r '[.tasks[] | select(.kind == "write" and (.state != "done" or .review.verdict != "pass")) | .id] | join(", ")' <<<"$js")
+	branch=$(jq -r '.branch // ""' <<<"$js")
+	[[ $state == done ]] || fail "flow ended $state after ${elapsed}s: $(jq -r '.error // ""' <<<"$js")"
+	((total >= 2)) || fail "the planner made $total task(s), want >= 2"
+	((writes >= 1)) || fail "the plan has no write task"
+	[[ -z $unreviewed ]] || fail "write tasks without a passing review: $unreviewed"
+	[[ $branch == "adhoc/flow-$flow_id" ]] || fail "unexpected flow branch '$branch'"
+	merges=$(g rev-list --merges --count "$flow_base..$branch")
+	((merges >= 1)) || fail "no merge commit on $branch (integrate did not merge)"
+	[[ $(g rev-parse main) == "$flow_base" ]] || fail "main moved: the flow must leave the base branch alone"
+	log "---- $branch: $merges merge(s) over $flow_base ----"
+	g log --format='%h %s' "$flow_base..$branch" | sed 's/^/smoke:   /'
+	g diff --stat "$flow_base" "$branch" | sed 's/^/smoke:   /'
+
+	# The goal, checked on the flow branch (the reviewer already passed it).
+	readme=$(g show "$branch:README.md")
+	LC_ALL=C.UTF-8 grep -Eqi '사용법|usage' <<<"$readme" || fail "README.md on $branch has no usage section"
+	addsh=$(g show "$branch:add.sh")
+	grep -Eq '(^|[[:space:]])(function[[:space:]]+add[[:alnum:]_]*|add[[:alnum:]_]*[[:space:]]*\(\))' <<<"$addsh" ||
+		fail "add.sh on $branch defines no add function"
+	tests=$(g diff --name-only "$flow_base" "$branch" | grep -Ei 'test' || true)
+	[[ -n $tests ]] || fail "no test file changed on $branch"
+	log "---- add.sh ----"
+	head -n 40 <<<"$addsh" | sed 's/^/smoke:   | /'
+	for tf in $tests; do
+		log "---- $tf ----"
+		g show "$branch:$tf" | head -n 60 | sed 's/^/smoke:   | /'
+	done
+	if [[ ${SMOKE_FLOW_RUN_TESTS:-0} == 1 ]]; then
+		wt=$(jq -r '.worktree // ""' <<<"$js")
+		for tf in $tests; do
+			if (cd "$wt" && timeout -s KILL 20 bash "$tf" </dev/null >/dev/null 2>&1); then
+				log "test $tf: exit 0"
+			else
+				fail "test $tf failed in $wt"
+			fi
+		done
+	fi
+	log "flow done in ${elapsed}s: $total tasks ($writes write), $merges merge(s), approvals $approvals"
+	log "PASS (flow)"
+	exit 0
+fi
 
 timeout -s KILL 30 "$adhoc" new --name "$name" --cwd "$cwd" --profile "$profile" >/dev/null ||
 	fail "adhoc new failed"

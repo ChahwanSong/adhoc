@@ -102,7 +102,40 @@ const (
 	// instead of at the next 30 s tick (no params, result null). The
 	// daemon answers without waiting for the probe.
 	MethodHostsRefresh = "hosts.refresh"
+	// MethodFlowStart starts `adhoc flow run <id>` for a flow of the
+	// journal in a hidden tmux window (role "flow", named flow-<id>), so
+	// the flow survives the terminal (v0.8). params: FlowStartParams;
+	// result: FlowStartResult. A flow whose runner already runs is left
+	// alone.
+	MethodFlowStart = "flow.start"
+	// MethodFlowUpdate carries one progress update of a flow runner to
+	// the daemon (params: FlowUpdateParams; result null).
+	MethodFlowUpdate = "flow.update"
 )
+
+// FlowStartParams name a flow of the journal (flows.id).
+type FlowStartParams struct {
+	ID string `json:"id"`
+}
+
+// FlowStartResult is the flow.start result. Started is false when a
+// runner was already active (Window is then its window, "" for a runner
+// outside tmux).
+type FlowStartResult struct {
+	Window  string `json:"window,omitempty"`
+	Started bool   `json:"started"`
+}
+
+// FlowUpdateParams are one flow progress update (flow.Update): a task's
+// state change or live activity (TaskID set) or the flow's (TaskID "").
+// Detail may hold model text; UIs sanitize it before drawing.
+type FlowUpdateParams struct {
+	FlowID string    `json:"flowId"`
+	TaskID string    `json:"taskId,omitempty"`
+	State  string    `json:"state"`
+	Detail string    `json:"detail,omitempty"`
+	At     time.Time `json:"at"`
+}
 
 // SSHParams name a host of the inventory (Snapshot.Hosts[].Name).
 type SSHParams struct {
@@ -130,7 +163,55 @@ const GroupOpenWindows = "(open windows)"
 const (
 	TabSessions = "sessions"
 	TabHosts    = "hosts"
+	TabFlows    = "flows" // v0.8
 )
+
+// FlowView is one flow of the journal with its live progress (v0.8): the
+// journal row merged with the latest flow.update events of its runner.
+// Goal, Detail, Error and the task details may hold model text; UIs strip
+// control characters before drawing them.
+type FlowView struct {
+	ID    string `json:"id"`
+	Goal  string `json:"goal"`
+	Cwd   string `json:"cwd"`
+	State string `json:"state"` // flow.Flow* states
+	// Detail is the runner's latest note on the flow (the stage it is
+	// in); Error is why the flow failed or stopped.
+	Detail string `json:"detail,omitempty"`
+	Error  string `json:"error,omitempty"`
+	// Done of Total tasks are finished (done or skipped).
+	Done  int `json:"done"`
+	Total int `json:"total"`
+	// Running: a runner holds the flow (its hidden window, or `adhoc flow
+	// run` outside tmux).
+	Running bool           `json:"running,omitempty"`
+	Created time.Time      `json:"created"`
+	Updated time.Time      `json:"updated"`
+	Tasks   []FlowTaskView `json:"tasks,omitempty"`
+}
+
+// FlowTaskView is one task of a FlowView.
+type FlowTaskView struct {
+	ID      string `json:"id"`
+	Title   string `json:"title,omitempty"`
+	Role    string `json:"role"`
+	Kind    string `json:"kind"`  // "read" | "write"
+	State   string `json:"state"` // flow.Task* states
+	Attempt int    `json:"attempt,omitempty"`
+	// Detail is the live activity of a running task ("tool Edit") or the
+	// one-line explanation of its state (result, denial, review issues).
+	Detail  string    `json:"detail,omitempty"`
+	Started time.Time `json:"started,omitzero"`
+	Ended   time.Time `json:"ended,omitzero"`
+	// Session: the task has a worker session, so it can be promoted to an
+	// interactive session once it stopped running.
+	Session bool `json:"session,omitempty"`
+	// Approve are the permission rules approving a needs_approval task
+	// adds (flow.ApprovalRules of its denials); NeedsRule is set when a
+	// denial has no default rule (`adhoc flow approve --rule` is needed).
+	Approve   []string `json:"approve,omitempty"`
+	NeedsRule bool     `json:"needsRule,omitempty"`
+}
 
 // HostView is one host of the inventory with its reachability (v0.7).
 // The text fields come from the user's ssh config and hosts.toml; UIs
@@ -241,9 +322,11 @@ const (
 	FocusSlot    = "slot"
 	FocusToggle  = "toggle" // FocusParams.Target only
 	// FocusHosts and FocusSessions (FocusParams.Target only, v0.7) focus
-	// the sidebar on that tab (Snapshot.Tab, TabSeq).
+	// the sidebar on that tab (Snapshot.Tab, TabSeq); FocusFlows (v0.8)
+	// on the Flows tab.
 	FocusHosts    = "hosts"
 	FocusSessions = "sessions"
+	FocusFlows    = "flows"
 )
 
 // Request is a client call.
@@ -310,6 +393,10 @@ type Snapshot struct {
 	// only when it changes (Tab inside the sidebar switches locally).
 	Tab    string `json:"tab,omitempty"`
 	TabSeq uint64 `json:"tabSeq,omitempty"`
+
+	// Flows are the flow engine's flows (v0.8), newest first: every
+	// unfinished flow and the most recent finished ones.
+	Flows []FlowView `json:"flows,omitempty"`
 }
 
 // RestoreStatus is the progress of the restore reconciler: Done of Total
@@ -445,6 +532,11 @@ type NewParams struct {
 	// repository's HEAD).
 	Worktree bool   `json:"worktree,omitempty"`
 	Base     string `json:"base,omitempty"`
+	// Resume (v0.8, `adhoc flow promote`) is an existing claude session
+	// id the new session continues (claude --resume <id>) instead of
+	// starting a conversation; its transcript must exist, and no other
+	// session may already hold it. Not with Worktree.
+	Resume string `json:"resume,omitempty"`
 }
 
 // NewResult is the session.new result; Worktree and Branch are set when

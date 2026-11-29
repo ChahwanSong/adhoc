@@ -41,6 +41,9 @@ type newWorktree struct {
 // the checkout is in it).
 func (d *Daemon) newSessionRPC(ctx context.Context, p rpc.NewParams) (any, error) {
 	var wt *newWorktree
+	if p.Worktree && strings.TrimSpace(p.Resume) != "" {
+		return nil, errors.New("a resumed conversation cannot start in a new worktree")
+	}
 	if p.Worktree {
 		// Checks that would fail newSession anyway come first, so a
 		// doomed request leaves no worktree or branch behind.

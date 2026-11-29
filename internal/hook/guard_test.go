@@ -162,6 +162,15 @@ func TestGuardHookOutputJSON(t *testing.T) {
 			"Bash", `ssh stor1 'systemctl restart ceph-osd@1'`, "deny", []string{"stor1"}},
 		{"unattended safe", unattended(func(v map[string]string) { v[EnvFlow] = "f1" }),
 			"Bash", `ssh gpu1 uptime`, "", nil},
+		// Flow workers: destructive local commands are denied too.
+		{"flow local rm", unattended(func(v map[string]string) { v[EnvFlow] = "f1" }),
+			"Bash", `rm -rf ~/src`, "deny", []string{"flow worker", "rm outside the working directory"}},
+		{"flow git reset", unattended(func(v map[string]string) { v[EnvFlow] = "f1" }),
+			"Bash", `git reset --hard HEAD~1`, "deny", []string{"git reset --hard"}},
+		{"flow local build", unattended(func(v map[string]string) { v[EnvFlow] = "f1" }),
+			"Bash", `rm -rf ./build && go test ./...`, "", nil},
+		{"unattended non-flow local rm", unattended(func(v map[string]string) { delete(v, EnvPane); delete(v, EnvSID) }),
+			"Bash", `rm -rf ~/src`, "", nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

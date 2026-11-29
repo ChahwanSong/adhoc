@@ -1,0 +1,161 @@
+package form
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+)
+
+// feed sends msg to m and follows its commands synchronously (ticks
+// excepted), returning whether the model quit.
+func feed(m tea.Model, msgs ...tea.Msg) bool {
+	quit := false
+	for len(msgs) > 0 {
+		var cmd tea.Cmd
+		m, cmd = m.Update(msgs[0])
+		msgs = msgs[1:]
+		if cmd == nil {
+			continue
+		}
+		switch out := cmd().(type) {
+		case tea.QuitMsg:
+			quit = true
+		case flowCreatedMsg, flowActedMsg:
+			msgs = append(msgs, out)
+		}
+	}
+	return quit
+}
+
+func typed(s string) []tea.Msg {
+	var out []tea.Msg
+	for _, r := range s {
+		out = append(out, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	return out
+}
+
+// TestFlowNewForm: the goal is required and may span lines (M-Enter);
+// the folder must exist; max-par is a small number; in-place toggles;
+// Enter submits what the fields say, and the form shows the result.
+func TestFlowNewForm(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, "proj")
+	if err := os.Mkdir(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var sent []FlowNewParams
+	m := newFlowNew(FlowNewDefaults{Cwd: proj, MaxPar: 4, Model: "haiku"}, home, func(p FlowNewParams) (string, error) {
+		sent = append(sent, p)
+		return "flow 3f2a9c1b started", nil
+	})
+	if feed(m, tea.KeyPressMsg{Code: tea.KeyEnter}) || len(sent) != 0 || !strings.Contains(m.err, "goal") {
+		t.Fatalf("empty goal: err %q, sent %v", m.err, sent)
+	}
+	feed(m, typed("README에 사용법")...)
+	feed(m, tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModAlt})
+	feed(m, typed("and tests")...)
+	if got := m.goal.Value(); got != "README에 사용법\nand tests" {
+		t.Errorf("goal = %q", got)
+	}
+	v := stripANSI(m.View().Content)
+	for _, want := range []string{"New flow", "Goal", "Folder", "~/proj", "Max-par", "4 (config default)", "worktrees", "haiku (config default)"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("form lacks %q:\n%s", want, v)
+		}
+	}
+
+	// A bad folder, a bad max-par.
+	feed(m, tea.KeyPressMsg{Code: tea.KeyTab})
+	m.dir.SetValue("~/missing")
+	if feed(m, tea.KeyPressMsg{Code: tea.KeyEnter}) || len(sent) != 0 || !strings.Contains(m.err, "no such directory") {
+		t.Fatalf("bad folder: err %q", m.err)
+	}
+	m.dir.SetValue("~/proj")
+	feed(m, tea.KeyPressMsg{Code: tea.KeyTab})
+	feed(m, typed("0")...)
+	if feed(m, tea.KeyPressMsg{Code: tea.KeyEnter}) || len(sent) != 0 || !strings.Contains(m.err, "max-par") {
+		t.Fatalf("bad max-par: err %q", m.err)
+	}
+	m.maxPar.SetValue("2")
+	feed(m, tea.KeyPressMsg{Code: tea.KeyTab}, tea.KeyPressMsg{Code: ' ', Text: " "}) // in place
+	feed(m, tea.KeyPressMsg{Code: tea.KeyTab})
+	feed(m, typed("sonnet")...)
+	feed(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(sent) != 1 {
+		t.Fatalf("sent %v", sent)
+	}
+	want := FlowNewParams{Goal: "README에 사용법\nand tests", Cwd: proj, MaxPar: 2, InPlace: true, Model: "sonnet"}
+	if sent[0] != want {
+		t.Errorf("sent %+v, want %+v", sent[0], want)
+	}
+	if v := stripANSI(m.View().Content); !strings.Contains(v, "flow 3f2a9c1b started") {
+		t.Errorf("result not shown:\n%s", v)
+	}
+	if !feed(m, tea.KeyPressMsg{Code: 'x', Text: "x"}) {
+		t.Error("a key after the result does not close the form")
+	}
+
+	// A create error stays on screen; Esc cancels.
+	m2 := newFlowNew(FlowNewDefaults{Cwd: proj}, home, func(FlowNewParams) (string, error) {
+		return "", errors.New("daemon not reachable")
+	})
+	feed(m2, typed("goal")...)
+	if feed(m2, tea.KeyPressMsg{Code: tea.KeyEnter}) || !strings.Contains(stripANSI(m2.View().Content), "daemon not reachable") {
+		t.Errorf("create error: %q", m2.err)
+	}
+	if !feed(m2, tea.KeyPressMsg{Code: tea.KeyEscape}) {
+		t.Error("esc did not cancel")
+	}
+	for i, l := range strings.Split(stripANSI(m2.View().Content), "\n") {
+		if w := lipgloss.Width(l); w > 80 {
+			t.Errorf("line %d is %d cells wide", i, w)
+		}
+	}
+}
+
+// TestFlowActionForm: a confirmed action runs only after yes (No is the
+// default); its result shows and closes; an error stays until a key;
+// an unconfirmed action runs at once; text is cleaned.
+func TestFlowActionForm(t *testing.T) {
+	runs := 0
+	a := FlowAction{
+		Title:   "Approve \x1b[31mtask",
+		Lines:   []string{"Task rm-build was denied:", "  Bash: rm -rf build\x07"},
+		Confirm: true,
+		Run:     func() (string, error) { runs++; return "approved; the runner re-runs the task", nil },
+	}
+	m := newFlowAction(a)
+	if cmd := m.Init(); cmd != nil {
+		t.Error("a confirmed action started before the answer")
+	}
+	raw := m.View().Content
+	v := stripANSI(raw)
+	if strings.Contains(raw, "\x1b[31mtask") || strings.Contains(raw, "\x07") || !strings.Contains(v, "Bash: rm -rf build") {
+		t.Errorf("view not cleaned:\n%q", v)
+	}
+	if !feed(m, tea.KeyPressMsg{Code: tea.KeyEnter}) || runs != 0 {
+		t.Fatalf("enter on the default No: runs %d", runs)
+	}
+	m = newFlowAction(a)
+	feed(m, tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if runs != 1 || !strings.Contains(stripANSI(m.View().Content), "approved; the runner re-runs the task") {
+		t.Fatalf("yes: runs %d, view:\n%s", runs, stripANSI(m.View().Content))
+	}
+
+	a.Confirm = false
+	a.Run = func() (string, error) { runs++; return "", errors.New("flow 3f2a is running") }
+	m = newFlowAction(a)
+	msg := m.Init()()
+	if feed(m, msg) || runs != 2 || !strings.Contains(stripANSI(m.View().Content), "flow 3f2a is running") {
+		t.Fatalf("error: runs %d, view:\n%s", runs, stripANSI(m.View().Content))
+	}
+	if !feed(m, tea.KeyPressMsg{Code: 'x', Text: "x"}) {
+		t.Error("a key does not close the error")
+	}
+}

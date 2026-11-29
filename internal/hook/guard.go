@@ -119,6 +119,9 @@ func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now tim
 		return
 	}
 	unattended := Unattended(getenv)
+	// Read the check and timeout once, here: the goroutine below may
+	// outlive this call (a hung check), so it must not read them later.
+	check, timeout := guardCheck, guardTimeout
 	done := make(chan remote.Decision, 1)
 	go func() {
 		defer func() {
@@ -136,13 +139,13 @@ func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now tim
 		if p, err := paths.Resolve(getenv); err == nil {
 			hosts, guard = safeGuardInputs(p, getenv, now)
 		}
-		done <- guardCheck(cmd, hosts, remote.CheckOptions{Unattended: unattended, Config: guard, Cwd: pl.Cwd})
+		done <- check(cmd, hosts, remote.CheckOptions{Unattended: unattended, Config: guard, Cwd: pl.Cwd, Flow: getenv(EnvFlow) != ""})
 	}()
 	// The check bounds its own work; this is the backstop for anything
 	// else (a hung file system under the inventory or a script file):
 	// Claude Code runs the tool when the hook times out, so the guard
 	// answers before that.
-	timer := time.NewTimer(guardTimeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case d := <-done:

@@ -20,6 +20,11 @@ const (
 	KindDone       = "done"        // a turn finished in a session that is not shown
 	KindError      = "error"       // StopFailure and similar
 	KindCrashed    = "crashed"     // the session exited abnormally
+
+	// Flow engine kinds (v0.8); their "session" is "flow:<id>".
+	KindFlowDone     = "flow_done"           // every task of the flow is done
+	KindFlowFailed   = "flow_failed"         // a task failed or the flow stopped with an error
+	KindFlowApproval = "flow_needs_approval" // a task waits for a permission approval
 )
 
 // DebounceWindow is the minimum gap between two notifications of the same

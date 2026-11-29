@@ -144,6 +144,8 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
 | `w` (`ㅈ`) | 표시한 세션들로 그리드 보기 (표시가 없으면 `M-w`와 같은 토글) |
 | `l` (`ㅣ`) | 선택한 세션의 이벤트 기록 팝업 (`j`/`k` 스크롤, `g`/`G` 처음/끝, `q` 닫기) |
 | `g` (`ㅎ`) | 선택한 세션 폴더의 git 팝업 (`adhoc git <세션>`: 상태 · diff · 로그 · 커밋 · push). git 저장소가 아니면 팝업이 그렇다고 알려 줌 (배지가 아직 없어도 열림) |
+| `Tab` / `Shift+Tab` | 다음 / 이전 탭: Sessions → Hosts → Flows (탭 줄에 보이는 탭; 호스트도 flow도 없으면 빈 Hosts·Flows 탭이 채우는 법을 알려 줌) |
+| `N` | 새 flow (아래 [flow 엔진](#flow-엔진)) |
 | `?` | 도움말 |
 | `q` / `Esc` | 세션(슬롯)으로 포커스 (`Esc`는 필터, 그다음 그리드 표시를 먼저 지움) |
 
@@ -353,6 +355,138 @@ claude가 오케스트레이터로 일합니다: "이 기능 검토하고 구현
   "add 함수를 검토하고 음수 처리 버그가 있으면 고치고 테스트를 추가해"에서는 `adhoc:implementer`가 고치고
   테스트를 추가한 뒤 `adhoc:reviewer`가 독립 검증(PASS)하고 보고했습니다.
 
+### flow 엔진
+
+세션 안 오케스트레이션과 달리 **flow**는 adhoc이 직접 단계를 진행합니다: 계획(planner `claude -p`가 작업·역할·
+의존성을 JSON으로) → 작업자(headless `claude -p`, 의존성 순서로 병렬) → 통합 → 검토 → 요약. 각 단계와 작업의
+상태는 저널(adhoc DB)에 남고, 사이드바의 **Flows 탭**에서 보입니다.
+
+**언제 무엇을 쓰나**
+
+| | `M-a` 오케스트레이션 | flow (`adhoc flow new`, 사이드바 `N`) |
+|---|---|---|
+| 누가 진행하나 | 세션의 claude가 판단해 에이전트를 띄움 | adhoc이 정해진 단계(계획 → 작업 → 통합 → 검토 → 요약)를 진행 |
+| 대화 | 같은 세션에서 묻고 고치며 이어 감 | 목표 하나를 맡기고 끝나면 결과를 받음 (중간에 사람이 할 일은 승인뿐) |
+| 파일 변경 | 세션의 폴더에서 바로 | 작업마다 worktree, 결과는 flow 브랜치 `adhoc/flow-<id>`에 병합 (원래 브랜치는 그대로) |
+| 재부팅·터미널 종료 | 세션 재개로 대화를 이어 감 | 끝난 작업은 건너뛰고 남은 작업만 이어서 자동 진행 |
+| 권한 | 세션의 권한 모드 (프롬프트에 직접 답함) | 역할별 권한 프로필, 거부된 명령은 **승인 필요**로 모아 둠 |
+| 어울리는 일 | 탐색·질문·작은 수정, 방향을 바꿔 가며 하는 일 | 나눌 수 있는 여러 단계 작업을 맡겨 두고 다른 일을 할 때 ("README에 사용법 추가 + 함수 + 테스트") |
+
+**예**
+
+```
+adhoc flow new "README에 사용법을 추가하고 add 함수와 테스트를 작성해" --cwd ~/src/app
+adhoc flow new "로그 수집 스크립트의 에러 처리를 고치고 테스트를 추가해" --max-par 2 --model sonnet
+adhoc flow new "docs/ 오탈자 정리" --in-place         # worktree 없이 checkout에서 하나씩
+adhoc flow show <id> --follow                          # 터미널에서는 실시간 보기 (j/k 작업 선택, q 닫기)
+adhoc flow list
+```
+
+사이드바에서는 `N`(어느 탭에서나) 또는 팔레트(`M-x`)의 "New flow…"가 새 flow 폼을 엽니다: 목표(여러 줄;
+줄바꿈은 `M-Enter`/`C-j`), 폴더(기본: 표시 중인 세션의 폴더), max-par, worktree/in-place, 모델(비우면 설정
+`[flow]`의 값). Enter로 시작합니다.
+
+**Flows 탭** (사이드바에서 `Tab`: Sessions → Hosts → Flows, `Shift+Tab`은 반대로; `adhoc focus flows`, 팔레트의
+"Flows"): flow마다 상태 아이콘, 목표, 진행 막대와 끝난 작업 수, 상태, 경과 시간이 보이고, 끝나지 않은 flow는 작업
+목록을 펼쳐 보여 줍니다(역할, 상태 아이콘, 리뷰 뒤 재시도면 `×2`, 승인을 기다리는 작업은 강조와 `approve` 표시).
+탭 이름의 `Flows 3!`의 `!`는 승인을 기다리는 flow가 있다는 뜻입니다.
+
+```text
+ Sessions 4   Flows 3!
+▌ ▾ ⠋ README에 사용법을 추가하고 add…
+▌     ▰▰▱▱▱ 2/5 · running · 2m
+      ✓ scan-readme explorer
+      ⠋ add-func ×2 implementer
+      ! rm-build approve implementer
+      ○ docs reporter
+  ▸ ✓ fix the flaky test
+      ▰▰▰▰▰ 3/3 · done · 4m
+```
+
+| 키 | 동작 |
+|---|---|
+| `Enter` | flow 실시간 보기 팝업 (`adhoc flow show <id> --follow`: 작업 목록과 선택한 작업의 작업자 로그 끝부분; 작업 행에서 열면 그 작업의 로그; 더블클릭도 같음) |
+| `a` | 선택한 작업(flow 행이면 승인을 기다리는 첫 작업)의 거부된 호출 승인: 거부된 명령과 추가될 규칙을 보여 주고 확인 후 승인 |
+| `c` | flow 취소 (확인 후; 작업자를 멈추고, 돌던 작업의 세션은 남겨 둠) |
+| `R` | 멈춘(실패·취소·승인 대기) flow 이어서 실행 |
+| `P` | 선택한 작업의 작업자 대화를 대화형 세션으로 열기 (작업이 멈춘 뒤) |
+| `N` | 새 flow |
+| `Space` / `h` / `l` | 작업 목록 접기 / 접기 / 펼치기 |
+| `/` | 목표·id·폴더·작업 이름으로 필터 |
+
+flow가 **끝나거나(done) 실패하거나(failed) 승인을 기다리면(needs_approval)** 세션처럼 알림(tmux 메시지, 설정에
+따라 BEL·OSC 777·Windows 토스트)이 한 번 옵니다. 취소한 flow와, adhoc을 시작할 때 이미 끝나 있던 flow는 알리지
+않습니다.
+
+**권한과 승인**
+
+- 작업자는 역할별 권한 프로필(`[roles.<역할>]`의 `mode`, `allow`, `deny`; 아래 [설정](#설정))로 돕니다. 기본값:
+  planner·explorer·reviewer·researcher는 읽기 전용(`default` 모드에 Read·Grep·Glob만 허용, Edit·Write·
+  NotebookEdit·Bash는 `--disallowedTools`로 아예 없음. `plan` 모드는 `-p`에서 Bash를 막지 못하고 `--model`도
+  지키지 않으므로 쓰지 않습니다), implementer·tester·reporter·git-steward는 `acceptEdits`에 `go test`·`go build`·
+  `make`·`npm test`·`pytest`와 `git status`·`git diff`(옵션 없는 형태와 `git diff <인자>`)만 허용. 테스트·빌드
+  명령은 저장소의 코드(작업자가 고쳤을 수도 있는 Makefile, 테스트)를 실행한다는 점에 유의하세요.
+- 작업의 종류가 권한을 정합니다: 읽기(read) 작업은 역할과 상관없이 편집 도구 없이 돌고(acceptEdits는 default로),
+  쓰기 작업만 worktree에서 파일을 바꿉니다. `--yolo`는 쓰기 작업자를 `bypassPermissions`로 돌리지만 `deny`
+  규칙은 그대로입니다. 읽기 작업은 사용자의 체크아웃에서 돌 수 있으므로 `--yolo`여도 `default` 모드로 돌고,
+  셸 명령은 허용 규칙에 맞을 때만 실행됩니다. remote-ops 작업은 `--allow-remote` 없이는 건너뜁니다.
+- 작업자와 planner는 사용자 설정만 읽습니다(`--setting-sources user`: 게이트웨이 env 블록은 그대로). 프로젝트의
+  `.claude/settings*.json`은 `-p`에서 신뢰 확인 없이 hook·허용 규칙을 들여오므로 읽지 않고, 어떤 작업자도
+  `.claude/**`와 `.mcp.json`을 고치지 못합니다(`--disallowedTools`).
+- 작업자에게는 MCP 서버를 주지 않습니다(`[flow] mcp = "none"`, `--strict-mcp-config`): 사용자의 브라우저 도구
+  같은 MCP 서버가 무인 작업자에게 열리지 않고, 호출마다 수만 토큰의 도구 설명도 줄어듭니다. 필요하면
+  `"inherit"` 또는 MCP JSON 파일 경로를 줍니다.
+- 허용되지 않은 도구 호출은 묻지 않고 거부되고, 그 작업은 **승인 필요**(`!`)가 됩니다. 다른 작업은 계속 돌고,
+  그 작업에 기대는 작업만 기다립니다. Flows 탭의 `a`(또는 `adhoc flow approve <id> <작업>`)는 거부된 호출을
+  규칙으로(`Bash(<정확한 명령>)`, WebFetch는 `WebFetch(domain:<호스트>)`, 작업 폴더 밖을 읽는 Read·Grep·Glob은 그 절대 경로만 `Read(//<경로>)`, 그 밖의 도구는 도구 이름) 이 flow의
+  **그 작업 역할에만** 허용하고, 그 작업만 자기 세션을 `--resume`으로 이어 다시 실행합니다. 규칙이 거부된
+  호출보다 넓어지는 경우(`*`가 든 명령 — 규칙에서 `*`는 와일드카드입니다 —, 여러 줄 명령, 작업 폴더 밖을 고치는
+  Edit·Write)는 기본 규칙을 만들지 않으므로 `adhoc flow approve <id> <작업> --rule 'Bash(make *)'`로 규칙을 직접
+  줍니다.
+- 가드(아래 [원격 명령 가드](#원격-명령-가드))는 flow 작업자에서 항상 **거부**로 동작하고, 승인해도 풀리지
+  않습니다(가드가 거부할 명령은 승인 자체를 거절합니다). flow 작업자에게는 원격 명령에 더해 **파괴적인 로컬
+  명령**도 거부합니다: 작업 폴더 밖(또는 `~`, `/`, 폴더 자체, `.git`, `.adhoc`)이나 가드가 볼 수 없는 경로
+  (`$VAR`, `xargs`로 받는 인자)를 지우는 `rm`·`unlink`·`truncate`·`rsync --delete`, 작업 폴더 밖을 도는
+  `find -delete`/`-exec`, 다른 폴더를 겨누는 `make -C`/`-f`·`go -C`·`npm --prefix`, `git reset --hard`·`clean`·
+  `checkout`·`switch`·`restore`·`stash`·`merge`·`rebase`·`push`·`branch -D`·`worktree remove`·`config`·
+  `read-tree`·`checkout-index`·`-c` 설정 덮어쓰기·`difftool`·`diff --output`/`--ext-diff`(줄여 쓴 긴 옵션
+  `--har` 같은 것도), `go test -exec`·`-toolexec`, `tmux`, `pkill`·`killall`, `mkfs`·`dd of=/dev/…`, 종료·재부팅
+  명령. 대화형 세션의 로컬 명령은 막지 않습니다.
+- 작업자 환경에서는 `TMUX`·`TMUX_PANE`·`ADHOC_SID`를 지워 adhoc의 tmux 서버에 닿지 못하게 하고, 실행기는
+  작업자의 init 이벤트에 adhoc 플러그인(가드 hook)이 없거나 init 이벤트 없이 일을 시작하면 flow를 바로
+  멈춥니다(실행기는 시작할 때 플러그인을
+  설치하고 `CLAUDE_CODE_PLUGIN_DIRS` 맨 앞에 둡니다).
+
+**이어서 실행 (resume)**
+
+- flow는 숨은 tmux 창 `flow-<id>`에서 돌아서 터미널을 닫아도 계속됩니다. 재부팅이나 tmux 서버 재시작 뒤
+  `adhoc`을 다시 실행하면 돌던 flow가 자동으로 이어집니다: 끝난 작업은 건너뛰고, 돌던 작업은 자기 claude 세션을
+  `--resume`으로 이어 가며(claude가 아직 세션을 저장하기 전에 멈췄다면 새 세션에서 처음부터), worktree는 그대로
+  씁니다. 작업을 마치고 커밋까지 된 쓰기 작업은 다시 돌리지 않고 통합·리뷰부터 이어 갑니다. 실행기가 죽으면
+  작업자 claude도 함께 끝나고, 다음 실행기는 시작하기 전에 남은 작업자 프로세스를 정리합니다.
+- 동시에 도는 작업자 수는 flow마다 max-par, 모든 flow를 합쳐 CPU 수의 절반까지입니다. 자리를 기다리는 작업은
+  flow와 상관없이 먼저 온 순서대로 자리를 받으므로, max-par가 큰 flow가 다른 flow를 끝날 때까지 막지 않습니다.
+  자리를 받기 전의 작업은 대기(pending)로 남아 worktree도 세션도 만들지 않습니다.
+- 실패·취소된 flow는 Flows 탭의 `R` 또는 `adhoc flow resume <id>`로 이어 갑니다(실패한 작업은 처음부터 다시,
+  통합·리뷰 단계에서만 실패한 쓰기 작업은 통합부터, 끝난 작업은 그대로). `adhoc flow cancel <id>`(탭의 `c`)는
+  flow와 작업자 프로세스를 멈춥니다(SIGTERM, 유예 뒤 SIGKILL).
+- 파일을 바꾸는 작업은 작업마다 worktree(`<저장소>/.adhoc/worktrees/flow-<id>-<작업>`, 브랜치
+  `adhoc/flow-<id>-<작업>`)에서 돌고, 결과는 flow 브랜치 `adhoc/flow-<id>`에 의존성 순서로 `--no-ff` 병합됩니다.
+  리뷰어는 자기 작업의 변경(작업 브랜치와 그 작업이 시작한 flow 커밋의 차이)만 봅니다. 충돌하면 implementer
+  작업자가 해결하고, 그래도 안 되면 두 브랜치와 진행 중인 merge를 남긴 채 통합 단계에서 멈춥니다: 그대로
+  resume하면 해결을 다시 시도하고, 직접 해결해 커밋하거나 `git -C <flow worktree> merge --abort` 뒤에 resume해도
+  됩니다. flow가 done이 되면 flow 브랜치에 병합된 작업 worktree와 브랜치를 지웁니다(`git worktree remove`·
+  `git branch -d`, 강제 없음). flow worktree와 브랜치는 요약에 나온 명령(`git diff`, `git merge --no-ff`,
+  `adhoc worktree remove`)으로 검토·병합·정리합니다.
+- `--in-place`면 checkout에서 하나씩 실행합니다. git 저장소가 아니거나 커밋이 없는 폴더의 flow는 `--in-place`를
+  주지 않으면 쓰기 작업을 시작하지 않고 실패합니다.
+- `--verify '<명령>'`(또는 `[flow] verify`)을 주면 매 통합 뒤 flow worktree에서 그 명령(`sh -c`, 10분 제한)을
+  돌려 결과(통과/실패와 출력 끝부분)를 리뷰어에게 주고 요약에 적습니다. 마지막 검사가 실패하면 flow는
+  failed로 끝납니다.
+- 작업자의 기록은 `adhoc flow logs <id> [작업]`(또는 실시간 보기), 요약은 `adhoc flow show <id>`로 봅니다.
+  `adhoc flow promote <id> <작업>`(탭의 `P`)은 작업자의 대화를 새 adhoc 세션(`claude --resume`)으로 열어 직접
+  이어 가게 합니다.
+
 ## 원격 노드
 
 v0.7부터 adhoc은 사용자가 관리하는 스토리지 노드·GPU 노드·네트워크 스위치를 다룹니다. 인증은 전부 시스템
@@ -382,7 +516,7 @@ SSH 창이 연결되거나 끊기면 바로 다시 확인합니다.
 | `c` | SSH 창 닫기 (연결된 창은 먼저 확인: 원격 셸은 SIGHUP을 받음) |
 | `r` | 인벤토리 다시 읽고 바로 접속 확인 |
 | `/` | 필터 (이름 외에 그룹·주소·태그·벤더·메모도 검색) |
-| `Tab` | Sessions 탭으로 |
+| `Tab` / `Shift+Tab` | 다음 / 이전 탭 (flow가 있으면 Flows, 없으면 Sessions) |
 | `?` / `q`, `Esc` | 도움말 / 세션으로 포커스 |
 
 SSH 창에서 ssh가 끝나면 `── disconnected from gpu1: … ──  Enter reconnect · q close`가 나옵니다. Enter(또는
@@ -583,7 +717,8 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
 - 결과: 대화형 세션에서는 Claude Code가 **확인을 묻고**(`permissionDecision: "ask"`, 호스트와 패턴을 사유로
   표시), 아무도 답할 수 없는 실행(`claude -p`, flow 작업, tmux pane 밖에서 실행된 claude)에서는 **거부**합니다(`deny`;
   사유는 claude에게 전달). 그 밖의 명령에는 아무것도 출력하지 않으므로 평소 권한 규칙과 확인 창이 그대로
-  적용됩니다. 가드는 확인이나 거부를 더할 뿐 명령을 자동 승인하지 않고, 로컬 명령은 막지 않습니다.
+  적용됩니다. 가드는 확인이나 거부를 더할 뿐 명령을 자동 승인하지 않습니다. 로컬 명령은 flow 작업자에서만
+  검사합니다(파괴적인 명령은 거부, [flow 엔진](#flow-엔진)의 권한과 승인 참고).
 - 속도: hook은 daemon이 쓰는 `~/.local/state/adhoc/hosts-cache.json`(인벤토리 사본)만 읽으며, `hosts.toml`이나
   ssh 설정이 더 새롭거나 1분이 지났으면 원본을 다시 읽어 갱신합니다. p95 20 ms 미만. `hosts.toml`이 깨져 있으면
   마지막으로 읽은 인벤토리를 계속 써서 critical 호스트가 조용히 normal이 되지 않습니다.
@@ -702,6 +837,22 @@ max_parallel = 6          # 한 메시지에 띄우는 에이전트 수 상한 (
 [profiles.fast]           # 예: 가벼운 작업용 프로필
 model = "haiku"
 mcp = "none"              # MCP 서버를 띄우지 않아 메모리 절약 (--strict-mcp-config)
+
+[flow]                    # flow 엔진 (v0.8)
+max_par = 4               # flow 하나의 동시 작업자 수 (flow new --max-par)
+model = ""                # planner·작업자 --model 기본값 (빈 값 = claude 기본)
+mcp = "none"              # 작업자의 MCP 서버: none | inherit | <mcp json 파일 경로>
+verify = ""               # 매 통합 뒤 flow worktree에서 돌릴 검사 명령, 예: "go test ./..." (flow new --verify)
+
+[roles.implementer]       # 역할별 권한 (표를 쓰면 같은 이름의 기본값 위에 덮어씀)
+mode = "acceptEdits"      # default | acceptEdits | dontAsk | plan | bypassPermissions (모르는 값은 경고 후 기본값)
+allow = ["Bash(go test *)", "Bash(cargo test *)"]   # --allowedTools
+deny = []                 # --disallowedTools: 어떤 모드에서도(--yolo 포함) 쓸 수 없는 도구
+
+[roles.reviewer]          # 기본: 읽기 전용
+mode = "default"
+allow = ["Read", "Grep", "Glob"]
+deny = ["Edit", "Write", "NotebookEdit", "Bash"]
 
 [git]
 remote = ""               # push 원격 기본값: 브랜치의 git 설정(pushRemote/pushDefault/upstream)이 없을 때 사용
@@ -868,7 +1019,7 @@ adhoc worktree remove [--force [--confirm delete]] <경로>
                                  남긴 worktree를 같은 안전 검사로 지움 (브랜치는 남김)
 adhoc resume [<id|name>]         인자가 없으면 표시 중인 세션
 adhoc nav next|prev|jump <n>|attention
-adhoc focus sidebar|slot|toggle|hosts|sessions   (hosts: M-h와 같음)
+adhoc focus sidebar|slot|toggle|hosts|sessions|flows   (hosts: M-h와 같음; flows: Flows 탭)
 adhoc theme [<이름>]             테마 목록 / 실행 중인 adhoc의 테마 바꾸기 (유지됨)
 adhoc grid toggle [<id|name>...] 그리드 보기 (세션 최대 4개; 인자 없으면 토글)
 adhoc orchestrate [on|off|toggle] [<id|name>]   오케스트레이션 켜기/끄기 (기본: 표시 중인 세션 토글;
@@ -884,14 +1035,21 @@ adhoc exec [-g G]... [-H H,...] [-t T] [--timeout 30s] [--parallel 16] [--json] 
            [--connect-timeout 5s] [--yes] -- CMD
                                  원격 호스트에서 병렬 실행 (위 "원격 노드"; 실패한 호스트가 있으면 종료 코드 1)
 adhoc ssh [--close] <host>       호스트의 SSH 창 열기(보여 주기) / 닫기
+adhoc flow new "<목표>" [--cwd D] [--max-par N] [--in-place] [--allow-remote] [--yolo] [--model M] [--report] [--verify CMD]
+                                 flow 엔진 (아래 "flow 엔진"): 숨은 창 flow-<id>에서 실행
+adhoc flow list [--json] | show <id> [--json] [--follow [--task T]] | logs <id> [task] [--raw]
+                                 --follow: 터미널에서는 실시간 보기 (작업 목록 + 선택한 작업의 로그)
+adhoc flow resume|cancel <id>    멈춘 flow 이어서 실행 / flow와 worker 중지 (cancel --grace 5s)
+adhoc flow approve <id> <task> [--rule R]...   거부된 도구 호출을 이 flow의 그 역할에 허용하고 그 작업만 다시 실행
+adhoc flow promote <id> <task> [--trust]       작업 worker의 대화를 대화형 세션으로 이어 감
 adhoc doctor [--json] [--probe]  환경 진단 (실패가 있으면 종료 코드 1)
 adhoc setup-wsl [--dry-run] [--yes] [--force]   WSL이 터미널을 닫아도 꺼지지 않게 .wslconfig 설정
 adhoc version | help
 ```
 
-`daemon`, `sidebar`, `placeholder`, `palette`, `form`, `hook`(claude 플러그인 hook), `hook-tmux`,
-`ssh-loop [--auto-reconnect D] <host>`(SSH 창의 프로그램), `exec-popup [-g G] [-H H] [-t T]`(빠른 실행 팝업)는
-adhoc 내부용 서브커맨드입니다.
+`daemon`, `sidebar`, `placeholder`, `palette`, `form`(`form flow-new`, `form flow <동작> <id> [작업]` 포함), `hook`(claude 플러그인 hook), `hook-tmux`,
+`ssh-loop [--auto-reconnect D] <host>`(SSH 창의 프로그램), `exec-popup [-g G] [-H H] [-t T]`(빠른 실행 팝업),
+`flow run <id>`(flow 창의 실행기)는 adhoc 내부용 서브커맨드입니다.
 
 ## 개발
 
@@ -912,9 +1070,14 @@ ADHOC_PERF=1 go test -tags e2e -v -run TestPerfGit ./internal/e2e/
                            # v0.6 측정 (선택, 약 2분): 저장소 20개(그중 하나는 파일 2만 개)에서 git 폴러의
                            # 분당 CPU, daemon RSS, list 지연, Edit 후 배지 지연, 남은 git 프로세스 확인
                            # (ADHOC_PERF_GITLOG=1 이면 git 호출 수·소요 시간도 기록)
+ADHOC_PERF=1 go test -tags e2e -v -run TestPerfFlows ./internal/e2e/
+                           # v0.8 측정 (선택, 약 30초): flow 2개(가짜 작업 12·20개, max-par 8)가 도는 동안
+                           # daemon·사이드바·tmux·runner CPU/RSS, 두 flow의 동시 작업자 수, 취소 뒤 남은 프로세스·worktree
+go test -v -run TestEngineScale ./internal/flow/   # 엔진 오버헤드: 가짜 작업 20개 max-par 8 (슬롯 인계 지연, RSS, 취소 뒤 누수)
 go test -run '^$' -bench . ./internal/ui/sidebar/   # 사이드바 한 프레임 렌더 시간 (세션 20개)
 scripts/smoke-real.sh      # 실제 claude(haiku)로 스모크 테스트 (선택; 토큰 소량 사용)
 SMOKE_CWD=~/trusted scripts/smoke-real.sh --orchestrate   # 실제 claude 오케스트레이션 (역할 에이전트 2개 이상)
+scripts/smoke-real.sh --flow   # 실제 claude -p 워커로 flow 하나 끝까지 (임시 git 저장소, 약 1분, $0.5 안팎)
 scripts/release.sh v0.1.0  # dist/ 에 릴리스 tarball 2개 + checksums.txt
 ```
 
@@ -939,6 +1102,20 @@ scripts/release.sh v0.1.0  # dist/ 에 릴리스 tarball 2개 + checksums.txt
   오케스트레이터의 첫·마지막 답을 보여 주고(`scripts/orch-evidence.py`) 임시 폴더를 지웁니다.
   `SMOKE_ORCH_DIR`(기존 폴더), `SMOKE_ORCH_PROMPT`, `SMOKE_ORCH_MODE`(기본 `default`, 읽기 도구만 미리 허용),
   `SMOKE_ORCH_TIMEOUT`/`SMOKE_ORCH_DONE`/`SMOKE_ORCH_MIN_AGENTS`로 다른 작업도 시험할 수 있습니다.
+- `smoke-real.sh --flow`는 flow 엔진 시나리오입니다: 세션 없이 임시 git 저장소
+  `~/workspace/.adhoc-smoke/flowrepo`(`SMOKE_FLOW_REPO`, 미리 있으면 실패)에 README.md·add.sh만 있는 작은 셸
+  프로젝트를 만들고 `adhoc flow new "README에 사용법 섹션을 추가하고, add.sh에 두 수를 더하는 함수와 테스트를
+  작성해" --model $SMOKE_MODEL`을 실행한 뒤 `adhoc flow show --json`으로 끝까지 따라갑니다(기본 15분 제한,
+  `SMOKE_FLOW_TIMEOUT`). 기본 역할 권한 그대로 실행하며, flow가 done이고 작업 2개 이상·쓰기 작업 1개 이상,
+  모든 쓰기 작업이 리뷰 pass, `adhoc/flow-<id>`에 merge 커밋이 있고 main은 그대로인지, 그리고 flow 브랜치에
+  README 사용법 섹션·add 함수·테스트 파일이 있는지 확인합니다. flow·작업별 결과(역할, 상태, 시도, 리뷰, 보고)·
+  요약·브랜치 이력·새 파일을 출력하고 저장소(작업 트리 포함)를 지웁니다. 승인 대기로 멈추면 거부된 호출을
+  보여 주고 실패하며, `SMOKE_FLOW_APPROVE=1`이면 승인하고 계속합니다. `SMOKE_FLOW_RUN_TESTS=1`은 바뀐 테스트
+  파일을 flow 작업 트리에서 bash로 실행합니다(모델이 쓴 코드이므로 기본은 끔).
+- e2e의 fakeclaude는 `-p`(헤드리스) 모드에서 flow 엔진의 planner·worker·reviewer를 흉내 냅니다: 프롬프트의
+  `FAKE plan file <경로>` 줄로 계획을 돌려주고, `FAKE <stage> <op>` 줄(sleep, sleep-once, write, deny, say,
+  fail …)대로 움직이며, 호출마다 `$FAKECLAUDE_LOG.flow`에 기록합니다(`TestFlowEndToEnd`,
+  `TestFlowSurvivesKill`).
 - e2e의 fakeclaude는 sync hook이 돌려준 `additionalContext`를 `$FAKECLAUDE_LOG.context`에 기록하고,
   `/fake orchestrate [N]`으로 `adhoc:implementer`·`adhoc:reviewer` 백그라운드 에이전트를 흉내 냅니다.
 - 설계: [`docs/superpowers/specs/2026-11-28-adhoc-design.md`](docs/superpowers/specs/2026-11-28-adhoc-design.md),
@@ -1033,6 +1210,21 @@ internal git server; no GitHub-specific tooling).
   at most 5; an agent continued with SendMessage shows as running again, and a crash ends the team. The detail
   panel's `── agents n ──` lists the whole team with each finished agent's result, and the events
   view shows SubagentStart/Stop with the role and the result head.
+- **Flow engine (v0.8):** `adhoc flow new "<goal>"` (sidebar `N`, palette "New flow…": goal, folder,
+  max-par, in-place, model) runs plan → parallel headless `claude -p` workers (write tasks in their own
+  worktrees) → integrate on `adhoc/flow-<id>` → review → summary in a hidden window, journaled so it
+  survives reboots. Use it to hand off a multi-step goal; use `M-a` orchestration for interactive work in
+  a session. The sidebar's **Flows** tab (`Tab` cycles Sessions → Hosts → Flows; `adhoc focus flows`)
+  lists flows with a progress bar `▰▰▰▱▱ 3/5`, state and age, unfolded to their tasks (role, state,
+  `×2` retries, waiting approvals highlighted); `Enter` opens the live view (`adhoc flow show <id>
+  --follow`: tasks and the selected task's log tail), `a` approves a task's denied calls (shows the
+  rules first), `c` cancels (asks), `R` resumes, `P` promotes a worker to an interactive session. Flows
+  reaching done, failed or needs_approval are notified once. Snapshots carry `Flows []FlowView`: the
+  journal read off the daemon lock (every second while a flow runs) with the runners' live `flow.update`
+  activity on top. Workers are capped per flow (max-par) and across all runners (NumCPU/2, flock'ed slot
+  files); waiting tasks get slots in arrival order across flows (a flock'ed waiter queue), so a flow whose
+  max-par reaches the global cap cannot hold off the others, and a task gets its worktree, session id and
+  `running` state only once it holds a slot. A read task is journaled done as soon as its worker succeeds.
 - **Git badges (v0.6):** the daemon polls `git status --porcelain=v2 --branch` for every session cwd
   (on-screen sessions every 5 s, others every 30 s, and about 1 s after an `Edit`/`Write`/`MultiEdit`/
   `NotebookEdit`/`Bash` tool call; one poll per directory, at most 4 git processes, 10 s timeout, never
@@ -1130,9 +1322,14 @@ internal git server; no GitHub-specific tooling).
   mid-restore; `ADHOC_PERF=1 ... -run 'TestPerf$'` logs M-j and palette latency and idle CPU/RSS with 10
   sessions; `ADHOC_PERF=1 ... -run TestPerfOrchestration` logs UserPromptSubmit hook latency with
   orchestration on/off and the daemon idle, busy, absent or hung, and CPU/RSS while 10 sessions run 5
-  fake subagents each), `scripts/smoke-real.sh` (real claude, haiku: a plain turn and an approved permission prompt;
+  fake subagents each; `ADHOC_PERF=1 ... -run TestPerfFlows` logs daemon, sidebar, tmux and runner CPU/RSS
+  while two flows of fake tasks run, checks that both flows get worker slots, and that `adhoc flow cancel`
+  leaves no process and no unjournaled worktree; `go test -v -run TestEngineScale ./internal/flow/` logs the
+  engine's slot handoff latency and RSS with 20 fake tasks at max-par 8), `scripts/smoke-real.sh` (real claude, haiku: a plain turn and an approved permission prompt;
   `--recovery`: kill the tmux server mid-tool-call, rerun the launcher, check the `--resume` + resume-prompt
   relaunch finishes its turn; runs in `bypassPermissions` unless `SMOKE_RECOVERY_MODE` says otherwise;
   `--orchestrate` with `SMOKE_CWD`: an `orchestrate = true` profile summarises and compares two files in a
   temp dir and must start >= 2 `adhoc:*` agents within 4 minutes and finish the turn, then prints transcript
-  evidence via `scripts/orch-evidence.py`), `scripts/release.sh vX.Y.Z`.
+  evidence via `scripts/orch-evidence.py`; `--flow`: a real `claude -p` flow in a temp git repository with a
+  tiny shell project must end done with >= 2 tasks, every write task reviewed pass and merged on
+  `adhoc/flow-<id>`, then prints each task's outcome and the summary), `scripts/release.sh vX.Y.Z`.

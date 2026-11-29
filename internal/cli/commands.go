@@ -113,7 +113,7 @@ func (a *app) cmdPlaceholder(args []string) error {
 // cmdForm runs a popup form inside tmux display-popup.
 func (a *app) cmdForm(args []string) error {
 	if len(args) == 0 {
-		return usagef("form: want new|rename <id>|kill <id>|confirm <title>")
+		return usagef("form: want new|rename <id>|kill <id>|confirm <title>|flow-new|flow <verb> <id> [task]")
 	}
 	p, err := a.paths()
 	if err != nil {
@@ -123,6 +123,15 @@ func (a *app) cmdForm(args []string) error {
 	// The forms draw in the active theme (a runtime switch included).
 	useTheme := func() { form.UseTheme(activeTheme(p, cfg)) }
 	switch args[0] {
+	case "flow-new":
+		if len(args) != 1 {
+			return usagef("form flow-new takes no arguments")
+		}
+		useTheme()
+		return a.formFlowNew(p, cfg)
+	case "flow":
+		useTheme()
+		return a.formFlowAction(p, args[1:])
 	case "new":
 		if len(args) != 1 {
 			return usagef("form new takes no arguments")
@@ -500,10 +509,10 @@ func (a *app) cmdRename(args []string) error {
 
 func (a *app) cmdFocus(args []string) error {
 	if len(args) != 1 {
-		return usagef("focus: want sidebar|slot|toggle|hosts|sessions")
+		return usagef("focus: want sidebar|slot|toggle|hosts|sessions|flows")
 	}
 	switch args[0] {
-	case rpc.FocusSidebar, rpc.FocusSlot, rpc.FocusToggle, rpc.FocusHosts, rpc.FocusSessions:
+	case rpc.FocusSidebar, rpc.FocusSlot, rpc.FocusToggle, rpc.FocusHosts, rpc.FocusSessions, rpc.FocusFlows:
 		return a.call(rpc.MethodUIFocus, rpc.FocusParams{Target: args[0]}, nil)
 	default:
 		return usagef("focus: unknown target %q", args[0])

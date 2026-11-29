@@ -144,6 +144,7 @@ const (
 	findObfuscated                    // builds or decodes what it runs
 	findWrite                         // non-read-only on a critical host
 	findOpaque                        // cannot see what runs on a critical host
+	findLocal                         // a flow worker's destructive local command (CheckOptions.Flow)
 )
 
 type finding struct {
@@ -218,6 +219,9 @@ type guardRun struct {
 	inherit *stdinInfo           // stdin of the remote script being evaluated
 	written map[string]*fileText // files the command line itself writes
 	rawDone bool                 // rawFallback ran
+
+	flowMode bool // CheckOptions.Flow: check destructive local commands too
+	cdSeen   bool // the command line changes directory: relative paths are unknown
 }
 
 func newGuardRun(hosts []Host, cfg config.Guard) *guardRun {
@@ -392,6 +396,12 @@ type CheckOptions struct {
 	// relative local script files are read from it. "" reads only
 	// absolute paths.
 	Cwd string
+	// Flow: the command runs in a worker of adhoc's flow engine
+	// ($ADHOC_FLOW set). Destructive local commands are then checked as
+	// well (guard_flow.go): rm outside the working directory, git
+	// commands that discard work, rewrite branches, push or change
+	// configuration, disk and process killers, tmux, go -exec/-toolexec.
+	Flow bool
 }
 
 // Check is CheckWith without a working directory.
@@ -410,7 +420,8 @@ func Check(command string, hosts []Host, unattended bool, cfg config.Guard) Deci
 //     what it runs, or (on a risk = "critical" host) any command not known
 //     to be read-only, or one the guard cannot read: ask;
 //   - the same when unattended (claude -p, flows; nobody can answer): deny;
-//   - everything else, including any purely local command: allow.
+//   - in a flow worker (o.Flow), also a destructive local command: deny;
+//   - everything else, including any other local command: allow.
 //
 // A local script fed to a remote shell (ssh host bash < script.sh, cat
 // script.sh | ssh host bash, or a file the same command line writes with
@@ -421,7 +432,7 @@ func Check(command string, hosts []Host, unattended bool, cfg config.Guard) Deci
 func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 	cfg, unattended := o.Config, o.Unattended
 	g := newGuardRun(hosts, cfg)
-	g.raw, g.cwd = command, o.Cwd
+	g.raw, g.cwd, g.flowMode = command, o.Cwd, o.Flow
 	g.deadline = time.Now().Add(guardDeadline)
 	defer func() {
 		// A bug in the analysis must not take the hook down or wave the
@@ -431,9 +442,10 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 				guardPanicHook(v)
 			}
 			g = newGuardRun(hosts, cfg)
-			g.raw = command
+			g.raw, g.flowMode = command, o.Flow
 			g.deadline = time.Now().Add(guardDeadline)
 			g.fallback(command)
+			g.flowFallback(command)
 			g.budgetFinding(command)
 			d = g.decide(unattended)
 		}
@@ -444,13 +456,21 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 		if remoteToolRE.MatchString(command) {
 			g.add(finding{kind: findOpaque, host: "?", pattern: PatternTooLong, cmd: command[:200]})
 		}
+		if g.flowMode {
+			g.add(finding{kind: findLocal, host: "", pattern: PatternLocal + PatternTooLong, cmd: command[:200]})
+		}
 	} else if s, err := parseShell(command); err != nil {
 		g.fallback(command)
+		g.flowFallback(command)
 	} else {
 		g.script(s, nil, newEnv(), 0)
 		if g.exhausted && !g.overBudget {
 			g.fallback(command)
+			g.flowFallback(command)
 		}
+	}
+	if g.flowMode && g.overBudget {
+		g.flowFallback(command)
 	}
 	g.budgetFinding(command)
 	return g.decide(unattended)
@@ -567,7 +587,12 @@ func (g *guardRun) decide(unattended bool) Decision {
 			d.Findings = append(d.Findings, line)
 		}
 	}
-	if unattended {
+	switch {
+	case best.kind == findLocal:
+		// Flow workers only; no approval lifts it.
+		d.Action = ActionDeny
+		reason = "flow worker, so not run: " + reason + " Do it another way, or leave it to the user (mention it in your report)."
+	case unattended:
 		d.Action = ActionDeny
 		reason = "unattended session, so not run: " + reason + " Run it from an interactive session to confirm it."
 	}
@@ -636,6 +661,8 @@ func (g *guardRun) findingText(f finding, hostList string) string {
 			hostList, f.pattern, cmd)
 	case findWrite:
 		return fmt.Sprintf("%s: critical host and this remote command is not known to be read-only: %s", hostList, cmd)
+	case findLocal:
+		return fmt.Sprintf("a flow worker may not run this local command (%s): %s", strings.TrimPrefix(f.pattern, PatternLocal), cmd)
 	}
 	if f.pattern == PatternTooLong {
 		return fmt.Sprintf("the command is too long (over %d KB) for the guard to check and it uses a remote tool: %s",
@@ -657,6 +684,8 @@ func (g *guardRun) shortFinding(f finding) string {
 		return fmt.Sprintf("%s: %s", f.host, f.pattern)
 	case findWrite:
 		return fmt.Sprintf("%s is a critical host and the command is not read-only", f.host)
+	case findLocal:
+		return f.pattern
 	}
 	switch f.pattern {
 	case PatternTooLong, PatternTooComplex:

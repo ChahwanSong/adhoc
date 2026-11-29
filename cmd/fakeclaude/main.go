@@ -123,6 +123,44 @@
 // (SIGTERM 143, SIGINT 130) after removing the sessions file; stdin EOF
 // exits 0 once idle.
 //
+// # Headless
+//
+// With -p (or --print) before "--", fakeclaude acts like `claude -p` for the
+// flow engine (plan v0.8): no UI, no sessions file, no hooks; stdin is not
+// read. The prompt is everything after "--" (else the positional words).
+// It prints one turn as --output-format json (a single result object) or
+// stream-json (system init, assistant messages, result), with session_id,
+// total_cost_usd, permission_denials, terminal_reason and, with
+// --json-schema, structured_output. --session-id U refuses an existing
+// transcript and --resume U a missing one, as above; the turn's prompt and
+// reply are appended to the transcript unless --no-session-persistence. A
+// resumed call also sees the user prompts of the transcript, so the
+// directives of the original brief apply again.
+//
+// The planner is the call with $ADHOC_FLOW_STAGE "plan" (or no stage and
+// --output-format json): its structured_output is the plan from a prompt
+// line "FAKE plan file <path>" or "FAKE plan json <one-line json>", else
+// the file $FAKECLAUDE_PLAN; "FAKE plan error <status>" fails it with that
+// API status. Other calls act on prompt lines "FAKE <stage> <op> [args]"
+// for their stage ("*" = any):
+//
+//	sleep <ms>            wait
+//	sleep-once <ms>       wait, only on the first call for flow+task+stage
+//	write <path> <text>   write text+"\n" to path (relative, inside the cwd)
+//	deny <command>        report a Bash permission denial
+//	error <status>        fail with api_error_status (exit 1)
+//	crash, crash-once     exit 3 without a result (once: first call only)
+//	say <text>            the result text
+//	fail <issue>          verdict fail (structured_output, --json-schema)
+//	fail-once <issue>     the same, only on the first call
+//
+// The resolve stage drops conflict marker lines (keeping both sides) and
+// the synthesize stage writes report.html in its cwd. Every headless call
+// appends {"pid","flow","task","stage","format","session","resume","mode",
+// "allowed","cwd","exit","start","end"} (unix nanos) to $FAKECLAUDE_FLOWLOG
+// (default $FAKECLAUDE_LOG + ".flow"); the "once" state lives in
+// <fake home>/headless.
+//
 // # Trust dialog
 //
 // --fake-trust-dialog shows claude's workspace trust dialog ("Quick safety
@@ -268,6 +306,9 @@ func run(args []string) int {
 		return 1
 	}
 	logStart(args, cwd)
+	if isHeadless(args) {
+		return runHeadless(args, cwd)
+	}
 
 	opts, err := parseArgs(args)
 	if err != nil {

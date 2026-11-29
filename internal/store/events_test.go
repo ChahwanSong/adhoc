@@ -160,6 +160,8 @@ func TestMigrateFromV1(t *testing.T) {
 		"ALTER TABLE sessions DROP COLUMN worktree",
 		"ALTER TABLE sessions DROP COLUMN branch",
 		"DROP TABLE events",
+		"DROP TABLE flow_tasks",
+		"DROP TABLE flows",
 		"UPDATE schema_version SET version = 1",
 	} {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {

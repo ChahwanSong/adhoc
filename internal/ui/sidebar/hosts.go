@@ -186,7 +186,7 @@ func (m *model) firstHostRow() {
 // setTab switches the sidebar tab; the filter belongs to the tab it was
 // typed in, so it is cleared.
 func (m *model) setTab(tab string) {
-	if tab != rpc.TabHosts {
+	if tab != rpc.TabHosts && tab != rpc.TabFlows {
 		tab = rpc.TabSessions
 	}
 	if tab == m.tab {
@@ -194,18 +194,56 @@ func (m *model) setTab(tab string) {
 	}
 	m.clearFilter()
 	m.tab = tab
-	if tab == rpc.TabHosts {
+	switch tab {
+	case rpc.TabHosts:
 		rows := m.hostRows()
 		m.hostMove(rows, m.hostIndex(rows))
+	case rpc.TabFlows:
+		rows := m.flowRows()
+		m.flowMove(rows, m.flowIndex(rows))
 	}
 }
 
-func (m *model) toggleTab() {
-	if m.tab == rpc.TabHosts {
-		m.setTab(rpc.TabSessions)
-	} else {
-		m.setTab(rpc.TabHosts)
+// cycleTab is Tab (dir 1) and Shift+Tab (-1): the next tab of the tab
+// line.
+func (m *model) cycleTab(dir int) { m.setTab(nextTab(m.snap, m.tab, dir)) }
+
+// visibleTabs are the tabs of the tab line: Sessions, Hosts when the
+// inventory has hosts and Flows when there are flows (each also while it
+// is the active tab).
+func visibleTabs(s rpc.Snapshot, active string) []string {
+	tabs := []string{rpc.TabSessions}
+	if len(s.Hosts) > 0 || active == rpc.TabHosts {
+		tabs = append(tabs, rpc.TabHosts)
 	}
+	if len(s.Flows) > 0 || active == rpc.TabFlows {
+		tabs = append(tabs, rpc.TabFlows)
+	}
+	return tabs
+}
+
+// nextTab is the tab dir steps from cur in the tab line. With only the
+// Sessions tab drawn, Tab still visits the (empty) Hosts and Flows tabs,
+// which say how to fill them.
+func nextTab(s rpc.Snapshot, cur string, dir int) string {
+	tabs := visibleTabs(s, cur)
+	if len(tabs) == 1 {
+		tabs = []string{rpc.TabSessions, rpc.TabHosts, rpc.TabFlows}
+	}
+	i := max(slices.Index(tabs, cur), 0)
+	n := len(tabs)
+	return tabs[((i+dir)%n+n)%n]
+}
+
+// tabName is a tab's footer hint label.
+func tabName(tab string) string {
+	switch tab {
+	case rpc.TabHosts:
+		return "hosts"
+	case rpc.TabFlows:
+		return "flows"
+	}
+	return "sessions"
 }
 
 // fold folds (on true) or unfolds a group, leaving the cursor on its
@@ -237,8 +275,10 @@ func (m *model) hostKey(k tea.KeyPressMsg) tea.Cmd {
 		m.hostStepTo(false)
 	case "G", "end":
 		m.hostStepTo(true)
-	case "tab", "shift+tab":
-		m.setTab(rpc.TabSessions)
+	case "tab":
+		m.cycleTab(1)
+	case "shift+tab":
+		m.cycleTab(-1)
 	case "/":
 		m.editing = true
 		m.filter.CursorEnd()
@@ -255,6 +295,8 @@ func (m *model) hostKey(k tea.KeyPressMsg) tea.Cmd {
 		return m.pop.open(popupHelp())
 	case "n":
 		return m.pop.open(popupNew())
+	case "N":
+		return m.pop.open(popupFlowNew())
 	case "r":
 		return tea.Batch(m.call(rpc.MethodHostsRefresh, nil), m.setFlash("probing…"))
 	case "enter":
@@ -384,14 +426,28 @@ func (p painter) tabLine(s rpc.Snapshot, tab string) (string, []hit) {
 	}
 	type part struct {
 		tab, label, count string
+		alert             bool // the count in the needs-input colour
 	}
 	hostsCount := fmt.Sprintf("%d/%d", up, total)
 	if n := openSSH(s); n > 0 {
 		hostsCount += fmt.Sprintf(" %s %d ssh", p.ic.Dot, n)
 	}
-	parts := []part{
-		{rpc.TabSessions, "Sessions", strconv.Itoa(len(s.Sessions))},
-		{rpc.TabHosts, "Hosts", hostsCount},
+	var parts []part
+	for _, t := range visibleTabs(s, tab) {
+		switch t {
+		case rpc.TabSessions:
+			parts = append(parts, part{tab: t, label: "Sessions", count: strconv.Itoa(len(s.Sessions))})
+		case rpc.TabHosts:
+			parts = append(parts, part{tab: t, label: "Hosts", count: hostsCount})
+		case rpc.TabFlows:
+			// Flows: how many there are, "!" when one waits for approval.
+			pt := part{tab: t, label: "Flows", count: strconv.Itoa(len(s.Flows))}
+			if flowAlerts(s) > 0 {
+				pt.count += "!"
+				pt.alert = true
+			}
+			parts = append(parts, pt)
+		}
 	}
 	full := 1
 	for _, pt := range parts {
@@ -414,7 +470,11 @@ func (p painter) tabLine(s rpc.Snapshot, tab string) (string, []hit) {
 		w := textWidth(pt.label)
 		segs = append(segs, seg{text: pt.label, fg: col, bold: active, ul: active})
 		if withCounts {
-			segs = append(segs, seg{text: " " + pt.count, fg: p.th.Muted})
+			countCol := p.th.Muted
+			if pt.alert {
+				countCol = p.pulse()
+			}
+			segs = append(segs, seg{text: " " + pt.count, fg: countCol})
 			w += 1 + textWidth(pt.count)
 		}
 		hits = append(hits, hit{x0: x, x1: x + w, session: -1, tab: pt.tab})
@@ -714,10 +774,11 @@ func hostsErrText(msg string) string {
 
 // hostsFooter is the key hints of the Hosts tab.
 func (p painter) hostsFooter(s rpc.Snapshot, flash string, editing bool, r hostRow, haveRow bool) []string {
-	hints := []hint{{"enter", "ssh"}, {"x", "exec"}, {"/", "filter"}, {"tab", "sessions"}, {"r", "probe"},
+	next := tabName(nextTab(s, rpc.TabHosts, 1))
+	hints := []hint{{"enter", "ssh"}, {"x", "exec"}, {"/", "filter"}, {"tab", next}, {"r", "probe"},
 		{"c", "close ssh"}, {"?", "keys"}, {"q", "back"}}
 	if haveRow && r.host < 0 {
-		hints = []hint{{"enter", "fold"}, {"x", "exec group"}, {"/", "filter"}, {"tab", "sessions"}, {"r", "probe"},
+		hints = []hint{{"enter", "fold"}, {"x", "exec group"}, {"/", "filter"}, {"tab", next}, {"r", "probe"},
 			{"?", "keys"}, {"q", "back"}}
 	}
 	switch {
@@ -726,7 +787,7 @@ func (p painter) hostsFooter(s rpc.Snapshot, flash string, editing bool, r hostR
 	case s.Focus == rpc.FocusSlot:
 		hints = globalHints(s)
 	case !haveRow:
-		hints = []hint{{"tab", "sessions"}, {"r", "reload"}, {"?", "keys"}, {"q", "back"}}
+		hints = []hint{{"tab", next}, {"r", "reload"}, {"?", "keys"}, {"q", "back"}}
 	}
 	return p.footerWith(flash, hints)
 }

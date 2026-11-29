@@ -113,7 +113,8 @@ var fixedSections = []Section{
 		row("select / show (double-click) / scroll", "click", "wheel"),
 		row("Hangul jamo act as their Latin key", "ㅓ=j"),
 		row("in Hangul mode Shift+j/k/g give ㅓ/ㅏ/ㅎ (= j/k/g) again: use these", "S-↓", "S-↑", "End"),
-		row("Sessions / Hosts tab", "Tab"),
+		row("next / previous tab: Sessions, Hosts, Flows", "Tab", "S-Tab"),
+		row("new flow (goal, folder, max-par, in-place, model)", "N"),
 	}},
 	{Title: "Hosts tab", Rows: []Row{
 		row("open the host's SSH window (a group: fold / unfold)", "Enter"),
@@ -125,6 +126,18 @@ var fixedSections = []Section{
 		row("● up · ● down · ● unknown or via proxy; ▣ linux · ⇄ switch · ! critical", "●"),
 		row("SSH window: ▸ connected · ◦ waiting at its reconnect prompt", "▸", "◦"),
 		row("SSH window prompt: reconnect / close the window", "Enter", "q"),
+	}},
+	{Title: "Flows tab", Rows: []Row{
+		row("follow the flow: live tasks and the selected task's log", "Enter"),
+		row("approve the task's denied calls (shows the rules first)", "a"),
+		row("cancel the flow (asks first; resume it later)", "c"),
+		row("resume a failed, cancelled or waiting flow", "R"),
+		row("promote the task's worker to an interactive session", "P"),
+		row("new flow", "N"),
+		row("fold / unfold the flow's tasks", "Space", "h", "l"),
+		row("filter by goal, id, folder or task", "/"),
+		row("▰▰▱▱▱ tasks done · ! waits for approval · ×2 retried after review", "▰"),
+		row("follow view: select a task / close", "j", "k", "q"),
 	}},
 	{Title: "Popups", Rows: []Row{
 		row("close / cancel", "Esc", "C-c"),

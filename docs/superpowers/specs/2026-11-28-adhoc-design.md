@@ -256,7 +256,7 @@ adhoc 작업물(worktree, 스크래치)은 **`~/.claude` 아래에 두지 않는
   모든 모드(bypass 포함)에서 **PreToolUse hook의 deny 규칙**(파괴적 명령 패턴, 원격 대상 위험 명령)은 항상 적용.
   `permission_denials`는 Flows 탭에 "승인 필요"로 표시하고, 키 하나로 규칙을 추가해 해당 작업만 재실행.
 - **worktree와 통합** **[결정: Claude — 빌더 체크 Q5]**: 계획 단계에서 작업마다 `kind: read|write`를 지정.
-  read 작업은 기준 checkout에서 병렬. write 작업은 작업별 worktree(브랜치 `adhoc/flow-<id>/<task>`)에서 병렬 실행 후
+  read 작업은 기준 checkout에서 병렬. write 작업은 작업별 worktree(브랜치 `adhoc/flow-<id>-<task>`; git은 `adhoc/flow-<id>` 브랜치 아래에 다른 브랜치를 둘 수 없음)에서 병렬 실행 후
   **integrate 단계**가 flow 브랜치로 순차 병합(충돌 시 integrator worker가 해결), 그 다음 verify를 통합 결과에 대해 실행.
   `--in-place`면 write 작업을 기준 checkout에서 순차 실행.
 

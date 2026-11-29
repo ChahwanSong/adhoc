@@ -360,6 +360,10 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams, wt *newWorktre
 	if err := d.checkClaude(); err != nil {
 		return rpc.NewResult{}, err
 	}
+	claudeID, err := d.resumeTarget(p, wt)
+	if err != nil {
+		return rpc.NewResult{}, err
+	}
 	profName := d.profileName(p.Profile)
 	prof := d.cfg.Profile(profName)
 	order, err := d.st.NextSortOrder(ctx)
@@ -367,9 +371,12 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams, wt *newWorktre
 		return rpc.NewResult{}, err
 	}
 	id := uuid.NewString()
+	if claudeID == "" {
+		claudeID = id
+	}
 	now := time.Now()
 	rec := &store.Session{
-		ID: id, ClaudeSessionID: id, Name: name, Cwd: cwd,
+		ID: id, ClaudeSessionID: claudeID, Name: name, Cwd: cwd,
 		Profile: profName, Model: prof.Model, PermissionMode: prof.PermissionMode, Orchestrate: prof.Orchestrate,
 		MaxSubagents: prof.SubagentLimit(), DesiredState: store.DesiredRunning, Status: string(status.Starting),
 		SortOrder: order, LaunchCount: 1, CreatedAt: now, LastActiveAt: now,
@@ -404,6 +411,33 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams, wt *newWorktre
 		d.log.Printf("show new session %s: %v", short(id), err)
 	}
 	return rpc.NewResult{ID: id, Worktree: rec.Worktree, Branch: rec.Branch}, nil
+}
+
+// resumeTarget validates session.new's Resume (v0.8 flow promote): the
+// claude session id the new session continues, "" for a new
+// conversation. Its transcript must exist (launchSpec then starts claude
+// with --resume), and no session may hold it already: two claude
+// processes on one conversation would interleave their writes.
+func (d *Daemon) resumeTarget(p rpc.NewParams, wt *newWorktree) (string, error) {
+	id := strings.TrimSpace(p.Resume)
+	if id == "" {
+		return "", nil
+	}
+	if wt != nil {
+		return "", errors.New("a resumed conversation cannot start in a new worktree")
+	}
+	if u, err := uuid.Parse(id); err != nil || u.String() != id {
+		return "", fmt.Errorf("invalid claude session id %q", id)
+	}
+	for _, s := range d.sessions {
+		if s.rec.ClaudeSessionID == id {
+			return "", fmt.Errorf("conversation %s is already open as session %q", short(id), s.rec.Name)
+		}
+	}
+	if _, ok := claude.FindTranscript(d.p.ClaudeHome, id); !ok {
+		return "", fmt.Errorf("no conversation %s to resume (claude kept no transcript of it)", id)
+	}
+	return id, nil
 }
 
 // checkClaude fails early when the claude binary cannot be found on the

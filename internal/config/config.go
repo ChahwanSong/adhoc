@@ -56,6 +56,12 @@ type Config struct {
 	Git           GitConfig           `toml:"git"`
 	Guard         Guard               `toml:"guard"`
 	Remote        Remote              `toml:"remote"`
+	// Roles are the flow engine's per-role permission profiles
+	// ([roles.<role>], spec §6.6(b) builder-check Q2), keyed by the bare
+	// role name ("implementer"). Default() fills every built-in role; a
+	// file table is merged onto the default of the same name.
+	Roles map[string]Role `toml:"roles"`
+	Flow  FlowConfig      `toml:"flow"`
 	// Keys overrides global key bindings: action name (lower case, e.g.
 	// "next", "palette", "jump1") -> tmux key names separated by spaces
 	// ("M-l", "M-/ M-?"; "" or "none" unbinds). In the file a value may
@@ -100,6 +106,132 @@ func (p Profile) SubagentLimit() int {
 	}
 	return DefaultMaxSubagents
 }
+
+// Role is a flow worker's permission profile: the --permission-mode it
+// runs with, the --allowedTools rules it gets and the --disallowedTools
+// rules that hold whatever the mode (spec §6.6(b) Q2). The PreToolUse
+// guard hook's deny rules apply on top in every mode.
+type Role struct {
+	// Mode is the claude permission mode ("default", "acceptEdits",
+	// "dontAsk", "plan", "bypassPermissions"); "" means "default".
+	Mode string `toml:"mode"`
+	// Allow are permission rules passed as --allowedTools, e.g.
+	// "Bash(go test *)".
+	Allow []string `toml:"allow"`
+	// Deny are permission rules passed as --disallowedTools: a denied
+	// tool is unavailable to the worker even with --yolo
+	// (bypassPermissions) or an allow rule from the project's or the
+	// user's settings.
+	Deny []string `toml:"deny"`
+}
+
+// Permission modes.
+const (
+	ModeDefault     = "default"
+	ModePlan        = "plan"
+	ModeAcceptEdits = "acceptEdits"
+	ModeDontAsk     = "dontAsk"
+	ModeBypass      = "bypassPermissions"
+)
+
+// ValidMode reports whether m is a claude permission mode.
+func ValidMode(m string) bool {
+	switch m {
+	case ModeDefault, ModePlan, ModeAcceptEdits, ModeDontAsk, ModeBypass:
+		return true
+	}
+	return false
+}
+
+// DefaultRoleAllow is the allow list of the default editing roles
+// (implementer, tester, reporter, git-steward). The test and build
+// commands run the repository's own code (a Makefile, a test file, a
+// package.json script the worker may have edited); the guard hook denies
+// their options that run another program (go test -exec, go build
+// -toolexec). The git rules match the plain read-only forms only: `git
+// diff*` would also match git difftool and git diff --output=<file>.
+var DefaultRoleAllow = []string{
+	"Bash(go test *)", "Bash(go build *)", "Bash(make *)", "Bash(npm test *)",
+	"Bash(pytest *)", "Bash(git status)", "Bash(git status *)", "Bash(git diff)", "Bash(git diff *)",
+}
+
+// ReadOnlyAllow and ReadOnlyDeny make the profile of the default
+// read-only roles: the file reading tools run without asking, editing
+// tools and the shell are not available at all. (Permission mode "plan"
+// is not used: in -p it neither blocks Bash nor keeps --model, and it
+// writes plan files under ~/.claude/plans.)
+var (
+	ReadOnlyAllow = []string{"Read", "Grep", "Glob"}
+	ReadOnlyDeny  = []string{"Edit", "Write", "NotebookEdit", "Bash"}
+)
+
+// DefaultRoles returns the built-in role profiles (plan v0.8 Global
+// Constraints, with spec §6.6(b) Q2): planner, explorer, reviewer and
+// researcher are read-only (mode default, ReadOnlyAllow, ReadOnlyDeny);
+// remote-ops is read-only too but may ask for shell commands (its tasks
+// are skipped unless a flow allows remote work, and the guard hook denies
+// remote commands in flows); implementer, tester, reporter and
+// git-steward get acceptEdits plus DefaultRoleAllow. Each call returns a
+// fresh map and fresh slices.
+func DefaultRoles() map[string]Role {
+	roles := map[string]Role{}
+	for _, r := range []string{"planner", "explorer", "reviewer", "researcher"} {
+		roles[r] = Role{Mode: ModeDefault, Allow: clone(ReadOnlyAllow), Deny: clone(ReadOnlyDeny)}
+	}
+	roles["remote-ops"] = Role{Mode: ModeDefault, Allow: clone(ReadOnlyAllow), Deny: []string{"Edit", "Write", "NotebookEdit"}}
+	for _, r := range []string{"implementer", "tester", "reporter", "git-steward"} {
+		roles[r] = Role{Mode: ModeAcceptEdits, Allow: clone(DefaultRoleAllow)}
+	}
+	return roles
+}
+
+func clone(s []string) []string { return append([]string(nil), s...) }
+
+// CheckRule reports why a permission rule cannot be passed to claude as
+// one --allowedTools/--disallowedTools argument: empty, a control
+// character, or a leading '-' (claude would read it as an option).
+func CheckRule(r string) error {
+	if strings.TrimSpace(r) == "" {
+		return errors.New("empty permission rule")
+	}
+	if strings.ContainsFunc(r, func(c rune) bool { return c < 0x20 || c == 0x7f || (c >= 0x80 && c < 0xa0) }) {
+		return fmt.Errorf("permission rule %q contains control characters", r)
+	}
+	if strings.HasPrefix(strings.TrimSpace(r), "-") {
+		return fmt.Errorf("permission rule %q starts with '-'", r)
+	}
+	return nil
+}
+
+// DefaultFlowMaxPar is flow.max_par's default: the most workers one flow
+// runs at once.
+const DefaultFlowMaxPar = 4
+
+// FlowConfig configures the flow engine (v0.8).
+type FlowConfig struct {
+	// MaxPar is the most workers one flow runs at once (`adhoc flow new
+	// --max-par` overrides it); Load turns <= 0 into DefaultFlowMaxPar.
+	MaxPar int `toml:"max_par"`
+	// Model is the default --model of the planner and the workers ("" =
+	// claude's own default).
+	Model string `toml:"model"`
+	// MCP is the MCP servers flow workers get: "none" (the default:
+	// --strict-mcp-config, no MCP server), "inherit" (the user's and the
+	// project's MCP configuration) or the path of an MCP JSON file
+	// (--mcp-config <path> --strict-mcp-config).
+	MCP string `toml:"mcp"`
+	// Verify is a shell command (e.g. "go test ./...") the runner runs in
+	// the flow worktree after each integrate: its result goes to the
+	// reviewers and the summary, and a flow whose last check failed ends
+	// failed. "" = none.
+	Verify string `toml:"verify"`
+}
+
+// Flow MCP settings (FlowConfig.MCP).
+const (
+	FlowMCPNone    = "none"
+	FlowMCPInherit = "inherit"
+)
 
 // OrchestrationConfig configures the in-session orchestration protocol
 // (spec §6.6(a)).
@@ -193,6 +325,8 @@ func Default() Config {
 		UI:            UIConfig{Theme: "tokyonight", Icons: "unicode", SidebarWidth: 34},
 		Notify:        NotifyConfig{Bell: true},
 		Orchestration: OrchestrationConfig{MaxParallel: DefaultMaxParallel},
+		Roles:         DefaultRoles(),
+		Flow:          FlowConfig{MaxPar: DefaultFlowMaxPar, MCP: FlowMCPNone},
 	}
 }
 
@@ -208,6 +342,8 @@ type fileConfig struct {
 	Git           GitConfig                 `toml:"git"`
 	Guard         Guard                     `toml:"guard"`
 	Remote        Remote                    `toml:"remote"`
+	Roles         map[string]toml.Primitive `toml:"roles"`
+	Flow          FlowConfig                `toml:"flow"`
 	Keys          map[string]any            `toml:"keys"`
 }
 
@@ -224,7 +360,7 @@ func Load(path string) (Config, error) {
 		return cfg, fmt.Errorf("config: %w", err)
 	}
 
-	fc := fileConfig{Claude: cfg.Claude, UI: cfg.UI, Notify: cfg.Notify, Env: cfg.Env, Orchestration: cfg.Orchestration}
+	fc := fileConfig{Claude: cfg.Claude, UI: cfg.UI, Notify: cfg.Notify, Env: cfg.Env, Orchestration: cfg.Orchestration, Flow: cfg.Flow}
 	md, err := toml.Decode(string(data), &fc)
 	if err != nil {
 		return Default(), fmt.Errorf("config %s: %w", path, err)
@@ -242,10 +378,42 @@ func Load(path string) (Config, error) {
 		}
 		cfg.Profiles[name] = p
 	}
+	cfg.Flow = fc.Flow
+	var mcpWarn []string
+	if m := strings.TrimSpace(cfg.Flow.MCP); m != "" && m != FlowMCPNone && m != FlowMCPInherit {
+		// Like protocol_file: relative to the config file's directory.
+		cfg.Flow.MCP = resolvePath(m, filepath.Dir(path))
+		if _, err := os.Stat(cfg.Flow.MCP); err != nil {
+			mcpWarn = append(mcpWarn, fmt.Sprintf("flow.mcp: %v (every flow worker would fail to start)", err))
+		}
+	}
+	for name, prim := range fc.Roles {
+		key := strings.TrimPrefix(strings.TrimSpace(name), "adhoc:")
+		r := cfg.Roles[key]
+		var fr struct {
+			Mode  *string   `toml:"mode"`
+			Allow *[]string `toml:"allow"`
+			Deny  *[]string `toml:"deny"`
+		}
+		if err := md.PrimitiveDecode(prim, &fr); err != nil {
+			return Default(), fmt.Errorf("config %s: roles %q: %w", path, name, err)
+		}
+		if fr.Mode != nil {
+			r.Mode = strings.TrimSpace(*fr.Mode)
+		}
+		if fr.Allow != nil {
+			r.Allow = *fr.Allow
+		}
+		if fr.Deny != nil {
+			r.Deny = *fr.Deny
+		}
+		cfg.Roles[key] = r
+	}
 	cfg.Keys, cfg.Warnings = decodeKeys(fc.Keys)
 	cfg.Warnings = append(cfg.Warnings, cfg.Guard.normalize()...)
 	cfg.Warnings = append(cfg.Warnings, cfg.Remote.normalize()...)
-	cfg.normalize()
+	cfg.Warnings = append(cfg.Warnings, cfg.normalize()...)
+	cfg.Warnings = append(cfg.Warnings, mcpWarn...)
 	return cfg, nil
 }
 
@@ -289,7 +457,7 @@ func decodeKeys(raw map[string]any) (map[string]string, []string) {
 	return keys, warnings
 }
 
-func (c *Config) normalize() {
+func (c *Config) normalize() (warnings []string) {
 	d := Default()
 	if c.Claude.Binary == "" {
 		c.Claude.Binary = d.Claude.Binary
@@ -319,6 +487,62 @@ func (c *Config) normalize() {
 	if c.Orchestration.MaxParallel <= 0 {
 		c.Orchestration.MaxParallel = d.Orchestration.MaxParallel
 	}
+	if c.Flow.MaxPar <= 0 {
+		c.Flow.MaxPar = d.Flow.MaxPar
+	}
+	c.Flow.Model = strings.TrimSpace(c.Flow.Model)
+	if strings.HasPrefix(c.Flow.Model, "-") {
+		warnings = append(warnings, fmt.Sprintf("flow.model %q starts with '-'; ignored", c.Flow.Model))
+		c.Flow.Model = ""
+	}
+	switch m := strings.TrimSpace(c.Flow.MCP); m {
+	case "":
+		c.Flow.MCP = d.Flow.MCP
+	case FlowMCPNone, FlowMCPInherit:
+		c.Flow.MCP = m
+	default:
+		c.Flow.MCP = resolvePath(m, "/")
+	}
+	c.Flow.Verify = strings.TrimSpace(c.Flow.Verify)
+	if c.Roles == nil {
+		c.Roles = d.Roles
+	}
+	for name, r := range c.Roles {
+		def, builtin := d.Roles[name]
+		if r.Mode == "" {
+			r.Mode = ModeDefault
+		}
+		if !ValidMode(r.Mode) {
+			fallback := ModeDefault
+			if builtin {
+				fallback = def.Mode
+			}
+			warnings = append(warnings, fmt.Sprintf("roles.%s: unknown permission mode %q (want default, acceptEdits, dontAsk, plan or bypassPermissions); using %q",
+				name, r.Mode, fallback))
+			r.Mode = fallback
+		}
+		r.Allow = cleanRules(&warnings, "roles."+name+".allow", r.Allow)
+		r.Deny = cleanRules(&warnings, "roles."+name+".deny", r.Deny)
+		c.Roles[name] = r
+	}
+	return warnings
+}
+
+// cleanRules trims permission rules and drops empty and unusable ones
+// (CheckRule), with a warning for the unusable ones.
+func cleanRules(warnings *[]string, where string, rules []string) []string {
+	var out []string
+	for _, a := range rules {
+		if a = strings.TrimSpace(a); a == "" {
+			continue
+		}
+		if err := CheckRule(a); err != nil {
+			*warnings = append(*warnings, fmt.Sprintf("%s: %v; ignored", where, err))
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // resolvePath makes a configured file path absolute: "~" and "~/..." are

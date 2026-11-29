@@ -32,9 +32,14 @@ type Paths struct {
 	DBFile     string // <StateDir>/adhoc.db
 	LogDir     string // <StateDir>/logs
 	SpoolFile  string // <StateDir>/spool.jsonl
-	CtlSocket  string // <RuntimeDir>/ctl.sock (daemon RPC socket)
-	PluginDir  string // <DataDir>/plugin
-	TmuxConf   string // <DataDir>/tmux.conf
+	// FlowsDir holds one directory per flow (worker logs, report, runner
+	// and journal locks); FlowSlotsDir the flock'ed worker slots shared
+	// by every flow runner (v0.8).
+	FlowsDir     string // <StateDir>/flows
+	FlowSlotsDir string // <StateDir>/flow-slots
+	CtlSocket    string // <RuntimeDir>/ctl.sock (daemon RPC socket)
+	PluginDir    string // <DataDir>/plugin
+	TmuxConf     string // <DataDir>/tmux.conf
 
 	// Socket is the tmux socket name passed to `tmux -L` ($ADHOC_SOCKET or "adhoc").
 	Socket string
@@ -104,6 +109,8 @@ func Resolve(getenv func(string) string) (Paths, error) {
 	p.DBFile = filepath.Join(p.StateDir, "adhoc.db")
 	p.LogDir = filepath.Join(p.StateDir, "logs")
 	p.SpoolFile = filepath.Join(p.StateDir, "spool.jsonl")
+	p.FlowsDir = filepath.Join(p.StateDir, "flows")
+	p.FlowSlotsDir = filepath.Join(p.StateDir, "flow-slots")
 	p.CtlSocket = filepath.Join(p.RuntimeDir, "ctl.sock")
 	p.PluginDir = filepath.Join(p.DataDir, "plugin")
 	p.TmuxConf = filepath.Join(p.DataDir, "tmux.conf")

@@ -87,6 +87,9 @@ func stubMain(args []string) int {
 	case "ssh-loop":
 		// SSH windows run the real ssh-loop (v0.7); ssh is a fake on PATH.
 		return sshloop.Main(args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)
+	case "flow":
+		// Flow windows (v0.8) run a stand-in runner (flows_test.go).
+		return flowStubMain(args[1:])
 	case "hook-tmux":
 		if len(args) != 5 || args[1] != "died" {
 			return 2

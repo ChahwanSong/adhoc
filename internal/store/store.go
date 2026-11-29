@@ -1,5 +1,6 @@
 // Package store persists adhoc sessions and small key/value state in SQLite
-// (modernc.org/sqlite, pure Go). Only the daemon writes to it.
+// (modernc.org/sqlite, pure Go). The daemon writes sessions, events and kv;
+// a flow runner process writes its own flow journal rows (flows.go).
 package store
 
 import (
@@ -122,6 +123,44 @@ var migrations = []string{
 	// v0.6: the session's isolated git worktree and its branch.
 	`ALTER TABLE sessions ADD COLUMN worktree TEXT NOT NULL DEFAULT '';
 	ALTER TABLE sessions ADD COLUMN branch TEXT NOT NULL DEFAULT '';`,
+	// v0.8: flow engine journal (see flows.go).
+	`CREATE TABLE flows (
+		id           TEXT PRIMARY KEY,
+		goal         TEXT NOT NULL DEFAULT '',
+		cwd          TEXT NOT NULL DEFAULT '',
+		base_branch  TEXT NOT NULL DEFAULT '',
+		state        TEXT NOT NULL DEFAULT 'pending',
+		created_at   INTEGER NOT NULL DEFAULT 0, -- Unix ms
+		updated_at   INTEGER NOT NULL DEFAULT 0,
+		options_json TEXT NOT NULL DEFAULT '{}',
+		notes        TEXT NOT NULL DEFAULT '',
+		summary      TEXT NOT NULL DEFAULT '',
+		error        TEXT NOT NULL DEFAULT '',
+		base_commit  TEXT NOT NULL DEFAULT '',
+		branch       TEXT NOT NULL DEFAULT '',
+		worktree     TEXT NOT NULL DEFAULT ''
+	);
+	CREATE TABLE flow_tasks (
+		flow_id      TEXT NOT NULL REFERENCES flows (id) ON DELETE CASCADE,
+		id           TEXT NOT NULL,
+		seq          INTEGER NOT NULL DEFAULT 0,
+		title        TEXT NOT NULL DEFAULT '',
+		role         TEXT NOT NULL DEFAULT '',
+		kind         TEXT NOT NULL DEFAULT '',
+		deps_json    TEXT NOT NULL DEFAULT '[]',
+		brief        TEXT NOT NULL DEFAULT '',
+		acceptance   TEXT NOT NULL DEFAULT '',
+		files_json   TEXT NOT NULL DEFAULT '[]',
+		state        TEXT NOT NULL DEFAULT 'pending',
+		attempt      INTEGER NOT NULL DEFAULT 0,
+		session_uuid TEXT NOT NULL DEFAULT '',
+		worktree     TEXT NOT NULL DEFAULT '',
+		branch       TEXT NOT NULL DEFAULT '',
+		started_at   INTEGER NOT NULL DEFAULT 0,
+		ended_at     INTEGER NOT NULL DEFAULT 0,
+		result_json  TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (flow_id, id)
+	);`,
 }
 
 // sessionCols is the column order shared by insert, update and scan.

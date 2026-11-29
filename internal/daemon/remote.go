@@ -377,9 +377,13 @@ func (d *Daemon) focusTab(ctx context.Context, target string) error {
 	if err := d.setFocus(ctx, rpc.FocusSidebar); err != nil {
 		return err
 	}
-	d.tab = rpc.TabSessions
-	if target == rpc.FocusHosts {
+	switch target {
+	case rpc.FocusHosts:
 		d.tab = rpc.TabHosts
+	case rpc.FocusFlows:
+		d.tab = rpc.TabFlows
+	default:
+		d.tab = rpc.TabSessions
 	}
 	d.tabSeq++
 	return nil

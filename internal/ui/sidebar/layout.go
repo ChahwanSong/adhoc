@@ -798,9 +798,9 @@ func (p painter) footer(s rpc.Snapshot, flash string, editing bool, marked int) 
 	hints := []hint{{"enter", "show"}, {"/", "filter"}, {"?", "keys"}, {"n", "new"}, {"x", "kill"}, {"p", "pin"},
 		{"r", "rename"}, {"o", "group"}, {"J/K", "move"}, {"space", "mark"}, {"w", "grid"}, {"R", "resume"},
 		{"g", "git"}, {"l", "events"}, {"q", "back"}}
-	if len(s.Hosts) > 0 {
-		// v0.7: Tab switches to the Hosts tab.
-		hints = slices.Insert(hints, 3, hint{"tab", "hosts"})
+	if len(visibleTabs(s, rpc.TabSessions)) > 1 {
+		// v0.7/v0.8: Tab switches to the next tab (Hosts, Flows).
+		hints = slices.Insert(hints, 3, hint{"tab", tabName(nextTab(s, rpc.TabSessions, 1))})
 	}
 	switch {
 	case editing:
@@ -812,8 +812,8 @@ func (p painter) footer(s rpc.Snapshot, flash string, editing bool, marked int) 
 	case len(s.Sessions) == 0:
 		// Nothing to show, filter or kill yet.
 		hints = []hint{{"n", "new"}, {"?", "keys"}, {"q", "back"}}
-		if len(s.Hosts) > 0 {
-			hints = slices.Insert(hints, 1, hint{"tab", "hosts"})
+		if len(visibleTabs(s, rpc.TabSessions)) > 1 {
+			hints = slices.Insert(hints, 1, hint{"tab", tabName(nextTab(s, rpc.TabSessions, 1))})
 		}
 	}
 	return p.footerWith(flash, hints)

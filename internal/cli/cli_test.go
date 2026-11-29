@@ -52,6 +52,8 @@ func (f *fakeDaemon) Handle(_ context.Context, method string, params json.RawMes
 		return rpc.EventsResult{Events: f.events}, nil
 	case rpc.MethodSessionKill:
 		return f.kill, nil
+	case rpc.MethodFlowStart:
+		return rpc.FlowStartResult{Window: "@9", Started: true}, nil
 	}
 	return nil, nil
 }
