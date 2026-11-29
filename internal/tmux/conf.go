@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -14,12 +16,16 @@ var confTemplate string
 
 var confTmpl = template.Must(template.New("tmux.conf").Parse(confTemplate))
 
-// ConfData is the input of RenderConf.
+// ConfData is the input of RenderConf and RenderStyles.
 type ConfData struct {
 	AdhocBin     string // absolute path of the adhoc binary used in hooks/bindings
 	SidebarWidth int
 	Colors       ConfColors
 	Bindings     []Binding
+	// PrevKeys are the keys the running server's last conf bound
+	// (OptKeys; nil for a new server). RenderConf unbinds them, and every
+	// default key adhoc could have bound, before binding Bindings.
+	PrevKeys []string
 }
 
 // ConfColors are the theme colours used by the tmux.conf template (status
@@ -43,28 +49,33 @@ type ConfColors struct {
 }
 
 // Binding is one root-table key binding: `bind -n <Key> <Command>`.
-// Command is inserted verbatim (already tmux-quoted).
+// Command is inserted verbatim (already tmux-quoted); Key is quoted for the
+// config file as needed (e.g. M-; or M-#).
 type Binding struct {
 	Key     string // e.g. "M-j", "M-ㅓ"
 	Command string // e.g. "run-shell -b '/path/adhoc nav next'"
+	Action  string // Actions name, e.g. "next"; "" for a hand-made binding
+	Alias   bool   // the automatic Hangul duplicate of another binding's key
 }
 
-// forbiddenKeys must never be bound: claude uses Alt+Enter for newline, and
-// M-[ / M-] start escape sequences.
-var forbiddenKeys = map[string]bool{"M-Enter": true, "M-[": true, "M-]": true}
-
-// confView is what conf.tmpl sees: ConfData with colours defaulted and the
-// shell-quoted binary path.
+// confView is what conf.tmpl sees: ConfData with colours defaulted, the
+// shell-quoted binary path, config-quoted keys and the resume key hint.
 type confView struct {
 	Bin          string
 	SidebarWidth int
 	C            ConfColors
 	Bindings     []Binding
+	ResumeHint   string // " - press M-r to resume", "" when resume is unbound
+	// GridHint is the status-line hint while the grid is up ("M-w
+	// leave"), "" when the grid action is unbound.
+	GridHint string
+	Unbind   []string // config-quoted keys to unbind before binding
+	KeyList  string   // config-quoted OptKeys value: the keys bound
 }
 
 // RenderConf renders the generated tmux.conf: every option from spec §6.1,
-// theme lines, the pane-died hook and d.Bindings. It never emits
-// `set -g window-size`.
+// the theme lines (see RenderStyles), the pane-died hook and d.Bindings. It
+// never emits `set -g window-size`.
 func RenderConf(d ConfData) (string, error) {
 	if d.AdhocBin == "" {
 		return "", errors.New("tmux conf: AdhocBin is empty")
@@ -72,13 +83,63 @@ func RenderConf(d ConfData) (string, error) {
 	if err := checkBin(d.AdhocBin); err != nil {
 		return "", err
 	}
+	v, err := newConfView(d)
+	if err != nil {
+		return "", err
+	}
+	v.Bin = shellWord(d.AdhocBin)
+	out, err := execConf("", v)
+	if err != nil {
+		return "", err
+	}
+	if strings.Contains(out, "set -g window-size") {
+		// Guard against a template edit reintroducing the 3.4 crash.
+		return "", errors.New("tmux conf: refusing to emit set -g window-size")
+	}
+	return out, nil
+}
+
+// RenderStyles renders only the theme lines of the tmux.conf (status line,
+// messages, copy mode, pane borders, popups, menus and the exited-pane text)
+// for d.Colors. `source-file` of the result restyles a running server,
+// attached clients included, without touching other options, hooks or
+// bindings. d.Bindings supplies the resume key named in the exited-pane
+// text; AdhocBin and SidebarWidth are ignored.
+func RenderStyles(d ConfData) (string, error) {
+	v, err := newConfView(d)
+	if err != nil {
+		return "", err
+	}
+	return execConf("styles", v)
+}
+
+func newConfView(d ConfData) (confView, error) {
+	bs := make([]Binding, 0, len(d.Bindings))
+	resume, grid := "", ""
+	bound := map[string]bool{}
+	var keyList []string
 	for _, b := range d.Bindings {
-		if b.Key == "" || strings.ContainsAny(b.Key, " \t\r\n") || forbiddenKeys[b.Key] {
-			return "", fmt.Errorf("tmux conf: invalid or forbidden key %q", b.Key)
+		if b.Key == "" || strings.ContainsAny(b.Key, " \t\r\n") || ReservedKey(b.Key) != "" {
+			return confView{}, fmt.Errorf("tmux conf: invalid or forbidden key %q", b.Key)
 		}
 		if b.Command == "" || strings.ContainsAny(b.Command, "\r\n") {
-			return "", fmt.Errorf("tmux conf: invalid command for key %s", b.Key)
+			return confView{}, fmt.Errorf("tmux conf: invalid command for key %s", b.Key)
 		}
+		// The hint sits inside a single-quoted option value.
+		if b.Action == "resume" && !b.Alias && resume == "" && !strings.Contains(b.Key, "'") {
+			resume = b.Key
+		}
+		// The hint sits inside a #{?...} branch of the single-quoted
+		// status-left.
+		if b.Action == "grid" && !b.Alias && grid == "" && !strings.ContainsAny(b.Key, "',{}") {
+			grid = b.Key
+		}
+		if !bound[b.Key] {
+			bound[b.Key] = true
+			keyList = append(keyList, b.Key)
+		}
+		b.Key = confWord(b.Key)
+		bs = append(bs, b)
 	}
 	c := d.Colors
 	for _, p := range []*string{&c.Fg, &c.Muted, &c.Accent, &c.Working, &c.NeedsInput,
@@ -86,26 +147,63 @@ func RenderConf(d ConfData) (string, error) {
 		if *p == "" {
 			*p = "default"
 		}
-		if strings.ContainsAny(*p, " ,'\"#\r\n") && !isHexColour(*p) {
-			return "", fmt.Errorf("tmux conf: invalid colour %q", *p)
+		if !isHexColour(*p) && !isColourName(*p) {
+			return confView{}, fmt.Errorf("tmux conf: invalid colour %q", *p)
 		}
 	}
+	v := confView{SidebarWidth: d.SidebarWidth, C: c, Bindings: bs, KeyList: confWord(strings.Join(keyList, " "))}
+	if resume != "" {
+		v.ResumeHint = " - press " + FormatLiteral(resume) + " to resume"
+	}
+	if grid != "" {
+		v.GridHint = FormatLiteral(grid) + " leave"
+	}
+	for _, k := range unbindKeys(d.PrevKeys, bound) {
+		v.Unbind = append(v.Unbind, confWord(k))
+	}
+	return v, nil
+}
+
+// unbindKeys lists, sorted, the keys a re-sourced conf unbinds before it
+// binds its own (bound): prev (the running server's OptKeys), every
+// action's default keys and their Hangul duplicates. Keys that do not
+// parse, are reserved or are bound again are left out.
+func unbindKeys(prev []string, bound map[string]bool) []string {
+	set := map[string]bool{}
+	add := func(raw string) {
+		k, err := ParseKey(raw)
+		if err != nil || ReservedKey(k) != "" || bound[k] {
+			return
+		}
+		set[k] = true
+	}
+	for _, k := range prev {
+		add(k)
+	}
+	for _, a := range actions {
+		for _, k := range a.Keys {
+			add(k)
+			if h, ok := HangulKey(k); ok {
+				add(h)
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
+// execConf executes the whole template (name "") or one defined in it.
+func execConf(name string, v confView) (string, error) {
 	var sb strings.Builder
-	err := confTmpl.Execute(&sb, confView{
-		Bin:          shellWord(d.AdhocBin),
-		SidebarWidth: d.SidebarWidth,
-		C:            c,
-		Bindings:     d.Bindings,
-	})
+	var err error
+	if name == "" {
+		err = confTmpl.Execute(&sb, v)
+	} else {
+		err = confTmpl.ExecuteTemplate(&sb, name, v)
+	}
 	if err != nil {
 		return "", fmt.Errorf("tmux conf: %w", err)
 	}
-	out := sb.String()
-	if strings.Contains(out, "set -g window-size") {
-		// Guard against a template edit reintroducing the 3.4 crash.
-		return "", errors.New("tmux conf: refusing to emit set -g window-size")
-	}
-	return out, nil
+	return sb.String(), nil
 }
 
 func isHexColour(s string) bool {
@@ -114,6 +212,44 @@ func isHexColour(s string) bool {
 	}
 	_, err := strconv.ParseUint(s[1:], 16, 32)
 	return err == nil
+}
+
+// isColourName accepts tmux colour names such as "default", "red" or
+// "colour75": ASCII letters and digits only, so the value cannot break out
+// of a style or a #[...] format.
+func isColourName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// confWord quotes a key name for a tmux config line: bare when every ASCII
+// character in it is one the config parser takes literally, otherwise
+// single-quoted (double-quoted, with \ " $ escaped, when it contains a
+// single quote). Bare, tmux parses `M-;` as a command separator and `M-#`
+// as a comment.
+func confWord(s string) string {
+	safe := true
+	for _, r := range s {
+		if r < 0x80 && !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-+_/?.,!@%^&*=<>|:", r)) {
+			safe = false
+			break
+		}
+	}
+	switch {
+	case safe:
+		return s
+	case !strings.Contains(s, "'"):
+		return "'" + s + "'"
+	default:
+		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`).Replace(s) + `"`
+	}
 }
 
 // checkBin rejects binary paths that cannot be embedded safely inside a
@@ -150,39 +286,4 @@ func quietShell(cmd string) string {
 // runShell is a non-blocking, silent `run-shell -b '<cmd>'` binding command.
 func runShell(cmd string) string {
 	return "run-shell -b '" + quietShell(cmd) + "'"
-}
-
-// DefaultBindings returns the v0.1 root-table bindings with their Hangul
-// 2-beolsik duplicates, as `adhoc` subcommands run via run-shell -b:
-//
-//	M-j/M-ㅓ nav next        M-k/M-ㅏ nav prev       M-1..M-9 nav jump N
-//	M-u/M-ㅕ nav attention   M-s/M-ㄴ focus toggle   M-r/M-ㄱ resume (no arg = shown session)
-//	M-n/M-ㅜ display-popup -E -w 60% -h 50% -T ' new session ' '<bin> form new'
-//	M-q/M-ㅂ detach-client   M-z/M-ㅋ resize-pane -Z -t "#{@adhoc_shown}"
-//
-// adhocBin is single-quoted inside the commands, e.g.
-// "run-shell -b '<bin> nav next >/dev/null 2>&1 || true'" (the redirect
-// keeps failures out of view-mode). M-Enter, M-[ and M-] are never bound.
-//
-// tmux 3.4 does not format-expand -t, so zoom goes through `run-shell -C`,
-// which expands the format and runs the result as a tmux command.
-func DefaultBindings(adhocBin string) []Binding {
-	bin := shellWord(adhocBin)
-	pair := func(latin, hangul, cmd string) []Binding {
-		return []Binding{{Key: "M-" + latin, Command: cmd}, {Key: "M-" + hangul, Command: cmd}}
-	}
-	var bs []Binding
-	bs = append(bs, pair("j", "ㅓ", runShell(bin+" nav next"))...)
-	bs = append(bs, pair("k", "ㅏ", runShell(bin+" nav prev"))...)
-	for i := 1; i <= 9; i++ {
-		n := strconv.Itoa(i)
-		bs = append(bs, Binding{Key: "M-" + n, Command: runShell(bin + " nav jump " + n)})
-	}
-	bs = append(bs, pair("u", "ㅕ", runShell(bin+" nav attention"))...)
-	bs = append(bs, pair("s", "ㄴ", runShell(bin+" focus toggle"))...)
-	bs = append(bs, pair("n", "ㅜ", "display-popup -E -w 60% -h 50% -T ' new session ' '"+bin+" form new'")...)
-	bs = append(bs, pair("r", "ㄱ", runShell(bin+" resume"))...)
-	bs = append(bs, pair("q", "ㅂ", "detach-client")...)
-	bs = append(bs, pair("z", "ㅋ", `run-shell -C 'resize-pane -Z -t "#{`+OptShown+`}"'`)...)
-	return bs
 }

@@ -1,0 +1,63 @@
+package doctor
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ChahwanSong/adhoc/internal/tmux"
+)
+
+func TestDoctorKeysAndTheme(t *testing.T) {
+	f := newFake(false)
+	got := run(t, f.env(), false)
+	expect(t, got, "keys", LevelOK, "defaults")
+	expect(t, got, "theme", LevelOK, "tokyonight")
+
+	env := f.env()
+	env.Config.Keys = map[string]string{
+		"next":    "M-l",     // fine: M-l and M-ㅣ
+		"prev":    "M-Enter", // reserved: refused, defaults kept
+		"bogus":   "M-g",     // unknown action
+		"palette": "M-p",     // shadows Claude Code's model picker: bound
+	}
+	env.Config.Warnings = []string{"[keys] zoom: want a key name"}
+	env.Config.UI.Theme = "solarized"
+	got = run(t, env, false)
+	k := got["keys"]
+	if k.Status != LevelWarn {
+		t.Fatalf("keys = %s", describe(k))
+	}
+	for _, want := range []string{"reserved", "unknown action", "bogus", "M-p", "bound anyway", "[keys] zoom"} {
+		if !strings.Contains(k.Detail, want) {
+			t.Errorf("keys detail lacks %q: %s", want, describe(k))
+		}
+	}
+	if strings.Contains(k.Detail, "M-l") {
+		t.Errorf("a valid override is reported: %s", describe(k))
+	}
+	expect(t, got, "theme", LevelWarn, "solarized")
+
+	runtime := f.env()
+	runtime.Theme = "light"
+	expect(t, run(t, runtime, false), "theme", LevelOK, "light, chosen at runtime (config: tokyonight")
+
+	// Only a shadowing key: still a warning, with the trade-off explained.
+	env.Config.Keys = map[string]string{"palette": "M-p"}
+	env.Config.Warnings = nil
+	expect(t, run(t, env, false), "keys", LevelWarn, "take it away")
+}
+
+func TestConfigProblems(t *testing.T) {
+	f := newFake(false)
+	cfg := f.env().Config
+	if ps := ConfigProblems(cfg, nil); len(ps) != 0 {
+		t.Errorf("default config problems: %q", ps)
+	}
+	cfg.UI.Theme = "nope"
+	cfg.Warnings = []string{"w1"}
+	_, errs := tmux.Bindings(map[string]string{"zzz": "M-g"}, "adhoc")
+	ps := ConfigProblems(cfg, errs)
+	if len(ps) != 3 || ps[0] != "w1" || !strings.Contains(ps[1], "zzz") || !strings.Contains(ps[2], `"nope"`) {
+		t.Errorf("problems = %q", ps)
+	}
+}

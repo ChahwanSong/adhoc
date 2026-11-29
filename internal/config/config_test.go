@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -70,6 +71,7 @@ func TestLoadMergesFile(t *testing.T) {
 	path := writeConfig(t, `
 [ui]
 sidebar_width = 40
+group_by_status = true
 
 [profiles.fast]
 model = "haiku"
@@ -78,8 +80,11 @@ model = "haiku"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.UI.SidebarWidth != 40 {
-		t.Errorf("SidebarWidth = %d", c.UI.SidebarWidth)
+	if c.UI.SidebarWidth != 40 || !c.UI.GroupByStatus {
+		t.Errorf("UI = %+v", c.UI)
+	}
+	if Default().UI.GroupByStatus {
+		t.Error("group_by_status defaults to true")
 	}
 	d := Default()
 	if c.UI.Theme != d.UI.Theme || c.UI.Icons != d.UI.Icons || c.Claude != d.Claude || c.Notify != d.Notify {
@@ -193,6 +198,41 @@ func TestLoadRestorePolicy(t *testing.T) {
 		if c.Claude.ResumePrompt != "" {
 			t.Errorf("resume_prompt \"\" -> %q", c.Claude.ResumePrompt)
 		}
+	}
+}
+
+// TestLoadKeys covers the [keys] table: strings and string arrays are kept
+// (actions lower-cased), other types are skipped with a warning instead of
+// failing the whole file, and no table means nil (all defaults).
+func TestLoadKeys(t *testing.T) {
+	c, err := Load(writeConfig(t, `
+[ui]
+theme = " Catppuccin "
+
+[keys]
+next = "M-l"
+Help = ["M-/", " M-? "]
+grid = ""
+zoom = 3
+detach = ["M-q", 1]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"next": "M-l", "help": "M-/ M-?", "grid": ""}
+	if !reflect.DeepEqual(c.Keys, want) {
+		t.Errorf("Keys = %#v, want %#v", c.Keys, want)
+	}
+	if len(c.Warnings) != 2 || !strings.Contains(c.Warnings[0], "[keys] detach") || !strings.Contains(c.Warnings[1], "[keys] zoom") {
+		t.Errorf("Warnings = %q", c.Warnings)
+	}
+	if c.UI.Theme != "catppuccin" {
+		t.Errorf("Theme = %q, want catppuccin", c.UI.Theme)
+	}
+
+	c, err = Load(writeConfig(t, "[ui]\nicons = \"ascii\"\n"))
+	if err != nil || c.Keys != nil || c.Warnings != nil || Default().Keys != nil {
+		t.Errorf("no [keys]: Keys = %#v, Warnings = %q, err = %v", c.Keys, c.Warnings, err)
 	}
 }
 

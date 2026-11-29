@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -42,6 +43,17 @@ type Config struct {
 	UI       UIConfig           `toml:"ui"`
 	Notify   NotifyConfig       `toml:"notify"`
 	Env      EnvConfig          `toml:"env"`
+	// Keys overrides global key bindings: action name (lower case, e.g.
+	// "next", "palette", "jump1") -> tmux key names separated by spaces
+	// ("M-l", "M-/ M-?"; "" or "none" unbinds). In the file a value may
+	// also be an array of key names. tmux.Bindings validates the entries
+	// (unknown actions, reserved or malformed keys are reported, never
+	// fatal); nil means all defaults.
+	Keys map[string]string `toml:"keys"`
+
+	// Warnings lists problems in the file that were skipped instead of
+	// failing the load (e.g. a [keys] value of the wrong type).
+	Warnings []string `toml:"-"`
 }
 
 // Profile is a named set of claude launch options. Empty strings mean "omit
@@ -72,6 +84,9 @@ type UIConfig struct {
 	Theme        string `toml:"theme"`
 	Icons        string `toml:"icons"` // "unicode" | "ascii"
 	SidebarWidth int    `toml:"sidebar_width"`
+	// GroupByStatus starts the sidebar in its group-by-status view (the
+	// sidebar's 'o' key toggles it); the default is the stable order.
+	GroupByStatus bool `toml:"group_by_status"`
 }
 
 // NotifyConfig toggles notification channels.
@@ -115,6 +130,7 @@ type fileConfig struct {
 	UI       UIConfig                  `toml:"ui"`
 	Notify   NotifyConfig              `toml:"notify"`
 	Env      EnvConfig                 `toml:"env"`
+	Keys     map[string]any            `toml:"keys"`
 }
 
 // Load reads the TOML file at path over Default(). A missing file yields
@@ -143,8 +159,49 @@ func Load(path string) (Config, error) {
 		}
 		cfg.Profiles[name] = p
 	}
+	cfg.Keys, cfg.Warnings = decodeKeys(fc.Keys)
 	cfg.normalize()
 	return cfg, nil
+}
+
+// decodeKeys converts the [keys] table: string values are kept (trimmed),
+// arrays of strings are joined with spaces, and anything else is skipped
+// with a warning so one bad entry does not discard the whole file. Action
+// names are lower-cased and trimmed.
+func decodeKeys(raw map[string]any) (map[string]string, []string) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	keys := make(map[string]string, len(raw))
+	var warnings []string
+	names := make([]string, 0, len(raw))
+	for name := range raw {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		action := strings.ToLower(strings.TrimSpace(name))
+		switch v := raw[name].(type) {
+		case string:
+			keys[action] = strings.TrimSpace(v)
+		case []any:
+			parts := make([]string, 0, len(v))
+			ok := true
+			for _, e := range v {
+				s, isStr := e.(string)
+				ok = ok && isStr
+				parts = append(parts, strings.TrimSpace(s))
+			}
+			if !ok {
+				warnings = append(warnings, fmt.Sprintf("[keys] %s: array must hold key names (strings); entry ignored", name))
+				continue
+			}
+			keys[action] = strings.Join(parts, " ")
+		default:
+			warnings = append(warnings, fmt.Sprintf("[keys] %s: want a key name such as \"M-l\", got %T; entry ignored", name, v))
+		}
+	}
+	return keys, warnings
 }
 
 func (c *Config) normalize() {
@@ -167,6 +224,7 @@ func (c *Config) normalize() {
 	if c.UI.SidebarWidth < MinSidebarWidth {
 		c.UI.SidebarWidth = MinSidebarWidth
 	}
+	c.UI.Theme = strings.ToLower(strings.TrimSpace(c.UI.Theme))
 	if c.UI.Theme == "" {
 		c.UI.Theme = d.UI.Theme
 	}

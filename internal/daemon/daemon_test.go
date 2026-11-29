@@ -477,16 +477,23 @@ func (e *testEnv) starts(id string) []logLine {
 // slot label) takes from the slot.
 const borderRows = 1
 
-// checkSizes asserts the sidebar width and that every hidden session or
-// placeholder window has the slot's size.
+// checkSizes asserts the configured sidebar width and that every hidden
+// session or placeholder window has the slot's size.
 func (e *testEnv) checkSizes(wantSlotW, wantSlotH int) {
 	e.t.Helper()
-	waitFor(e.t, 5*time.Second, fmt.Sprintf("sidebar 34 and hidden windows %dx%d", wantSlotW, wantSlotH), func() bool {
+	e.checkSidebarSizes(e.cfg.UI.SidebarWidth, wantSlotW, wantSlotH)
+}
+
+// checkSidebarSizes is checkSizes with sidebar width sbW (narrowed in a
+// small window).
+func (e *testEnv) checkSidebarSizes(sbW, wantSlotW, wantSlotH int) {
+	e.t.Helper()
+	waitFor(e.t, 5*time.Second, fmt.Sprintf("sidebar %d and hidden windows %dx%d", sbW, wantSlotW, wantSlotH), func() bool {
 		panes := e.panes()
 		mainW := e.global(tmux.OptMainWindow)
 		for _, p := range panes {
 			switch {
-			case p.Role == tmux.RoleSidebar && p.Width != e.cfg.UI.SidebarWidth:
+			case p.Role == tmux.RoleSidebar && p.Width != sbW:
 				return false
 			case p.WindowID == mainW && p.Role != tmux.RoleSidebar && (p.Width != wantSlotW || p.Height != wantSlotH):
 				return false
@@ -644,10 +651,11 @@ func TestKillArchives(t *testing.T) {
 	homeA := e.homeWindow(a)
 	paneB := e.paneOf(b).ID
 
+	// Killing the shown session shows its neighbour (v0.4; before, the
+	// placeholder).
 	e.mustCall(rpc.MethodSessionKill, rpc.IDParams{ID: b}, nil)
-	ph := e.role(tmux.RolePlaceholder)
-	if e.global(tmux.OptShown) != ph.ID || ph.WindowID != e.global(tmux.OptMainWindow) {
-		t.Errorf("placeholder not back in the slot after killing the shown session")
+	if pa := e.paneOf(a); e.global(tmux.OptShown) != pa.ID || pa.WindowID != e.global(tmux.OptMainWindow) {
+		t.Errorf("neighbour a not in the slot after killing the shown session")
 	}
 	for _, p := range e.panes() {
 		if p.ID == paneB || p.SID == b {
@@ -655,11 +663,19 @@ func TestKillArchives(t *testing.T) {
 		}
 	}
 	s := e.state()
-	if _, ok := view(s, b); ok || len(s.Sessions) != 1 || s.Shown != "" {
+	if _, ok := view(s, b); ok || len(s.Sessions) != 1 || s.Shown != a {
 		t.Errorf("snapshot after kill: %+v", s)
 	}
 
+	// The last session: the placeholder comes back.
 	e.mustCall(rpc.MethodSessionKill, rpc.IDParams{ID: "a"}, nil)
+	ph := e.role(tmux.RolePlaceholder)
+	if e.global(tmux.OptShown) != ph.ID || ph.WindowID != e.global(tmux.OptMainWindow) {
+		t.Errorf("placeholder not back in the slot after killing the last session")
+	}
+	if s := e.state(); s.Shown != "" {
+		t.Errorf("shown = %q after killing every session", s.Shown)
+	}
 	for _, p := range e.panes() {
 		if p.WindowID == homeA {
 			t.Errorf("home window of a still exists")
@@ -975,14 +991,15 @@ func TestResizeSync(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, sz := range [][2]int{{150, 40}, {60, 15}, {200, 50}} {
+	// A narrow window narrows the sidebar to 35% (at least 24 cells).
+	for _, sz := range [][3]int{{150, 40, 34}, {60, 15, 24}, {80, 24, 28}, {200, 50, 34}} {
 		resize(sz[0], sz[1])
-		e.checkSizes(sz[0]-35, sz[1]-borderRows)
+		e.checkSidebarSizes(sz[2], sz[0]-sz[2]-1, sz[1]-borderRows)
 	}
 	// A slot narrower than 20 columns is not propagated.
-	resize(50, 20)
-	waitFor(t, 3*time.Second, "sidebar pinned in a 50-column window", func() bool {
-		return e.role(tmux.RoleSidebar).Width == 34 && e.paneOf(b).Width == 15
+	resize(40, 20)
+	waitFor(t, 3*time.Second, "sidebar pinned in a 40-column window", func() bool {
+		return e.role(tmux.RoleSidebar).Width == 24 && e.paneOf(b).Width == 15
 	})
 	time.Sleep(3 * tickInterval)
 	if p := e.paneOf(a); p.Width != 165 || p.Height != 50-borderRows {

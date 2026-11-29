@@ -92,7 +92,7 @@ func drive(t *testing.T, m tea.Model, keys ...string) bool {
 			switch out := cmd().(type) {
 			case tea.QuitMsg:
 				quit = true
-			case doneMsg:
+			case doneMsg, completedMsg:
 				msgs = append(msgs, out)
 			}
 		}

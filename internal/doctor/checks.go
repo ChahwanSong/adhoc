@@ -34,6 +34,8 @@ var checks = []checkDef{
 	{id: "memory", title: "Memory", run: checkMemory},
 	{id: "disk", title: "Disk", run: checkDisk},
 	{id: "plugin", title: "adhoc plugin", run: checkPlugin},
+	{id: "keys", title: "Key bindings", run: checkKeys},
+	{id: "theme", title: "Theme", run: checkTheme},
 	{id: "trust", title: "Folder trust", run: checkTrust},
 	{id: "leak", title: "Env leak", run: checkLeak},
 	{id: "probe", title: "claude -p probe", run: checkProbe, probe: true},

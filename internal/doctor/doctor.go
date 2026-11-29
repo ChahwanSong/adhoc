@@ -98,6 +98,9 @@ type Env struct {
 	Paths   paths.Paths
 	Config  config.Config
 	Version string // adhoc binary version (plugin check)
+	// Theme is the theme in effect (a runtime switch, daemon.ActiveTheme)
+	// when known; "" = the configured ui.theme.
+	Theme string
 
 	Timeout      time.Duration // per check; 0 = DefaultTimeout
 	ProbeTimeout time.Duration // probe check; 0 = DefaultProbeTimeout

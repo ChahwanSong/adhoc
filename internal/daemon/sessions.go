@@ -145,7 +145,7 @@ func (d *Daemon) observe(ctx context.Context, procs []claude.ProcStatus) {
 			if old, dup := bySID[p.SID]; !dup || (old.Dead && !p.Dead) {
 				bySID[p.SID] = p
 			}
-		case p.Dead && (p.Role == tmux.RoleSidebar || p.Role == tmux.RolePlaceholder):
+		case p.Dead && (p.Role == tmux.RoleSidebar || p.Role == tmux.RolePlaceholder || p.Role == tmux.RoleTile):
 			d.respawnRole(ctx, p)
 		}
 		if !p.Dead {
@@ -235,10 +235,10 @@ func (d *Daemon) observe(ctx context.Context, procs []claude.ProcStatus) {
 }
 
 // adoptPane records the pane carrying s's @adhoc_sid. Its home window is
-// only known while it is not in the slot.
+// only known while it is neither in the slot nor tiled in the grid.
 func (d *Daemon) adoptPane(s *session, p tmux.Pane) {
 	s.rec.PaneID = p.ID
-	if p.WindowID != d.lay.mainW {
+	if p.WindowID != d.lay.mainW && p.WindowID != d.grid.window {
 		s.rec.WindowID = p.WindowID
 	}
 }
@@ -479,6 +479,10 @@ func (d *Daemon) show(ctx context.Context, s *session) error {
 			return err
 		}
 	}
+	// Showing anything ends the grid: every tiled pane goes home first.
+	if err := d.leaveGrid(ctx, false); err != nil {
+		return err
+	}
 	if err := d.putInSlot(ctx, s.rec.PaneID, true); err != nil {
 		return err
 	}
@@ -492,7 +496,7 @@ func (d *Daemon) show(ctx context.Context, s *session) error {
 
 // step shows the session delta places from the shown one in stable order,
 // wrapping around; with nothing shown, next starts at the first and prev
-// at the last. Sessions without a pane are skipped unless show starts them
+// at the last. Showing ends the grid (see show). Sessions without a pane are skipped unless show starts them
 // (suspended or queued, see show).
 func (d *Daemon) step(ctx context.Context, delta int) error {
 	var ids []string
@@ -506,6 +510,9 @@ func (d *Daemon) step(ctx context.Context, delta int) error {
 	cur := ""
 	if s := d.shownSession(); s != nil {
 		cur = s.rec.ID
+	} else if d.gridActive() {
+		// From the grid, step from the session it took out of the slot.
+		cur = d.grid.prev
 	}
 	i, ok := stepIndex(ids, cur, delta)
 	if !ok {
@@ -600,17 +607,41 @@ func (d *Daemon) attention(ctx context.Context) error {
 	return d.show(ctx, s)
 }
 
-// kill hides the session if shown, sends SIGHUP to claude by killing the
-// pane (which closes its home window), and archives the row.
+// kill sends SIGHUP to claude by killing the pane (which closes its home
+// window) and archives the row. A shown session is replaced in the slot by
+// its neighbour (the next session in order, else the previous one) in the
+// same tmux call, or by the placeholder when there is none; a neighbour
+// without a pane (suspended) is started afterwards. While the grid is up
+// the placeholder takes the slot (showing the neighbour would end the
+// grid), and a tiled session goes home before the kill, so its tile shows
+// the tile placeholder.
 func (d *Daemon) kill(ctx context.Context, id string) error {
 	s, err := d.resolve(id)
 	if err != nil {
 		return err
 	}
+	var nb *session
+	if d.isShown(s) && !d.gridActive() {
+		nb = d.neighbour(s)
+	}
 	if !s.missing {
 		var cmds [][]string
-		if d.isShown(s) {
-			cmds = d.chain(d.lay.placeholder)
+		target := d.lay.placeholder
+		if nb != nil && !nb.missing {
+			target = nb.rec.PaneID
+		}
+		shown := d.isShown(s)
+		if shown {
+			cmds = d.chain(target)
+			if target != d.lay.placeholder && d.focus == rpc.FocusSlot {
+				cmds = append(cmds, []string{"select-pane", "-t", target})
+			}
+		}
+		if p, ok := paneByID(d.panes, s.rec.PaneID); ok && d.inGrid(p.ID) {
+			if t, ok := d.anchor(p); ok {
+				cmds = append(cmds, swapCmd(p.ID, t.ID), setPaneCmd(t.ID, tmux.OptLabel, ""))
+				d.redrawSoon()
+			}
 		}
 		cmds = append(cmds, []string{"kill-pane", "-t", s.rec.PaneID})
 		if _, err := d.tm.Batch(ctx, cmds...); err != nil {
@@ -620,8 +651,9 @@ func (d *Daemon) kill(ctx context.Context, id string) error {
 			if _, alive := paneByID(d.panes, s.rec.PaneID); alive {
 				return err
 			}
-		} else if d.isShown(s) {
-			d.lay.slot = d.lay.placeholder
+			nb = nil // the layout was repaired; leave the slot to it
+		} else if shown {
+			d.lay.slot = target
 		}
 	}
 	s.rec.DesiredState = store.DesiredArchived
@@ -638,6 +670,7 @@ func (d *Daemon) kill(ctx context.Context, id string) error {
 	if d.panes, err = d.tm.ListPanes(ctx); err != nil {
 		d.logOnce("list panes: %v", err)
 	}
+	d.shownAfterKill(ctx, nb)
 	return nil
 }
 
@@ -682,13 +715,17 @@ func (d *Daemon) rename(ctx context.Context, id, name string) error {
 	return nil
 }
 
-// setFocus selects the sidebar or the slot pane of the main window.
+// setFocus selects the sidebar or the slot pane of the main window. It
+// ends the grid first (the session the grid took out of the slot returns).
 func (d *Daemon) setFocus(ctx context.Context, target string) error {
 	if target == rpc.FocusToggle {
 		target = rpc.FocusSidebar
 		if d.focus == rpc.FocusSidebar {
 			target = rpc.FocusSlot
 		}
+	}
+	if err := d.leaveGrid(ctx, true); err != nil {
+		return err
 	}
 	var pane string
 	switch target {
@@ -719,7 +756,7 @@ func (d *Daemon) tmuxEvent(ctx context.Context, p rpc.TmuxEventParams) error {
 	if !ok || !pane.Dead {
 		return nil
 	}
-	if pane.Role == tmux.RoleSidebar || pane.Role == tmux.RolePlaceholder {
+	if pane.Role == tmux.RoleSidebar || pane.Role == tmux.RolePlaceholder || pane.Role == tmux.RoleTile {
 		d.respawnRole(ctx, pane)
 		return nil
 	}
@@ -731,6 +768,9 @@ func (d *Daemon) tmuxEvent(ctx context.Context, p rpc.TmuxEventParams) error {
 			d.commit(ctx, s, before, sourcePane)
 			d.log.Printf("session %s exited: %s", short(s.rec.ID), s.info.Detail)
 		}
+	}
+	if d.inGrid(pane.ID) {
+		d.reconcileGrid(ctx) // the tile shows its placeholder right away
 	}
 	return nil
 }

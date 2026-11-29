@@ -15,7 +15,6 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/status"
-	"github.com/ChahwanSong/adhoc/internal/ui/theme"
 )
 
 // now and homeDir are variables so tests can pin elapsed times and "~".
@@ -23,157 +22,6 @@ var (
 	now     = time.Now
 	homeDir = func() string { h, _ := os.UserHomeDir(); return h }()
 )
-
-// renderOpts are model-only decorations on top of the snapshot.
-type renderOpts struct {
-	banner string // line under the header, e.g. "daemon reconnecting…"
-	flash  string // replaces the key hints (last action error)
-}
-
-// Render draws snapshot s with the cursor on row index cursor (0-based into
-// s.Sessions) into a width x height area. frame selects the spinner frame.
-// It is pure so tests can call it directly; no line exceeds width cells.
-func Render(s rpc.Snapshot, cursor int, width, height int, th theme.Theme, icons theme.Icons, frame int) string {
-	return render(s, cursor, width, height, th, icons, frame, renderOpts{})
-}
-
-func render(s rpc.Snapshot, cursor, width, height int, th theme.Theme, icons theme.Icons, frame int, o renderOpts) string {
-	p := painter{th: th, ic: icons, w: max(width, 1), frame: frame}
-
-	head := p.header(s)
-	if o.banner != "" {
-		head = append(head, p.line(nil, seg{" " + o.banner, th.Error, true}))
-	}
-	strip := p.strip(s)
-	foot := p.footer(s, o.flash)
-
-	budget := 0 // 0 = unlimited
-	if height > 0 {
-		budget = height - len(head) - len(strip) - len(foot)
-		if budget < 2 {
-			foot = nil
-			budget = height - len(head) - len(strip)
-		}
-		if budget < 2 {
-			strip = nil
-			budget = max(height-len(head), 1)
-		}
-	}
-
-	// The detail panel only takes space the session list can spare.
-	var panel []string
-	if cursor >= 0 && cursor < len(s.Sessions) {
-		room := panelMaxLines
-		if budget > 0 {
-			room = min(room, budget-min(listNeed(s), minListLines)-1) // -1: panel rule
-		}
-		panel = p.panel(s.Sessions[cursor], room)
-		budget = max(budget-len(panel), 0)
-	}
-
-	lines := append(head, strip...)
-	lines = append(lines, p.list(s, cursor, budget)...)
-	if height > 0 {
-		for len(lines) < height-len(foot)-len(panel) {
-			lines = append(lines, p.line(nil))
-		}
-	}
-	lines = append(lines, panel...)
-	lines = append(lines, foot...)
-	if height > 0 && len(lines) > height {
-		lines = lines[:height]
-	}
-	return strings.Join(lines, "\n")
-}
-
-type painter struct {
-	th    theme.Theme
-	ic    theme.Icons
-	w     int
-	frame int
-}
-
-// seg is a run of plain text drawn in one style.
-type seg struct {
-	text string
-	fg   color.Color
-	bold bool
-}
-
-func style(fg, bg color.Color, bold bool) lipgloss.Style {
-	st := lipgloss.NewStyle().Bold(bold)
-	if fg != nil {
-		st = st.Foreground(fg)
-	}
-	if bg != nil {
-		st = st.Background(bg)
-	}
-	return st
-}
-
-// line joins segs, truncating whatever does not fit, and pads the result
-// to exactly p.w cells on background bg (nil = terminal default).
-func (p painter) line(bg color.Color, segs ...seg) string {
-	var b strings.Builder
-	used := 0
-	for _, s := range segs {
-		t := truncate(s.text, p.w-used, p.ic.Ellipsis)
-		if t == "" {
-			continue
-		}
-		b.WriteString(style(s.fg, bg, s.bold).Render(t))
-		used += lipgloss.Width(t)
-	}
-	if used < p.w {
-		pad := strings.Repeat(" ", p.w-used)
-		if bg != nil {
-			pad = style(nil, bg, false).Render(pad)
-		}
-		b.WriteString(pad)
-	}
-	return b.String()
-}
-
-func (p painter) header(s rpc.Snapshot) []string {
-	title := seg{"adhoc", p.th.Accent, true}
-	counts := p.counts(s)
-	bd := p.ic.Border
-	if p.w < 6 {
-		return []string{p.line(nil, title)}
-	}
-	inner := p.w - 2
-	// While the daemon restores sessions after a restart: "restoring n/m"
-	// after the title, shortened to "n/m" when the row is tight.
-	var badge []seg
-	if r := s.Restore; r != nil && r.Running && r.Total > 0 {
-		n := fmt.Sprintf("%d/%d", r.Done, r.Total)
-		badge = []seg{{" restoring " + n, p.th.Working, false}}
-		if 2+lipgloss.Width(title.text)+segsWidth(badge)+1 > inner {
-			badge = []seg{{" " + n, p.th.Working, false}}
-		}
-		if 2+lipgloss.Width(title.text)+segsWidth(badge)+1 > inner {
-			badge = nil
-		}
-	}
-	// Drop count chips from the right until title, badge and counts fit.
-	for len(counts) > 0 && 2+lipgloss.Width(title.text)+segsWidth(badge)+1+segsWidth(counts)+1 > inner {
-		counts = counts[:len(counts)-2] // each chip is icon+number
-	}
-	gap := inner - 2 - lipgloss.Width(title.text) - segsWidth(badge) - segsWidth(counts)
-	mid := []seg{{bd.Left, p.th.Muted, false}, {" ", nil, false}, title}
-	mid = append(mid, badge...)
-	if gap > 0 {
-		mid = append(mid, seg{strings.Repeat(" ", gap), nil, false})
-	}
-	mid = append(mid, counts...)
-	mid = append(mid, seg{" ", nil, false}, seg{bd.Right, p.th.Muted, false})
-	rule := strings.Repeat(bd.Top, inner)
-	return []string{
-		p.line(nil, seg{bd.TopLeft + rule + bd.TopRight, p.th.Muted, false}),
-		p.line(nil, mid...),
-		p.line(nil, seg{bd.BottomLeft + strings.Repeat(bd.Bottom, inner) + bd.BottomRight, p.th.Muted, false}),
-	}
-}
 
 // counts renders "⚡3 ⚠1 ✓2 ✗1" (only non-zero states). The pairs are
 // icon segment + number segment so the header can drop whole chips.
@@ -187,7 +35,7 @@ func (p painter) counts(s rpc.Snapshot) []seg {
 		if len(out) == 0 {
 			lead = ""
 		}
-		out = append(out, seg{lead + icon, col, false}, seg{strconv.Itoa(n), p.th.Fg, true})
+		out = append(out, seg{text: lead + icon, fg: col}, seg{text: strconv.Itoa(n), fg: p.th.Fg, bold: true})
 	}
 	add(p.ic.Busy, p.th.Working, s.Counts[string(status.Working)])
 	add(p.ic.NeedsInput, p.pulse(), s.Counts[string(status.NeedsInput)])
@@ -203,7 +51,7 @@ func (p painter) counts(s rpc.Snapshot) []seg {
 				if len(out) == 0 {
 					lead = ""
 				}
-				out = append(out, seg{lead + icon, col, false}, seg{strconv.Itoa(n), p.th.Muted, false})
+				out = append(out, seg{text: lead + icon, fg: col}, seg{text: strconv.Itoa(n), fg: p.th.Muted})
 			}
 		}
 		muted(p.ic.Idle, p.th.Idle, len(s.Sessions)-exited-suspended)
@@ -213,11 +61,11 @@ func (p painter) counts(s rpc.Snapshot) []seg {
 	return out
 }
 
-// pulse alternates the needs_input colour between two shades (~0.5s each
-// at the 120ms animation tick).
+// pulse alternates the needs_input colour between two shades (~0.5s each:
+// pulseFrames animation frames), both readable on the selection.
 func (p painter) pulse() color.Color {
-	if (p.frame/4)%2 == 1 {
-		return lipgloss.Darken(p.th.NeedsInput, 0.35)
+	if (p.frame/pulseFrames)%2 == 1 {
+		return p.pulseAlt
 	}
 	return p.th.NeedsInput
 }
@@ -260,44 +108,6 @@ func attention(s rpc.Snapshot) []rpc.SessionView {
 	return out
 }
 
-// strip is the attention strip: one line of chips plus a spacer, or nothing.
-func (p painter) strip(s rpc.Snapshot) []string {
-	att := attention(s)
-	if len(att) == 0 || p.w < 8 {
-		return nil
-	}
-	var b strings.Builder
-	b.WriteString(" ")
-	used := 1
-	for i, v := range att {
-		icon, col := p.icon(v)
-		if v.State == string(status.Suspended) {
-			// An unread result the restore suspended: the chip shows what
-			// waits there, not that claude is paused.
-			icon, col = p.ic.Done, p.th.Done
-		}
-		name := truncate(v.Name, 12, p.ic.Ellipsis)
-		sep, cw := min(i, 1), lipgloss.Width(icon)+lipgloss.Width(name)+3
-		reserve := 0 // room for " +N" if later chips will not fit
-		if rest := len(att) - i - 1; rest > 0 {
-			reserve = len(fmt.Sprintf(" +%d", rest))
-		}
-		if used+sep+cw+reserve > p.w {
-			if more := fmt.Sprintf(" +%d", len(att)-i); used+len(more) <= p.w {
-				b.WriteString(style(p.th.Muted, nil, false).Render(more))
-				used += len(more)
-			}
-			break
-		}
-		b.WriteString(strings.Repeat(" ", sep))
-		b.WriteString(style(col, p.th.SelBg, false).Render(" " + icon + " "))
-		b.WriteString(style(p.th.Fg, p.th.SelBg, false).Render(name + " "))
-		used += sep + cw
-	}
-	b.WriteString(strings.Repeat(" ", max(p.w-used, 0)))
-	return []string{b.String(), p.line(nil)}
-}
-
 // icon picks the glyph and colour for a session's state.
 func (p painter) icon(v rpc.SessionView) (string, color.Color) {
 	switch status.State(v.State) {
@@ -323,129 +133,6 @@ func (p painter) icon(v rpc.SessionView) (string, color.Color) {
 		return p.ic.Exited, p.th.Exited
 	}
 	return p.ic.Idle, p.th.Idle
-}
-
-func (p painter) list(s rpc.Snapshot, cursor, budget int) []string {
-	n := len(s.Sessions)
-	if n == 0 {
-		return p.empty(s, budget)
-	}
-	cursor = min(max(cursor, 0), n-1)
-	vis, more := n, false
-	if budget > 0 && 2*n > budget {
-		vis, more = max((budget-1)/2, 0), true
-	}
-	start := 0
-	if cursor >= vis {
-		start = cursor - vis + 1
-	}
-	end := min(n, start+vis)
-
-	var out []string
-	for i := start; i < end; i++ {
-		out = append(out, p.row(s, s.Sessions[i], i == cursor)...)
-	}
-	if more {
-		txt := fmt.Sprintf("   %d above %s %d below", start, p.ic.Dot, n-end)
-		out = append(out, p.line(nil, seg{txt, p.th.Muted, false}))
-	}
-	return out
-}
-
-func (p painter) empty(s rpc.Snapshot, budget int) []string {
-	key := "n"
-	if s.Focus == rpc.FocusSlot {
-		key = "M-n"
-	}
-	center := func(segs ...seg) string {
-		pad := max((p.w-segsWidth(segs))/2, 0)
-		return p.line(nil, append([]seg{{strings.Repeat(" ", pad), nil, false}}, segs...)...)
-	}
-	out := []string{
-		p.line(nil),
-		center(seg{"no sessions yet", p.th.Muted, false}),
-		center(seg{"press ", p.th.Muted, false}, seg{key, p.th.Accent, true}, seg{" to start one", p.th.Muted, false}),
-	}
-	if budget > 0 && len(out) > budget {
-		out = out[len(out)-budget:]
-	}
-	return out
-}
-
-// row draws one session as two lines:
-//
-//	▌1 ⠹ api-refactor          12m
-//	▌    ~/src/api · Bash
-func (p painter) row(s rpc.Snapshot, v rpc.SessionView, selected bool) []string {
-	var bg color.Color
-	bar := " "
-	if selected {
-		bg, bar = p.th.SelBg, p.ic.Bar
-	}
-	barCol := p.th.Accent
-	if s.Focus == rpc.FocusSlot {
-		barCol = p.th.Muted
-	}
-	shown := s.Shown != "" && s.Shown == v.ID
-
-	idx := " "
-	if v.Index >= 1 && v.Index <= 9 {
-		idx = strconv.Itoa(v.Index)
-	}
-	idxCol := p.th.Muted
-	if shown {
-		idxCol = p.th.Accent
-	}
-	icon, iconCol := p.icon(v)
-	iw := lipgloss.Width(icon)
-
-	nameCol := p.th.Fg
-	if v.State == string(status.Exited) || v.Dead {
-		nameCol = p.th.Muted
-	}
-	el := elapsed(v.Since)
-	// fixed cells: bar, idx, space, icon, space, [space elapsed], trailing pad
-	flex := p.w - 4 - iw - 1
-	if el != "" {
-		if flex-1-lipgloss.Width(el) < 4 {
-			el = ""
-		} else {
-			flex -= 1 + lipgloss.Width(el)
-		}
-	}
-	// Running subagents ("↯3") follow the name; the chip gives way before
-	// the name shrinks below 4 cells.
-	chip := ""
-	if v.Subagents > 0 {
-		chip = p.ic.Subagent + strconv.Itoa(v.Subagents)
-		if flex-1-lipgloss.Width(chip) < 4 {
-			chip = ""
-		} else {
-			flex -= 1 + lipgloss.Width(chip)
-		}
-	}
-	name := truncate(v.Name, max(flex, 0), p.ic.Ellipsis)
-	first := []seg{
-		{bar, barCol, false},
-		{idx, idxCol, shown},
-		{" ", nil, false},
-		{icon, iconCol, v.Unread},
-		{" ", nil, false},
-		{name, nameCol, shown || v.Unread},
-	}
-	if chip != "" {
-		first = append(first, seg{" ", nil, false}, seg{chip, p.th.Working, false})
-	}
-	if el != "" {
-		gap := max(flex-lipgloss.Width(name), 0) + 1
-		first = append(first, seg{strings.Repeat(" ", gap), nil, false}, seg{el, p.th.Muted, false})
-	}
-
-	indent := 3 + iw
-	budget := max(p.w-1-indent-1, 0)
-	second := []seg{{bar, barCol, false}, {strings.Repeat(" ", indent), nil, false}}
-	second = append(second, p.subline(v, budget, selected)...)
-	return []string{p.line(bg, first...), p.line(bg, second...)}
 }
 
 // subline is the dim second row: shortened cwd and the state detail. The
@@ -479,7 +166,7 @@ func (p painter) subline(v rpc.SessionView, budget int, selected bool) []seg {
 		cwdFloor = 0
 	}
 	if detail == "" {
-		return []seg{{truncateLeft(cwd, budget, p.ic.Ellipsis), p.th.Muted, false}}
+		return []seg{{text: truncateLeft(cwd, budget, p.ic.Ellipsis), fg: p.th.Muted}}
 	}
 	sep := " " + p.ic.Dot + " "
 	sw, dw := lipgloss.Width(sep), lipgloss.Width(detail)
@@ -488,14 +175,14 @@ func (p painter) subline(v rpc.SessionView, budget int, selected bool) []seg {
 		cw = cwdFloor
 	}
 	if cwd == "" || cw <= 0 {
-		return []seg{{truncate(detail, budget, p.ic.Ellipsis), detailCol, false}}
+		return []seg{{text: truncate(detail, budget, p.ic.Ellipsis), fg: detailCol}}
 	}
 	c := truncateLeft(cwd, cw, p.ic.Ellipsis)
 	rest := budget - lipgloss.Width(c) - sw
 	return []seg{
-		{c, p.th.Muted, false},
-		{sep, p.th.Muted, false},
-		{truncate(detail, max(rest, 0), p.ic.Ellipsis), detailCol, false},
+		{text: c, fg: p.th.Muted},
+		{text: sep, fg: p.th.Muted},
+		{text: truncate(detail, max(rest, 0), p.ic.Ellipsis), fg: detailCol},
 	}
 }
 
@@ -508,14 +195,6 @@ const (
 	// detail panel always leaves to the session list.
 	minListLines = 8
 )
-
-// listNeed is how many lines the session list wants without scrolling.
-func listNeed(s rpc.Snapshot) int {
-	if len(s.Sessions) == 0 {
-		return 3 // empty state
-	}
-	return 2 * len(s.Sessions)
-}
 
 // panel is the detail panel for the selected session: a titled rule and
 // the session's last assistant message wrapped to the sidebar width, at
@@ -533,12 +212,12 @@ func (p painter) panel(v rpc.SessionView, room int) []string {
 	lead := p.ic.Border.Top + p.ic.Border.Top
 	rest := max(p.w-lipgloss.Width(lead)-lipgloss.Width(label), 0)
 	out := []string{p.line(nil,
-		seg{lead, p.th.Muted, false},
-		seg{label, p.th.Accent, false},
-		seg{strings.Repeat(p.ic.Border.Top, rest), p.th.Muted, false},
+		seg{text: lead, fg: p.th.Muted},
+		seg{text: label, fg: p.th.Accent},
+		seg{text: strings.Repeat(p.ic.Border.Top, rest), fg: p.th.Muted},
 	)}
 	for _, l := range text {
-		out = append(out, p.line(nil, seg{" " + l, p.th.Fg, false}))
+		out = append(out, p.line(nil, seg{text: " " + l, fg: p.th.Fg}))
 	}
 	return out
 }
@@ -620,7 +299,7 @@ func cells(s string) []cell {
 	var out []cell
 	joined := false
 	for _, r := range s {
-		rw := lipgloss.Width(string(r))
+		rw := runeWidth(r)
 		if len(out) > 0 && (rw == 0 || joined) {
 			last := &out[len(out)-1]
 			last.s += string(r)
@@ -772,41 +451,10 @@ func cleanLine(s string) string {
 	return strings.Join(strings.Fields(cleanText(s)), " ")
 }
 
-type hint struct{ key, label string }
-
-func (p painter) footer(s rpc.Snapshot, flash string) []string {
-	rule := p.line(nil, seg{strings.Repeat(p.ic.Border.Top, p.w), p.th.Muted, false})
-	if flash != "" {
-		return []string{rule, p.line(nil, seg{" " + flash, p.th.Error, false})}
-	}
-	hints := []hint{{"enter", "show"}, {"n", "new"}, {"x", "kill"}, {"r", "rename"}, {"R", "resume"}, {"l", "events"}, {"q", "back"}}
-	if s.Focus == rpc.FocusSlot {
-		hints = []hint{{"M-s", "focus"}, {"M-n", "new"}, {"M-u", "next!"}, {"M-j/k", "switch"}}
-	}
-	segs := []seg{{" ", nil, false}}
-	used := 1
-	for _, h := range hints {
-		w := lipgloss.Width(h.key) + 1 + lipgloss.Width(h.label)
-		sep := 0
-		if used > 1 {
-			sep = 2
-		}
-		if used+sep+w > p.w {
-			continue
-		}
-		if sep > 0 {
-			segs = append(segs, seg{"  ", nil, false})
-		}
-		segs = append(segs, seg{h.key, p.th.Accent, false}, seg{" " + h.label, p.th.Muted, false})
-		used += sep + w
-	}
-	return []string{rule, p.line(nil, segs...)}
-}
-
 func segsWidth(segs []seg) int {
 	w := 0
 	for _, s := range segs {
-		w += lipgloss.Width(s.text)
+		w += textWidth(s.text)
 	}
 	return w
 }
@@ -847,17 +495,17 @@ func truncate(s string, w int, ell string) string {
 	if w <= 0 {
 		return ""
 	}
-	if lipgloss.Width(s) <= w {
+	if textWidth(s) <= w {
 		return s
 	}
-	ew := lipgloss.Width(ell)
+	ew := textWidth(ell)
 	if ew > w {
 		ell, ew = "", 0
 	}
 	var b strings.Builder
 	used := 0
 	for _, r := range s {
-		rw := lipgloss.Width(string(r))
+		rw := runeWidth(r)
 		if used+rw > w-ew {
 			break
 		}
@@ -872,17 +520,17 @@ func truncateLeft(s string, w int, ell string) string {
 	if w <= 0 {
 		return ""
 	}
-	if lipgloss.Width(s) <= w {
+	if textWidth(s) <= w {
 		return s
 	}
-	ew := lipgloss.Width(ell)
+	ew := textWidth(ell)
 	if ew > w {
 		ell, ew = "", 0
 	}
 	rs := []rune(s)
 	used, i := 0, len(rs)
 	for i > 0 {
-		rw := lipgloss.Width(string(rs[i-1]))
+		rw := runeWidth(rs[i-1])
 		if used+rw > w-ew {
 			break
 		}

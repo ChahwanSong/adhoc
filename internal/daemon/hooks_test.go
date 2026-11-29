@@ -49,6 +49,12 @@ func hookKinds(evs []rpc.EventView) []string {
 	return out
 }
 
+// label is a pane's whole border label: @adhoc_label + @adhoc_label_state.
+func (e *testEnv) label(pane string) string {
+	e.t.Helper()
+	return e.paneOption(pane, tmux.OptLabel) + e.paneOption(pane, tmux.OptLabelState)
+}
+
 func (e *testEnv) paneOption(pane, name string) string {
 	e.t.Helper()
 	out, err := e.tm.Run(context.Background(), "show-options", "-pqv", "-t", pane, name)
@@ -101,7 +107,7 @@ func TestHookIngestUpdatesSnapshot(t *testing.T) {
 	if v, _ := view(e.state(), a); v.State != string(status.NeedsInput) {
 		t.Fatalf("late PostToolUse changed the state: %+v", v)
 	}
-	if got := e.paneOption(e.paneOf(a).ID, tmux.OptLabel); got != "a · needs input · ↯1" {
+	if got := e.label(e.paneOf(a).ID); got != "a · needs input · ↯1" {
 		t.Errorf("@adhoc_label = %q", got)
 	}
 
@@ -115,8 +121,8 @@ func TestHookIngestUpdatesSnapshot(t *testing.T) {
 		t.Errorf("counts %v", s.Counts)
 	}
 	waitFor(t, 2*time.Second, "@adhoc_status ✓1", func() bool { return e.global(tmux.OptStatus) == "✓1" })
-	waitFor(t, 2*time.Second, "label a · done", func() bool { return e.paneOption(e.paneOf(a).ID, tmux.OptLabel) == "a · done" })
-	if got := e.paneOption(e.paneOf(b).ID, tmux.OptLabel); got != "b · idle" {
+	waitFor(t, 2*time.Second, "label a · done", func() bool { return e.label(e.paneOf(a).ID) == "a · done" })
+	if got := e.label(e.paneOf(b).ID); got != "b · idle" {
 		t.Errorf("label of b = %q", got)
 	}
 	mainW := e.global(tmux.OptMainWindow)

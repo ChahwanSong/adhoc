@@ -31,13 +31,14 @@ const (
 	DefaultSession   = "adhoc"  // the single tmux session
 	MainWindowName   = "main"   // sidebar + slot
 	DaemonWindowName = "adhocd" // hidden window running `adhoc daemon`
+	GridWindowName   = "grid"   // grid view of up to 4 sessions (v0.4)
 )
 
 // User options adhoc stores in tmux. Pane options travel with the pane
 // through swap-pane, which is how the daemon rebuilds its mapping after a
 // restart.
 const (
-	OptRole        = "@adhoc_role"        // pane: RoleSidebar | RolePlaceholder | RoleDaemon
+	OptRole        = "@adhoc_role"        // pane: RoleSidebar | RolePlaceholder | RoleDaemon | RoleTile
 	OptSID         = "@adhoc_sid"         // pane: adhoc session id of a claude pane
 	OptMainWindow  = "@adhoc_mainw"       // global: main window id
 	OptSidebar     = "@adhoc_sidebar"     // global: sidebar pane id
@@ -48,17 +49,36 @@ const (
 	// generated status-left and pane-border-format. Set it globally; a pane
 	// value overrides it for that pane's border.
 	OptTitle = "@adhoc_title"
-	// OptLabel is a session pane's border label ("<name> · <state>[ ·
-	// ↯n]"), kept up to date by the daemon and shown by pane-border-format
-	// on the main window, so the slot's top border names the shown session
-	// and its state. Like OptTitle, '#' in it is doubled.
-	OptLabel = "@adhoc_label"
+	// OptLabel is a session pane's border label name and OptLabelState
+	// the rest of it (" · <state>[ · ↯n]"), kept up to date by the daemon
+	// and shown by pane-border-format on the main window and the grid
+	// tiles, so a border names its session and state. The format cuts
+	// only the name to the pane width, so the state always shows. Like
+	// OptTitle, '#' in them is doubled.
+	OptLabel      = "@adhoc_label"
+	OptLabelState = "@adhoc_label_state"
+	// OptKeys (global) lists the root-table keys the last sourced
+	// tmux.conf bound, space separated. The next conf unbinds them first:
+	// source-file only ever adds bindings, so a key dropped from [keys]
+	// would otherwise stay bound until the server restarts.
+	OptKeys = "@adhoc_keys"
 	// OptRestored (global) is set once a daemon has reconciled the stored
 	// sessions with this server (the restore plan). Server options die with
 	// the server, so a daemon that finds it set is a respawn on a live server
 	// (crash, upgrade) and must not relaunch claude for sessions without a
 	// pane: their window was closed while the server lived.
 	OptRestored = "@adhoc_restored"
+	// OptGridWindow (global) is the grid view's window id while the grid is
+	// up, "" otherwise. A restarted daemon adopts the grid from it, and the
+	// zoom binding zooms the active tile instead of the slot there.
+	OptGridWindow = "@adhoc_gridw"
+	// OptTileSID (pane) is the session a grid tile stands in for after the
+	// session exited in it (its dead pane went home): resume and the
+	// palette act on that session while the tile is active.
+	OptTileSID = "@adhoc_tile_sid"
+	// OptGrid (global) is the status-line grid indicator ("▦ grid"), ""
+	// when no grid is up. Like OptTitle, '#' in it is doubled.
+	OptGrid = "@adhoc_grid"
 )
 
 // Values of OptRole.
@@ -66,6 +86,10 @@ const (
 	RoleSidebar     = "sidebar"
 	RolePlaceholder = "placeholder"
 	RoleDaemon      = "daemon"
+	// RoleTile marks a grid tile placeholder (`adhoc placeholder --tile`).
+	// While a session pane is borrowed into a tile, the tile stands in for
+	// it in the session's home window, the way the slot placeholder does.
+	RoleTile = "tile"
 )
 
 // waitDelay bounds how long Wait keeps reading pipes after the tmux client

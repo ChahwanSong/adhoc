@@ -105,14 +105,15 @@ func (d *Daemon) notifyLoop(ctx context.Context) {
 	}
 }
 
-// commit finishes a status change of s from source: a Done turn of the
-// shown session is marked seen, a session whose stored row changed is
-// saved, a state change that did not come from a hook is recorded in the
-// event log, and notification-worthy transitions are queued (needs_input
-// and done after a short delay, see deferNote; none while d.muteNotes).
-// before is snapshotOf(s) taken before the change. Callers hold d.mu.
+// commit finishes a status change of s from source: a Done turn of a
+// session on screen (shown, or tiled in the grid) is marked seen, a session
+// whose stored row changed is saved, a state change that did not come from
+// a hook is recorded in the event log, and notification-worthy transitions
+// are queued (needs_input and done after a short delay, see deferNote; none
+// while d.muteNotes). before is snapshotOf(s) taken before the change.
+// Callers hold d.mu.
 func (d *Daemon) commit(ctx context.Context, s *session, before persisted, source string) {
-	if d.isShown(s) && s.info.State == status.Done {
+	if d.onScreen(s) && s.info.State == status.Done {
 		// The user is looking at it: a finished turn needs no attention.
 		s.info = status.MarkSeen(s.info)
 	}
@@ -262,18 +263,19 @@ func orDefault(s, def string) string {
 	return s
 }
 
-// label is the border label of s: "<name> · <state>[ · ↯n]" with '#'
-// doubled (pane-border-format interprets "#[...]" in the expanded value).
-func (d *Daemon) label(s *session) string {
-	parts := []string{oneLine(s.rec.Name), strings.ReplaceAll(string(s.info.State), "_", " ")}
+// label is the border label of s in two parts, the name and the rest
+// (" · <state>[ · ↯n]"), with '#' doubled (pane-border-format interprets
+// "#[...]" in the expanded value). The border cuts only the name to fit.
+func (d *Daemon) label(s *session) (name, rest string) {
+	rest = " · " + strings.ReplaceAll(string(s.info.State), "_", " ")
 	if n := len(s.info.Subagents); n > 0 {
-		parts = append(parts, fmt.Sprintf("%s%d", d.icons.Subagent, n))
+		rest += fmt.Sprintf(" · %s%d", d.icons.Subagent, n)
 	}
-	return tmux.FormatLiteral(strings.Join(parts, " · "))
+	return tmux.FormatLiteral(oneLine(s.rec.Name)), tmux.FormatLiteral(rest)
 }
 
-// syncLabels sets @adhoc_label on every live session pane whose label
-// changed. Callers hold d.mu.
+// syncLabels sets @adhoc_label and @adhoc_label_state on every live
+// session pane whose label changed. Callers hold d.mu.
 func (d *Daemon) syncLabels(ctx context.Context) {
 	var cmds [][]string
 	want := map[string]string{}
@@ -281,10 +283,12 @@ func (d *Daemon) syncLabels(ctx context.Context) {
 		if s.missing || s.rec.PaneID == "" {
 			continue
 		}
-		l := d.label(s)
+		name, rest := d.label(s)
+		l := name + "\x00" + rest
 		want[s.rec.PaneID] = l
 		if d.labels[s.rec.PaneID] != l {
-			cmds = append(cmds, setPaneCmd(s.rec.PaneID, tmux.OptLabel, l))
+			cmds = append(cmds, setPaneCmd(s.rec.PaneID, tmux.OptLabel, name),
+				setPaneCmd(s.rec.PaneID, tmux.OptLabelState, rest))
 		}
 	}
 	for pane := range d.labels {

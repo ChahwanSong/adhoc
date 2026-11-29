@@ -78,19 +78,36 @@ func (a *app) cmdSidebar(args []string) error {
 	if err != nil {
 		client = nil
 	}
-	m := sidebar.New(client, theme.ByName(cfg.UI.Theme), theme.IconSet(cfg.UI.Icons), cfg.UI.SidebarWidth)
-	_, err = tea.NewProgram(m).Run()
+	// The daemon's snapshots carry the active theme; until the first one
+	// arrives the sidebar uses the stored choice.
+	m := sidebar.New(client, theme.ByName(storedTheme(p, cfg)), theme.IconSet(cfg.UI.Icons), cfg.UI.SidebarWidth,
+		sidebar.GroupByStatus(cfg.UI.GroupByStatus))
+	_, err = tea.NewProgram(m, theme.ProgramColorProfile()).Run()
 	return err
 }
 
+// cmdPlaceholder implements `adhoc placeholder [--tile]`: the slot's
+// placeholder, or (--tile) a grid tile.
 func (a *app) cmdPlaceholder(args []string) error {
-	if err := noArgs("placeholder", args); err != nil {
-		return err
+	run := placeholder.Run
+	switch {
+	case len(args) == 1 && args[0] == "--tile":
+		run = placeholder.RunTile
+	case len(args) == 3 && args[0] == "--tile" && args[1] == "--exited":
+		// A tile standing in for a session that exited in the grid.
+		run = func(sock string) error { return placeholder.RunExitedTile(sock, args[2]) }
+	case len(args) != 0:
+		return usagef("placeholder: want [--tile [--exited <session id>]]")
 	}
-	if p, err := a.paths(); err == nil {
-		placeholder.UseTheme(theme.ByName(a.loadConfig(p).UI.Theme))
+	p, err := a.paths()
+	if err != nil {
+		return run("")
 	}
-	return placeholder.Run()
+	cfg := a.loadConfig(p)
+	placeholder.UseTheme(theme.ByName(storedTheme(p, cfg)))
+	placeholder.UseIcons(theme.IconSet(cfg.UI.Icons))
+	// The placeholder follows the daemon's snapshots (theme switches).
+	return run(p.CtlSocket)
 }
 
 // cmdForm runs a popup form inside tmux display-popup.
@@ -103,17 +120,15 @@ func (a *app) cmdForm(args []string) error {
 		return err
 	}
 	cfg := a.loadConfig(p)
-	form.UseTheme(theme.ByName(cfg.UI.Theme))
+	// The forms draw in the active theme (a runtime switch included).
+	useTheme := func() { form.UseTheme(activeTheme(p, cfg)) }
 	switch args[0] {
 	case "new":
 		if len(args) != 1 {
 			return usagef("form new takes no arguments")
 		}
-		return form.RunNew(p.CtlSocket, form.NewDefaults{
-			Cwd:        newFormDir(p),
-			Profiles:   profileNames(cfg),
-			ClaudeJSON: p.ClaudeJSON,
-		})
+		useTheme()
+		return form.RunNew(p.CtlSocket, newFormDefaults(p, cfg, newFormDir(p)))
 	case "rename":
 		if len(args) != 2 {
 			return usagef("form rename: want <id>")
@@ -126,11 +141,13 @@ func (a *app) cmdForm(args []string) error {
 		if !ok {
 			return fmt.Errorf("no session %q", args[1])
 		}
+		useTheme()
 		return form.RunRename(p.CtlSocket, v.ID, v.Name)
 	case "confirm":
 		if len(args) != 2 {
 			return usagef("form confirm: want <title>")
 		}
+		useTheme()
 		yes, err := form.RunConfirm(args[1])
 		if err != nil {
 			return err
@@ -158,6 +175,47 @@ func newFormDir(p paths.Paths) string {
 		return cwd
 	}
 	return p.Home
+}
+
+// newFormDefaults pre-fills the new-session form opened in dir. The form
+// asks the daemon for the recent directories and session names itself.
+func newFormDefaults(p paths.Paths, cfg config.Config, dir string) form.NewDefaults {
+	names := profileNames(cfg)
+	sum := make(map[string]string, len(names))
+	for _, n := range names {
+		sum[n] = profileSummary(cfg.Profiles[n])
+	}
+	return form.NewDefaults{Cwd: dir, Profiles: names, Summaries: sum, ClaudeJSON: p.ClaudeJSON}
+}
+
+// profileSummary describes a profile in one line for the new-session
+// form: only the settings it overrides, since empty ones leave the user's
+// own Claude settings in effect.
+func profileSummary(pr config.Profile) string {
+	var parts []string
+	if pr.Model != "" {
+		parts = append(parts, "model "+pr.Model)
+	}
+	if pr.PermissionMode != "" {
+		parts = append(parts, "permissions "+pr.PermissionMode)
+	}
+	switch pr.MCP {
+	case "", "inherit":
+	case "none":
+		parts = append(parts, "no MCP")
+	default:
+		parts = append(parts, "MCP "+filepath.Base(pr.MCP))
+	}
+	if pr.Orchestrate {
+		parts = append(parts, "orchestrate")
+	}
+	if len(pr.ExtraArgs) > 0 {
+		parts = append(parts, strings.Join(pr.ExtraArgs, " "))
+	}
+	if len(parts) == 0 {
+		return "your Claude settings"
+	}
+	return strings.Join(parts, " · ")
 }
 
 // profileNames lists the configured profiles, the default one first.
@@ -229,6 +287,20 @@ func (a *app) cmdNav(args []string) error {
 	default:
 		return usagef("nav: unknown direction %q", args[0])
 	}
+}
+
+// cmdGrid implements `adhoc grid toggle [<id|name>...]` (the M-w binding):
+// show the grid view of the given sessions (at most 4; none = the
+// daemon's choice), or leave it.
+func (a *app) cmdGrid(args []string) error {
+	if len(args) == 0 || args[0] != "toggle" {
+		return usagef("grid: want toggle [<id|name>...]")
+	}
+	ids := args[1:]
+	if len(ids) > rpc.MaxGrid {
+		return usagef("grid toggle: at most %d sessions", rpc.MaxGrid)
+	}
+	return a.call(rpc.MethodGridToggle, rpc.GridParams{IDs: ids}, nil)
 }
 
 func (a *app) cmdNew(args []string) error {

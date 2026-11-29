@@ -20,8 +20,9 @@ import (
 // popupSpec is one tmux display-popup running adhoc subcommands.
 type popupSpec struct {
 	title  string     // a tmux format: escape user text with tmux.FormatLiteral
-	width  int        // preferred size in cells, clamped to the client
+	width  int        // preferred size in cells (percent of the client with pct), clamped to the client
 	height int        //
+	pct    bool       // width and height are percentages of the client, like the key-bound popups
 	steps  [][]string // adhoc invocations (args after the binary) joined with &&
 	// hold keeps the popup open after the command exits (no -E), for
 	// commands that print and exit; Esc or C-c closes it.
@@ -29,7 +30,13 @@ type popupSpec struct {
 }
 
 func popupNew() popupSpec {
-	return popupSpec{title: " new session ", width: 64, height: 13, steps: [][]string{{"form", "new"}}}
+	return popupSpec{title: " new session ", width: 72, height: 20, steps: [][]string{{"form", "new"}}}
+}
+
+// popupHelp opens the help overlay (`adhoc help --popup`) at the size the
+// help key opens it (80% x 80% of the client).
+func popupHelp() popupSpec {
+	return popupSpec{title: " help ", width: 80, height: 80, pct: true, steps: [][]string{{"help", "--popup"}}}
 }
 
 func popupRename(v rpc.SessionView) popupSpec {
@@ -103,7 +110,11 @@ func (e popupEnv) open(s popupSpec) tea.Cmd {
 // (cw x ch) and fall back to percentages when it is unknown.
 func (e popupEnv) argv(s popupSpec, cw, ch int) []string {
 	w, h := "60%", "50%"
-	if cw > 0 && ch > 0 {
+	switch {
+	case s.pct:
+		// tmux clamps percentages to the client itself.
+		w, h = strconv.Itoa(s.width)+"%", strconv.Itoa(s.height)+"%"
+	case cw > 0 && ch > 0:
 		w = strconv.Itoa(max(min(s.width, cw-2), 1))
 		h = strconv.Itoa(max(min(s.height, ch-2), 1))
 	}

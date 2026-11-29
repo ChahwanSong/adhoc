@@ -14,7 +14,7 @@ import (
 
 func TestCheckIDs(t *testing.T) {
 	want := []string{"os", "wsl.version", "wsl.idle", "wsl.systemd", "wsl.interop", "tmp", "tmux", "claude",
-		"gateway.env", "locale", "terminal", "memory", "disk", "plugin", "trust", "leak", "probe"}
+		"gateway.env", "locale", "terminal", "memory", "disk", "plugin", "keys", "theme", "trust", "leak", "probe"}
 	if !reflect.DeepEqual(CheckIDs, want) {
 		t.Errorf("CheckIDs = %q", CheckIDs)
 	}

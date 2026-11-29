@@ -34,7 +34,7 @@ func send(sock, method string, params, result any) error {
 }
 
 func run(m tea.Model) (tea.Model, error) {
-	return tea.NewProgram(m).Run()
+	return tea.NewProgram(m, theme.ProgramColorProfile()).Run()
 }
 
 // popupTheme colours every form; UseTheme sets it from ui.theme.
@@ -85,6 +85,16 @@ func (st styles) hints(pairs ...string) string {
 	return strings.Join(parts, st.muted.Render(" · "))
 }
 
+// fitHints is hints for pairs (in display order) fitted to w cells: the
+// pairs before the last one are left out from the end until the line
+// fits, so the first (the main action) and the last (cancel) stay.
+func (st styles) fitHints(w int, pairs ...string) string {
+	for len(pairs) > 4 && lipgloss.Width(st.hints(pairs...)) > w {
+		pairs = append(pairs[:len(pairs)-4:len(pairs)-4], pairs[len(pairs)-2:]...)
+	}
+	return st.hints(pairs...)
+}
+
 func (st styles) input(value, placeholder string) textinput.Model {
 	in := textinput.New()
 	in.Prompt = ""
@@ -95,7 +105,9 @@ func (st styles) input(value, placeholder string) textinput.Model {
 	// Korean IME draw its preedit at the right place.
 	in.SetVirtualCursor(false)
 	ts := textinput.DefaultStyles(true)
-	ts.Focused.Text, ts.Blurred.Text = st.text, st.muted
+	// A value is drawn in the text colour focused or not: only placeholders
+	// (and suggestions) are muted, so a pre-filled value does not pass for one.
+	ts.Focused.Text, ts.Blurred.Text = st.text, st.text
 	ts.Focused.Placeholder, ts.Blurred.Placeholder = st.muted, st.muted
 	in.SetStyles(ts)
 	return in

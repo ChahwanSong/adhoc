@@ -210,6 +210,8 @@ func TestKeyNameMapsJamo(t *testing.T) {
 		{tea.KeyPressMsg{Code: 'ㅓ', Text: "ㅓ"}, "j"},
 		{tea.KeyPressMsg{Code: 'ㄲ', Text: "ㄲ", Mod: tea.ModShift}, "R"},
 		{tea.KeyPressMsg{Code: 'r', Text: "R", Mod: tea.ModShift}, "R"},
+		{tea.KeyPressMsg{Code: 'ㅓ', Text: "ㅓ", Mod: tea.ModShift}, "J"}, // Shift+j in Hangul mode: move down
+		{tea.KeyPressMsg{Code: '/', Text: "/"}, "/"},
 		{tea.KeyPressMsg{Code: tea.KeyEnter}, "enter"},
 		{tea.KeyPressMsg{Code: tea.KeyDown}, "down"},
 		{tea.KeyPressMsg{Code: tea.KeyEscape}, "esc"},
@@ -340,11 +342,16 @@ func TestSuspendedAndRestoreBadge(t *testing.T) {
 			t.Errorf("%s selected suspended row lacks the state word:\n%s", kind, sel)
 		}
 		// An unread suspended session (a result the restore suspended before
-		// the user saw it) is in the attention strip, as a done chip.
+		// the user saw it) is in the attention strip with the row's paused
+		// icon (in the done colour), so chip, row and header agree.
 		s.Sessions[1].Unread = true
-		uout := strings.Split(plain(Render(s, 0, 34, 30, th, ic, 0)), "\n")
-		if strip := uout[3]; !strings.Contains(strip, ic.Done+" beta") {
+		raw := Render(s, 0, 34, 30, th, ic, 0)
+		uout := strings.Split(plain(raw), "\n")
+		if strip := uout[3]; !strings.Contains(strip, ic.Suspended+" beta") {
 			t.Errorf("%s attention strip lacks the unread suspended session: %q", kind, strip)
+		}
+		if strip := strings.Split(raw, "\n")[3]; !strings.Contains(strip, paint(" "+ic.Suspended+" ", th.Done, th.SelBg, false, false)) {
+			t.Errorf("%s suspended chip not in the done colour: %q", kind, strip)
 		}
 		s.Sessions[1].Unread = false
 		if !strings.Contains(out, "queued") {

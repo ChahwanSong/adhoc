@@ -19,6 +19,7 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/config"
 	"github.com/ChahwanSong/adhoc/internal/doctor"
+	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/testutil"
 )
@@ -142,6 +143,9 @@ func TestCommandsSendRPCs(t *testing.T) {
 		{[]string{"nav", "prev"}, []string{"session.prev"}},
 		{[]string{"nav", "attention"}, []string{"session.attention"}},
 		{[]string{"nav", "jump", "3"}, []string{`session.jump {"index":3}`}},
+		{[]string{"theme", "light"}, []string{`ui.theme {"name":"light"}`}},
+		{[]string{"grid", "toggle"}, []string{`grid.toggle {}`}},
+		{[]string{"grid", "toggle", "a", "b"}, []string{`grid.toggle {"ids":["a","b"]}`}},
 		{[]string{"hook-tmux", "died", "%7", "0", "9"}, []string{`tmux.event {"kind":"died","pane":"%7","status":0,"signal":9}`}},
 		{[]string{"hook-tmux", "died", "%7", "", "x"}, []string{`tmux.event {"kind":"died","pane":"%7","status":0,"signal":0}`}},
 	}
@@ -153,6 +157,20 @@ func TestCommandsSendRPCs(t *testing.T) {
 		if got := ta.d.taken(); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%v: calls %q, want %q", c.args, got, c.want)
 		}
+	}
+}
+
+// TestThemeLists: `adhoc theme` lists the themes and marks the daemon's
+// active one (a runtime switch), not just the configured one.
+func TestThemeLists(t *testing.T) {
+	ta := newTestApp(t)
+	ta.d.snap.Theme = "contrast"
+	if code := ta.exec("theme"); code != 0 {
+		t.Fatalf("exit %d: %s", code, ta.errb)
+	}
+	want := "  tokyonight\n  catppuccin\n  light\n* contrast\n"
+	if got := ta.out.String(); got != want {
+		t.Errorf("theme output =\n%s\nwant\n%s", got, want)
 	}
 }
 
@@ -182,6 +200,9 @@ func TestUsageErrors(t *testing.T) {
 		{"list", "extra"},
 		{"new", "--bogus"},
 		{"form", "nope"},
+		{"grid"},
+		{"grid", "toggle", "1", "2", "3", "4", "5"},
+		{"theme", "a", "b"},
 		{"--no-attach", "extra"},
 	} {
 		if code := ta.exec(args...); code != 2 {
@@ -361,6 +382,29 @@ func TestProfileNames(t *testing.T) {
 	cfg.Claude.DefaultProfile = "zeta"
 	if got, want := profileNames(cfg), []string{"zeta", "alpha", "default", "orchestrator"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q want %q", got, want)
+	}
+}
+
+func TestProfileSummary(t *testing.T) {
+	for _, c := range []struct {
+		p    config.Profile
+		want string
+	}{
+		{config.Profile{}, "your Claude settings"},
+		{config.Profile{MCP: "inherit"}, "your Claude settings"},
+		{config.Profile{Model: "haiku", PermissionMode: "plan", MCP: "none", Orchestrate: true},
+			"model haiku · permissions plan · no MCP · orchestrate"},
+		{config.Profile{MCP: "/etc/adhoc/mcp.json", ExtraArgs: []string{"--verbose"}}, "MCP mcp.json · --verbose"},
+	} {
+		if got := profileSummary(c.p); got != c.want {
+			t.Errorf("profileSummary(%+v) = %q, want %q", c.p, got, c.want)
+		}
+	}
+	cfg := config.Default()
+	d := newFormDefaults(paths.Paths{ClaudeJSON: "/x/.claude.json"}, cfg, "/work")
+	if d.Cwd != "/work" || d.ClaudeJSON != "/x/.claude.json" || len(d.Summaries) != len(d.Profiles) ||
+		d.Summaries["orchestrator"] != "orchestrate" {
+		t.Errorf("newFormDefaults = %+v", d)
 	}
 }
 

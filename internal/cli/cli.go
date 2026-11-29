@@ -4,13 +4,14 @@
 // for the daemon and execs `tmux -L <socket> attach`.
 //
 // Subcommands: daemon, sidebar, placeholder, form new|rename <id>|confirm
-// <title>, nav next|prev|jump <n>|attention, new --name N --cwd D
+// <title>, palette, nav next|prev|jump <n>|attention, theme [<name>], grid
+// toggle [<id|name>...], new --name N --cwd D
 // [--profile P] [--trust], show <id|name>, kill <id|name> [--yes],
 // resume [<id|name>] (no argument = shown session), rename <id|name> <new>,
 // focus sidebar|slot|toggle, list [--json], events <id|name> [--limit N]
 // [--plain], notify test, doctor [--json] [--probe], setup-wsl [--dry-run]
 // [--yes] [--force], hook-tmux died <pane> <status> <signal>, hook <Event>, version,
-// help; launcher flag --no-attach.
+// help [--popup]; launcher flag --no-attach.
 //
 // Files: cli.go (router and shared helpers), launch.go (launcher),
 // commands.go (RPC subcommands, forms, UI processes), hook.go (tmux and
@@ -119,6 +120,9 @@ func (a *app) run(args []string) error {
 	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "help", "-h", "--help":
+		if len(rest) > 0 {
+			return a.cmdHelp(rest)
+		}
 		fmt.Fprint(a.stdout, helpText)
 		return nil
 	case "version":
@@ -132,8 +136,14 @@ func (a *app) run(args []string) error {
 		return a.cmdPlaceholder(rest)
 	case "form":
 		return a.cmdForm(rest)
+	case "palette":
+		return a.cmdPalette(rest)
 	case "nav":
 		return a.cmdNav(rest)
+	case "grid":
+		return a.cmdGrid(rest)
+	case "theme":
+		return a.cmdTheme(rest)
 	case "new":
 		return a.cmdNew(rest)
 	case "show":
@@ -181,6 +191,12 @@ Usage:
   adhoc rename <id|name> <new name>   rename a session
   adhoc kill <id|name> [--yes]        stop a session (archived; conversation kept)
   adhoc focus sidebar|slot|toggle     move keyboard focus
+  adhoc theme [<name>]                list the colour themes, or switch the
+                                      running adhoc to one (kept across
+                                      restarts until config.toml changes)
+  adhoc grid toggle [<id|name>...]    show up to 4 sessions side by side (none
+                                      = the shown and attention sessions), or
+                                      leave the grid
   adhoc events <id|name> [--limit N] [--plain]
                                       recent session events (q quits the view)
   adhoc notify test                   send a test notification ([notify] config)
@@ -191,15 +207,18 @@ Usage:
                                       keep WSL running after the terminal
                                       closes (.wslconfig, with backup; --force
                                       also replaces a read-only file)
+  adhoc help [--popup]                this text; --popup opens the key overlay
   adhoc version                       print the version
 
-Internal (run by tmux and claude): daemon, sidebar, placeholder,
+Internal (run by tmux and claude): daemon, sidebar, placeholder [--tile], palette,
 form new|rename|confirm, hook-tmux died <pane> <status> <signal>,
 hook <Event> (claude plugin hooks).
 
-Global keys (no prefix; Hangul 2-beolsik jamo work too):
+Global keys (no prefix; Hangul 2-beolsik jamo work too; [keys] in
+config.toml rebinds them):
   M-j/M-k next/prev   M-1..M-9 jump   M-u attention   M-s focus toggle
-  M-n new   M-r resume   M-z zoom   M-q detach
+  M-n new   M-x palette   M-/ or M-? help   M-w grid   M-r resume
+  M-z zoom   M-q detach
 `
 
 // parseFlags parses fs over args allowing flags and positionals to be

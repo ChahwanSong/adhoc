@@ -49,6 +49,23 @@ const (
 	// MethodDaemonRestoreStatus reports the restore reconciler's progress
 	// (v0.3); result: RestoreStatus.
 	MethodDaemonRestoreStatus = "daemon.restoreStatus"
+
+	// v0.4 methods.
+	MethodSessionPin  = "session.pin"  // params: PinParams
+	MethodSessionMove = "session.move" // params: MoveParams
+	// MethodGridToggle shows or leaves the grid view of up to 4 sessions;
+	// params: GridParams (no ids = the daemon picks the sessions).
+	MethodGridToggle = "grid.toggle"
+	// MethodUITheme switches the colour theme at runtime: the daemon
+	// persists it, restyles tmux and pushes it in Snapshot.Theme.
+	MethodUITheme = "ui.theme" // params: ThemeParams
+	// MethodSessionRecentDirs lists the directories sessions ran in,
+	// ranked by frecency, for the new-session form and the palette.
+	MethodSessionRecentDirs = "session.recentDirs" // params: RecentDirsParams; result: RecentDirsResult
+	// MethodDaemonReload re-reads config.toml's ui.theme and [keys] (no
+	// params). The launcher calls it after re-sourcing tmux.conf on a
+	// running server, so the daemon's theme and key hints agree with tmux.
+	MethodDaemonReload = "daemon.reload"
 )
 
 // Push.Event values.
@@ -93,6 +110,18 @@ type Snapshot struct {
 	// Restore is the restore reconciler's progress while it launches
 	// sessions after a restart (v0.3); nil when no restore is running.
 	Restore *RestoreStatus `json:"restore,omitempty"`
+	// Theme is the active colour theme (v0.4): ui.theme, or the last
+	// MethodUITheme switch. UIs re-render with it; "" (an older daemon)
+	// means the configured theme.
+	Theme string `json:"theme,omitempty"`
+	// Grid lists the sessions tiled in the grid view (v0.4), in tile
+	// order; empty when no grid is up.
+	Grid []string `json:"grid,omitempty"`
+	// Keys maps every bound global action (tmux.Actions names: "palette",
+	// "next", "jump1", ...) to its primary key, so the UIs' key hints follow
+	// [keys] (v0.4). An unbound action is absent; nil (an older daemon)
+	// means the default keys.
+	Keys map[string]string `json:"keys,omitempty"`
 }
 
 // RestoreStatus is the progress of the restore reconciler: Done of Total
@@ -187,6 +216,64 @@ type RenameParams struct {
 	Name string `json:"name"`
 }
 
+// PinParams are the session.pin parameters (ID resolved as IDParams).
+// Pinned sessions come first in the stable order.
+type PinParams struct {
+	ID     string `json:"id"`
+	Pinned bool   `json:"pinned"`
+}
+
+// MoveParams are the session.move parameters (ID resolved as IDParams):
+// the session moves Delta places (negative = up) within its group, pinned
+// or not, stopping at the group's ends.
+type MoveParams struct {
+	ID    string `json:"id"`
+	Delta int    `json:"delta"`
+}
+
+// GridParams are the grid.toggle parameters: the sessions to tile (at most
+// 4, resolved as IDParams). Empty IDs toggle: leave the grid, or show the
+// daemon's choice (the shown session, then those needing attention, then
+// the rest in order). IDs naming exactly the tiled sessions leave the grid;
+// other IDs rebuild it with them.
+type GridParams struct {
+	IDs []string `json:"ids,omitempty"`
+}
+
+// MaxGrid is the most sessions the grid view tiles (2x2).
+const MaxGrid = 4
+
+// ThemeParams are the ui.theme parameters: a theme name (theme.Names).
+type ThemeParams struct {
+	Name string `json:"name"`
+}
+
+// RecentDirsParams are the session.recentDirs parameters. Limit <= 0
+// means DefaultRecentDirs; the daemon caps it at MaxRecentDirs.
+type RecentDirsParams struct {
+	Limit int `json:"limit,omitempty"`
+}
+
+// Limits of session.recentDirs.
+const (
+	DefaultRecentDirs = 20
+	MaxRecentDirs     = 200
+)
+
+// RecentDirsResult is the session.recentDirs result, best first.
+type RecentDirsResult struct {
+	Dirs []RecentDir `json:"dirs"`
+}
+
+// RecentDir is one directory sessions ran in (archived ones included).
+// Only directories that still exist are listed.
+type RecentDir struct {
+	Path  string    `json:"path"`  // absolute, cleaned
+	Uses  int       `json:"uses"`  // sessions created in it
+	Last  time.Time `json:"last"`  // latest activity of any of them
+	Score float64   `json:"score"` // frecency: recency-weighted uses
+}
+
 // FocusParams are the ui.focus parameters.
 type FocusParams struct {
 	Target string `json:"target"` // FocusSidebar | FocusSlot | FocusToggle
@@ -209,7 +296,9 @@ type Handler interface {
 	// Subscribe returns a channel that delivers the current snapshot
 	// immediately and then every change (intermediate snapshots may be
 	// skipped for slow readers; the latest is never lost), plus a cancel
-	// func that releases the subscription.
+	// func that releases the subscription. Distinct snapshots must carry
+	// distinct non-zero Seqs (the server encodes each Seq once for all
+	// subscribers); Seq 0 is never reused from that cache.
 	Subscribe() (<-chan Snapshot, func())
 }
 
@@ -335,6 +424,12 @@ type server struct {
 	h     Handler
 	mu    sync.Mutex
 	conns map[*serverConn]struct{}
+
+	// pushMu guards the last encoded push line (pushLine): snapshot Seq
+	// pushSeq encodes to pushBuf.
+	pushMu  sync.Mutex
+	pushSeq uint64
+	pushBuf []byte
 }
 
 func (s *server) add(nc net.Conn) *serverConn {
@@ -515,7 +610,11 @@ func (c *serverConn) subscribe(id int64) error {
 			have = false
 			mu.Unlock()
 			if ok {
-				if err := c.write(Push{Event: EventSnapshot, Snapshot: &snap}); err != nil {
+				line, err := c.s.pushLine(&snap)
+				if err == nil {
+					err = c.writeLine(line)
+				}
+				if err != nil {
 					return
 				}
 			}
@@ -537,7 +636,35 @@ func (c *serverConn) write(v any) error {
 	if err != nil {
 		return err
 	}
-	b = append(b, '\n')
+	return c.writeLine(append(b, '\n'))
+}
+
+// pushLine is the encoded push line of snap. Every subscriber is sent the
+// same snapshot, so it is encoded once per Seq and the bytes shared; Seq 0
+// (nothing published yet) is encoded every time.
+func (s *server) pushLine(snap *Snapshot) ([]byte, error) {
+	encode := func() ([]byte, error) {
+		b, err := json.Marshal(Push{Event: EventSnapshot, Snapshot: snap})
+		return append(b, '\n'), err
+	}
+	if snap.Seq == 0 {
+		return encode()
+	}
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	if s.pushBuf != nil && s.pushSeq == snap.Seq {
+		return s.pushBuf, nil
+	}
+	b, err := encode()
+	if err != nil {
+		return nil, err
+	}
+	s.pushSeq, s.pushBuf = snap.Seq, b
+	return b, nil
+}
+
+// writeLine sends b, one complete line (it is not modified).
+func (c *serverConn) writeLine(b []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	c.nc.SetWriteDeadline(time.Now().Add(writeTimeout))

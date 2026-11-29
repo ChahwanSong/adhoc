@@ -659,7 +659,7 @@ func (d *Daemon) restoreOne(ctx context.Context, it restoreItem) bool {
 	}
 	if d.rs.show == s.rec.ID {
 		d.rs.show = ""
-		if d.lay.slot == d.lay.placeholder {
+		if d.lay.slot == d.lay.placeholder && !d.gridActive() {
 			if err := d.show(ctx, s); err != nil {
 				d.log.Printf("show restored session %s: %v", short(s.rec.ID), err)
 			}

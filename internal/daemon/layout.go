@@ -66,8 +66,11 @@ func setPaneCmd(pane, name, value string) []string {
 	return []string{"set-option", "-p", "-t", pane, name, value}
 }
 
-// roleCommand is the pane command of a sidebar/placeholder pane.
+// roleCommand is the pane command of a sidebar, placeholder or tile pane.
 func (d *Daemon) roleCommand(role string) string {
+	if role == tmux.RoleTile {
+		return d.tileCommand()
+	}
 	return claude.ShellQuote([]string{d.adhocBin, role})
 }
 
@@ -197,6 +200,10 @@ func (d *Daemon) ensureLayout(ctx context.Context) error {
 
 	mainW := sb.WindowID
 	slot, hasSlot := d.slotPane(panes, mainW, sb.ID)
+	mainWidth := sb.Width // a lone sidebar spans the window
+	if hasSlot && !slot.Zoomed {
+		mainWidth = sb.Width + 1 + slot.Width
+	}
 	var ph tmux.Pane
 	hasPH := false
 	for _, p := range panes {
@@ -244,7 +251,7 @@ func (d *Daemon) ensureLayout(ctx context.Context) error {
 		phID, slotID = ph.ID, slot.ID
 	}
 	cmds = append(cmds,
-		[]string{"resize-pane", "-t", sb.ID, "-x", strconv.Itoa(d.cfg.UI.SidebarWidth)},
+		[]string{"resize-pane", "-t", sb.ID, "-x", strconv.Itoa(d.sidebarWidth(mainWidth))},
 		// The slot's top border shows the shown session's @adhoc_label
 		// (spec §6.9). Only on the main window: globally it would also take
 		// a row from every hidden single-pane session window.
@@ -290,8 +297,13 @@ func (d *Daemon) chain(target string) [][]string {
 
 // putInSlot runs the swap chain for target in one tmux call, optionally
 // focusing the slot. A failure (layout changed behind our back) repairs the
-// layout and retries once.
+// layout and retries once. A target tiled in the grid ends the grid first.
 func (d *Daemon) putInSlot(ctx context.Context, target string, focus bool) error {
+	if d.inGrid(target) {
+		if err := d.leaveGrid(ctx, false); err != nil {
+			return err
+		}
+	}
 	for attempt := 0; ; attempt++ {
 		cmds := d.chain(target)
 		if focus {
@@ -339,11 +351,11 @@ func (d *Daemon) syncSizes(ctx context.Context) {
 		// and resizing the sidebar would unzoom the window.
 		return
 	}
-	width := d.cfg.UI.SidebarWidth
 	slotW, slotH := slot.Width, slot.Height
 	var cmds [][]string
 	// The two panes plus the 1-column border span the window.
-	if total := sb.Width + 1 + slot.Width; sb.Width != width && total >= width+2 {
+	total := sb.Width + 1 + slot.Width
+	if width := d.sidebarWidth(total); sb.Width != width && total >= width+2 {
 		cmds = append(cmds, []string{"resize-pane", "-t", sb.ID, "-x", strconv.Itoa(width)})
 		slotW = total - width - 1
 	}
@@ -353,10 +365,13 @@ func (d *Daemon) syncSizes(ctx context.Context) {
 			count[p.WindowID]++
 		}
 		for _, p := range d.panes {
-			if p.WindowID == d.lay.mainW || count[p.WindowID] != 1 {
+			// The grid window follows the client like the main window;
+			// tiles standing in for tiled sessions keep their home
+			// windows slot-sized.
+			if p.WindowID == d.lay.mainW || p.WindowID == d.grid.window || count[p.WindowID] != 1 {
 				continue
 			}
-			if p.SID == "" && p.Role != tmux.RolePlaceholder {
+			if p.SID == "" && p.Role != tmux.RolePlaceholder && p.Role != tmux.RoleTile {
 				continue
 			}
 			if p.Width != slotW || p.Height != slotH {
@@ -385,6 +400,24 @@ func (d *Daemon) syncSizes(ctx context.Context) {
 	}
 }
 
+// On a narrow terminal the sidebar takes at most narrowSidebarShare
+// percent of the main window, but no less than narrowSidebarMin cells.
+const (
+	narrowSidebarShare = 35
+	narrowSidebarMin   = 24
+)
+
+// sidebarWidth is the sidebar width for a main window total cells wide
+// (0 = unknown): ui.sidebar_width, narrowed on a small terminal so the slot
+// keeps room for claude (60 columns leave it 35, not 25).
+func (d *Daemon) sidebarWidth(total int) int {
+	w := d.cfg.UI.SidebarWidth
+	if total > 0 {
+		w = min(w, max(narrowSidebarMin, total*narrowSidebarShare/100))
+	}
+	return w
+}
+
 // resizeWindowCmds sizes one hidden window. window-size manual is set per
 // window only: `set -g window-size manual` crashes tmux 3.4.
 func resizeWindowCmds(win string, w, h int) [][]string {
@@ -409,18 +442,18 @@ func (d *Daemon) slotSize() (w, h int, ok bool) {
 		total = slot.Width
 		w = total - sb.Width - 1
 	}
-	if sb.Width != d.cfg.UI.SidebarWidth && total >= d.cfg.UI.SidebarWidth+2 {
-		w = total - d.cfg.UI.SidebarWidth - 1
+	if width := d.sidebarWidth(total); sb.Width != width && total >= width+2 {
+		w = total - width - 1
 	}
 	return w, h, w >= minSlotWidth && h > 0
 }
 
-// respawnRole restarts a dead sidebar or placeholder pane with exponential
-// backoff. The daemon pane is never respawned from here: if it is dead
+// respawnRole restarts a dead sidebar, placeholder or tile pane with
+// exponential backoff. The daemon pane is never respawned from here: if it is dead
 // while this daemon runs, this daemon is not in it, and a second daemon
 // would fail to bind the socket, die and be respawned in a loop.
 func (d *Daemon) respawnRole(ctx context.Context, p tmux.Pane) {
-	if p.Role != tmux.RoleSidebar && p.Role != tmux.RolePlaceholder {
+	if p.Role != tmux.RoleSidebar && p.Role != tmux.RolePlaceholder && p.Role != tmux.RoleTile {
 		return
 	}
 	b := d.respawns[p.ID]

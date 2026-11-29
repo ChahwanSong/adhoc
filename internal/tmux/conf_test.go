@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -68,6 +69,10 @@ func TestRenderConf(t *testing.T) {
 		"bind -n M-ㅓ ",
 		"bind -n M-u ",
 		"bind -n M-ㅕ ",
+		"bind -n M-x ",
+		"bind -n M-/ ",
+		"bind -n M-? ",
+		" - press M-r to resume'",
 		"set-hook -g pane-died",
 		bin + " hook-tmux died #{hook_pane}",
 		"#7aa2f7",
@@ -104,7 +109,7 @@ func TestRenderConf(t *testing.T) {
 		t.Error("global window-size is manual")
 	}
 	keys := mustRun(t, c, "list-keys", "-T", "root")
-	for _, want := range []string{"M-j", "M-ㅓ", "M-9", "M-ㅋ"} {
+	for _, want := range []string{"M-j", "M-ㅓ", "M-9", "M-ㅋ", "M-x", "M-ㅌ", "M-/", "M-?", "M-w", "M-ㅈ"} {
 		if !strings.Contains(keys, " "+want+" ") {
 			t.Errorf("root table lacks %s", want)
 		}
@@ -112,6 +117,15 @@ func TestRenderConf(t *testing.T) {
 	mustRun(t, c, "set-option", "-g", OptTitle, "my-session")
 	if got := mustRun(t, c, "display", "-p", "-t", "=adhoc:", "#{T:status-left}"); !strings.Contains(got, "my-session") || !strings.Contains(got, "adhoc") {
 		t.Errorf("status-left renders %q", got)
+	}
+	// In the grid view the indicator replaces the shown session's name.
+	mustRun(t, c, "set-option", "-g", OptGrid, "▦ grid")
+	if got := mustRun(t, c, "display", "-p", "-t", "=adhoc:", "#{T:status-left}"); !strings.Contains(got, "▦ grid") || strings.Contains(got, "my-session") {
+		t.Errorf("status-left in the grid renders %q", got)
+	}
+	mustRun(t, c, "set-option", "-g", OptGrid, "")
+	if got := mustRun(t, c, "display", "-p", "-t", "=adhoc:", "#{T:status-left}"); strings.Contains(got, "grid") || !strings.Contains(got, "my-session") {
+		t.Errorf("status-left after the grid renders %q", got)
 	}
 }
 
@@ -150,8 +164,9 @@ func TestDefaultBindings(t *testing.T) {
 		}
 		got[b.Key] = b.Command
 	}
-	pairs := map[string]string{"j": "ㅓ", "k": "ㅏ", "u": "ㅕ", "s": "ㄴ", "n": "ㅜ", "r": "ㄱ", "q": "ㅂ", "z": "ㅋ"}
-	var want []string
+	pairs := map[string]string{"j": "ㅓ", "k": "ㅏ", "u": "ㅕ", "s": "ㄴ", "n": "ㅜ", "r": "ㄱ", "q": "ㅂ", "z": "ㅋ",
+		"x": "ㅌ", "w": "ㅈ"}
+	want := []string{"M-/", "M-?"}
 	for l, h := range pairs {
 		want = append(want, "M-"+l, "M-"+h)
 		if got["M-"+l] != got["M-"+h] {
@@ -175,7 +190,8 @@ func TestDefaultBindings(t *testing.T) {
 			t.Errorf("%s bound", k)
 		}
 	}
-	direct := map[string]bool{"M-q": true, "M-ㅂ": true, "M-z": true, "M-ㅋ": true, "M-n": true, "M-ㅜ": true}
+	direct := map[string]bool{"M-q": true, "M-ㅂ": true, "M-z": true, "M-ㅋ": true, "M-n": true, "M-ㅜ": true,
+		"M-x": true, "M-ㅌ": true, "M-/": true, "M-?": true}
 	for k, cmd := range got {
 		if direct[k] {
 			continue
@@ -186,7 +202,7 @@ func TestDefaultBindings(t *testing.T) {
 	}
 	for k, cmd := range map[string]string{
 		"M-j": "nav next", "M-k": "nav prev", "M-3": "nav jump 3", "M-u": "nav attention",
-		"M-s": "focus toggle", "M-r": "resume ",
+		"M-s": "focus toggle", "M-r": "resume ", "M-w": "grid toggle", "M-ㅈ": "grid toggle",
 	} {
 		if !strings.Contains(got[k], bin+" "+cmd) {
 			t.Errorf("%s = %q, want %q", k, got[k], cmd)
@@ -195,8 +211,16 @@ func TestDefaultBindings(t *testing.T) {
 	if got["M-q"] != "detach-client" {
 		t.Errorf("M-q = %q", got["M-q"])
 	}
-	if want := "display-popup -E -w 60% -h 50% -T ' new session ' '" + bin + " form new'"; got["M-n"] != want {
+	newForm := "-T ' new session ' '" + bin + " form new'"
+	if want := "if-shell -F '#{&&:#{e|>=:#{client_width},76},#{e|>=:#{client_height},22}}' { display-popup -E -w 74 -h 20 " +
+		newForm + " } { display-popup -E -w 90% -h 90% " + newForm + " }"; got["M-n"] != want {
 		t.Errorf("M-n = %q, want %q", got["M-n"], want)
+	}
+	if want := "display-popup -E -w 70% -h 60% -T ' commands ' '" + bin + " palette'"; got["M-x"] != want {
+		t.Errorf("M-x = %q, want %q", got["M-x"], want)
+	}
+	if want := "display-popup -E -w 80% -h 80% -T ' help ' '" + bin + " help --popup'"; got["M-/"] != want || got["M-?"] != want {
+		t.Errorf("M-/ = %q, M-? = %q, want %q", got["M-/"], got["M-?"], want)
 	}
 	if !strings.Contains(got["M-z"], "resize-pane -Z") || !strings.Contains(got["M-z"], "#{@adhoc_shown}") {
 		t.Errorf("M-z = %q", got["M-z"])
@@ -227,6 +251,10 @@ func TestBindingCommandsExecute(t *testing.T) {
 		}
 		_, args, _ := strings.Cut(strings.TrimPrefix(b.Command, "run-shell -b '"+shellWord(bin)), " ")
 		args, _, _ = strings.Cut(args, " >/dev/null")
+		if b.Action == "resume" {
+			// Outside the grid its session format expands to "".
+			args = "resume "
+		}
 		want[args] = true
 	}
 	waitFor(t, 5*time.Second, "all binding calls", func() bool {
@@ -241,7 +269,7 @@ func TestBindingCommandsExecute(t *testing.T) {
 		}
 		return true
 	})
-	for _, k := range []string{"nav next", "nav prev", "nav jump 9", "nav attention", "focus toggle", "resume"} {
+	for _, k := range []string{"nav next", "nav prev", "nav jump 9", "nav attention", "focus toggle", "resume "} {
 		if !want[k] {
 			t.Errorf("no binding runs %q", k)
 		}
@@ -258,6 +286,37 @@ func TestBindingCommandsExecute(t *testing.T) {
 	}
 	waitFor(t, 2*time.Second, "zoom", func() bool {
 		return mustRun(t, c, "display", "-p", "-t", slot, "#{window_zoomed_flag}#{pane_active}") == "11"
+	})
+	// In the grid window zoom acts on the active tile, not the slot.
+	out := mustRun(t, c, "new-window", "-P", "-F", "#{window_id} #{pane_id}", "-t", "=adhoc:", "sleep 1000")
+	gridW, first, _ := strings.Cut(out, " ")
+	tile := mustRun(t, c, "split-window", "-h", "-P", "-F", "#{pane_id}", "-t", first, "sleep 1000")
+	mustRun(t, c, "set-option", "-g", OptGridWindow, gridW)
+	if _, err := ctl.Command(ctx, zoom); err != nil {
+		t.Fatalf("zoom in the grid: %v", err)
+	}
+	waitFor(t, 2*time.Second, "zoom in the grid", func() bool {
+		return mustRun(t, c, "display", "-p", "-t", tile, "#{window_zoomed_flag}#{pane_active}") == "11"
+	})
+	// Resume in the grid names the active tile's session: a tile standing
+	// in for an exited session, then a live session pane.
+	var resume string
+	for _, b := range DefaultBindings(bin) {
+		if b.Key == "M-r" {
+			resume = b.Command
+		}
+	}
+	mustRun(t, c, "set-option", "-p", "-t", tile, OptTileSID, "exited-1")
+	if _, err := ctl.Command(ctx, resume); err != nil {
+		t.Fatalf("resume in the grid: %v", err)
+	}
+	mustRun(t, c, "set-option", "-p", "-t", tile, OptSID, "live-2")
+	if _, err := ctl.Command(ctx, resume); err != nil {
+		t.Fatalf("resume in the grid: %v", err)
+	}
+	waitFor(t, 2*time.Second, "resume of the active tile's session", func() bool {
+		lines := readLines(log)
+		return slices.Contains(lines, "resume exited-1") && slices.Contains(lines, "resume live-2")
 	})
 	// Silent failures: no pane may end up in view-mode.
 	if modes := mustRun(t, c, "list-panes", "-a", "-F", "#{pane_in_mode}"); strings.Contains(modes, "1") {

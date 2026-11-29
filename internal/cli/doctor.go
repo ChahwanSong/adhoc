@@ -78,6 +78,7 @@ func (a *app) doctorEnv(p paths.Paths, cfg config.Config) doctor.Env {
 		Paths:    p,
 		Config:   cfg,
 		Version:  a.version,
+		Theme:    storedTheme(p, cfg),
 	}.Fill()
 }
 

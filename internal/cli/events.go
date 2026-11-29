@@ -13,7 +13,6 @@ import (
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/tmux"
 	"github.com/ChahwanSong/adhoc/internal/ui/form"
-	"github.com/ChahwanSong/adhoc/internal/ui/theme"
 )
 
 // cmdEvents handles `events <id|name> [--limit N] [--plain]`: the session's
@@ -46,7 +45,7 @@ func (a *app) cmdEvents(args []string) error {
 	}
 	if a.interactive && isTerminal(a.stdout) && !*plain {
 		cfg := a.loadConfig(p)
-		form.UseTheme(theme.ByName(cfg.UI.Theme))
+		form.UseTheme(activeTheme(p, cfg))
 		return form.RunEvents(p.CtlSocket, v.ID, v.Name)
 	}
 	var res rpc.EventsResult

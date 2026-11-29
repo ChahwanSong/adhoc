@@ -10,7 +10,7 @@
 // restart, ensureRunning, last shown session), hooks.go (hook.ingest,
 // spool replay, /clear re-key, event log), screen.go (screen fallback,
 // trust auto-answer), notify.go (commit of status changes, notifications,
-// border labels).
+// border labels), ux.go (pin, reorder, theme switch), grid.go (grid view).
 //
 // Concurrency: d.mu serialises every tmux mutation and all in-memory state;
 // RPC handlers, the status loop, the hook ingest worker and the screen
@@ -39,6 +39,7 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/claude"
 	"github.com/ChahwanSong/adhoc/internal/config"
+	"github.com/ChahwanSong/adhoc/internal/doctor"
 	"github.com/ChahwanSong/adhoc/internal/hook"
 	"github.com/ChahwanSong/adhoc/internal/notify"
 	"github.com/ChahwanSong/adhoc/internal/paths"
@@ -73,8 +74,13 @@ type Daemon struct {
 	st        *store.Store
 	tm        *tmux.Client
 	icons     theme.Icons
-	log       *log.Logger
-	logFile   io.Closer
+	// bindings is the root key table from [keys] (tmux.Bindings): the
+	// theme switch names its resume key in the exited-pane text. problems
+	// are the config problems logged at startup.
+	bindings []tmux.Binding
+	problems []string
+	log      *log.Logger
+	logFile  io.Closer
 
 	kick     chan struct{}   // cap 1: run the status loop now
 	ingest   chan hook.Event // hook.ingest -> ingestLoop
@@ -111,6 +117,8 @@ type Daemon struct {
 
 	rs        restoreState // restore reconciler (restore.go)
 	lastShown string       // id of the session last put in the slot (kvLastShown)
+	theme     string       // active theme name (ActiveTheme, ui.theme)
+	grid      gridState    // grid view (grid.go)
 
 	unmatched   int  // hook events that matched no session (debug log)
 	foreign     int  // hook events of a claude running inside a session (dropped)
@@ -177,6 +185,7 @@ func New(p paths.Paths, cfg config.Config, version string, adhocBin string) (*Da
 	}
 	logger, closer := openLog(p.LogDir)
 	tm := tmux.New(p.Socket)
+	bindings, keyErrs := tmux.Bindings(cfg.Keys, adhocBin)
 	return &Daemon{
 		p:         p,
 		cfg:       cfg,
@@ -186,6 +195,9 @@ func New(p paths.Paths, cfg config.Config, version string, adhocBin string) (*Da
 		st:        st,
 		tm:        tm,
 		icons:     theme.IconSet(cfg.UI.Icons),
+		bindings:  bindings,
+		problems:  doctor.ConfigProblems(cfg, keyErrs),
+		theme:     theme.ByName(cfg.UI.Theme).Name,
 		log:       logger,
 		logFile:   closer,
 		kick:      make(chan struct{}, 1),
@@ -239,6 +251,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return err
 	}
 	d.log.Printf("daemon %s started (pid %d, socket %s)", d.version, os.Getpid(), d.p.Socket)
+	d.logConfigProblems(d.problems)
 
 	var wg sync.WaitGroup
 	wg.Go(func() { d.statusLoop(ctx) })
@@ -316,9 +329,12 @@ func (d *Daemon) startup(ctx context.Context) error {
 	if err := d.ensureLayout(ctx); err != nil {
 		return err
 	}
+	d.loadGrid(ctx)
+	d.loadTheme(ctx)
 	d.planRestore(ctx)
 	procs, _ := claude.ReadSessionsDir(d.sessionsDir())
 	d.observe(ctx, procs)
+	d.reconcileGrid(ctx)
 	d.syncSizes(ctx)
 	d.drainSpool(ctx)
 	d.pruneEvents(ctx)
@@ -404,6 +420,7 @@ func (d *Daemon) tick(ctx context.Context) {
 		return
 	}
 	d.observe(ctx, procs)
+	d.reconcileGrid(ctx)
 	d.syncSizes(ctx)
 	// Events spooled while this daemon was briefly unreachable (startup
 	// before the socket listened, a hook that timed out under load).
@@ -493,6 +510,8 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 		return nil, d.enqueueHook(ctx, params)
 	case rpc.MethodSessionEvents:
 		return d.sessionEvents(ctx, params)
+	case rpc.MethodSessionRecentDirs:
+		return d.recentDirs(ctx, params)
 	case rpc.MethodDaemonRestoreStatus:
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -571,6 +590,32 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return nil, d.setFocus(ctx, p.Target)
+	case rpc.MethodSessionPin:
+		p, err := decode[rpc.PinParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return nil, d.pin(ctx, p.ID, p.Pinned)
+	case rpc.MethodSessionMove:
+		p, err := decode[rpc.MoveParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return nil, d.move(ctx, p.ID, p.Delta)
+	case rpc.MethodGridToggle:
+		p, err := decode[rpc.GridParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return nil, d.gridToggle(ctx, p.IDs)
+	case rpc.MethodUITheme:
+		p, err := decode[rpc.ThemeParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return nil, d.setTheme(ctx, p.Name)
+	case rpc.MethodDaemonReload:
+		return nil, d.reload(ctx)
 	case rpc.MethodTmuxEvent:
 		p, err := decode[rpc.TmuxEventParams](params)
 		if err != nil {
@@ -696,6 +741,9 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 		Focus:    d.focus,
 		Sessions: views,
 		Counts:   counts,
+		Theme:    d.theme,
+		Grid:     d.tiledIDs(),
+		Keys:     tmux.PrimaryKeys(d.bindings),
 	}
 	if d.rs.running {
 		rst := d.rs.status()
@@ -704,8 +752,8 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 	return snap
 }
 
-// syncGlobals writes @adhoc_status (status-right counters) and
-// @adhoc_title (shown session name) when they change.
+// syncGlobals writes @adhoc_status (status-right counters), @adhoc_title
+// (shown session name) and @adhoc_grid (grid indicator) when they change.
 func (d *Daemon) syncGlobals(ctx context.Context, snap rpc.Snapshot) {
 	title := ""
 	for _, v := range snap.Sessions {
@@ -718,9 +766,10 @@ func (d *Daemon) syncGlobals(ctx context.Context, snap rpc.Snapshot) {
 	want := map[string]string{
 		tmux.OptStatus: d.statusText(snap.Counts),
 		tmux.OptTitle:  title,
+		tmux.OptGrid:   d.gridIndicator(),
 	}
 	var cmds [][]string
-	for _, k := range []string{tmux.OptStatus, tmux.OptTitle} {
+	for _, k := range []string{tmux.OptStatus, tmux.OptTitle, tmux.OptGrid} {
 		if v, ok := d.globals[k]; !ok || v != want[k] {
 			cmds = append(cmds, []string{"set-option", "-g", k, want[k]})
 		}

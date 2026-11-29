@@ -185,14 +185,17 @@ func TestResizeKeepsSidebarWidth(t *testing.T) {
 	for _, sz := range [][2]int{{120, 40}, {60, 15}, {200, 50}, {150, 30}, {OuterWidth, OuterHeight}} {
 		w, ht := sz[0], sz[1]
 		h.ResizeClient(w, ht)
-		slotW := w - sidebarWidth - 1 // border column
+		// A narrow terminal narrows the sidebar to 35% (at least 24) so
+		// the slot keeps room for claude.
+		sbW := min(sidebarWidth, max(24, w*35/100))
+		slotW := w - sbW - 1 // border column
 		h.WaitFor(fmt.Sprintf("layout at %dx%d", w, ht), 10*time.Second, func() bool {
 			sb, ok1 := h.RolePane(tmux.RoleSidebar)
 			slot, ok2 := h.SessionPane(id)
 			hid, ok3 := h.SessionPane(other)
 			// The inner status line takes one row and the main window's
 			// pane-border-status (the slot's session label) another.
-			return ok1 && ok2 && ok3 && sb.Width == sidebarWidth &&
+			return ok1 && ok2 && ok3 && sb.Width == sbW &&
 				slot.Width == slotW && slot.Height == ht-2 &&
 				hid.Width == slotW && hid.Height == ht-2
 		})

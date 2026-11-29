@@ -67,8 +67,21 @@ func (a *app) launch(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeConf(p, cfg, exe); err != nil {
+	// A running server keeps the bindings of its last conf until they are
+	// unbound: the new conf unbinds the keys that one recorded.
+	running := tm.HasServer(ctx)
+	var prevKeys []string
+	if running {
+		if out, err := tm.Run(ctx, "show-options", "-gqv", tmux.OptKeys); err == nil {
+			prevKeys = strings.Fields(out)
+		}
+	}
+	keyErrs, err := writeConf(p, cfg, exe, prevKeys)
+	if err != nil {
 		return err
+	}
+	for _, w := range configWarnings(cfg, keyErrs) {
+		fmt.Fprintf(a.stderr, "adhoc: warning: %s\n", w)
 	}
 
 	tm.ConfigFile = p.TmuxConf
@@ -99,6 +112,11 @@ func (a *app) launch(args []string) error {
 			return err
 		}
 		fmt.Fprintf(a.stderr, "adhoc: warning: %v; see %s\n", err, filepath.Join(p.LogDir, "daemon.log"))
+	} else if running {
+		// The re-sourced conf may carry a new ui.theme or [keys]: the
+		// daemon re-reads them so its snapshots (the UIs' theme and key
+		// hints) agree with tmux. An older daemon lacks the method.
+		_ = callAt(p, rpc.MethodDaemonReload, nil, nil)
 	}
 	if msg := wslWarning(doctor.Env{Getenv: a.getenv}); msg != "" {
 		fmt.Fprintln(a.stderr, msg)
@@ -127,22 +145,36 @@ func selfPath() (string, error) {
 }
 
 // writeConf renders tmux.conf into DataDir (atomically, a running server
-// may source it).
-func writeConf(p paths.Paths, cfg config.Config, exe string) error {
+// may source it), with the key bindings from cfg.Keys; prevKeys are the
+// keys the running server's last conf bound (tmux.OptKeys), which it
+// unbinds first. It returns the [keys] problems (skipped or shadowing
+// entries) for the caller to report.
+func writeConf(p paths.Paths, cfg config.Config, exe string, prevKeys []string) ([]error, error) {
+	bindings, keyErrs := tmux.Bindings(cfg.Keys, exe)
 	conf, err := tmux.RenderConf(tmux.ConfData{
 		AdhocBin:     exe,
 		SidebarWidth: cfg.UI.SidebarWidth,
-		Colors:       theme.ByName(cfg.UI.Theme).TmuxColors(),
-		Bindings:     tmux.DefaultBindings(exe),
+		// A theme picked at runtime (palette) outlives relaunches, so
+		// re-sourcing this conf on a running server keeps it.
+		Colors:   theme.ByName(storedTheme(p, cfg)).TmuxColors(),
+		Bindings: bindings,
+		PrevKeys: prevKeys,
 	})
 	if err != nil {
-		return err
+		return keyErrs, err
 	}
 	tmp := p.TmuxConf + ".tmp"
 	if err := os.WriteFile(tmp, []byte(conf), 0o644); err != nil {
-		return err
+		return keyErrs, err
 	}
-	return os.Rename(tmp, p.TmuxConf)
+	return keyErrs, os.Rename(tmp, p.TmuxConf)
+}
+
+// configWarnings lists config problems that were skipped rather than
+// fatal: entries Load ignored, [keys] problems and an unknown ui.theme
+// (doctor.ConfigProblems; the daemon logs the same list).
+func configWarnings(cfg config.Config, keyErrs []error) []string {
+	return doctor.ConfigProblems(cfg, keyErrs)
 }
 
 // serverEnv is the complete environment of the tmux server: the spec §6.1

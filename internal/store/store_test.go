@@ -348,3 +348,32 @@ func TestConcurrentWriters(t *testing.T) {
 		}
 	}
 }
+
+func TestSetSortOrders(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	for i, id := range []string{"a", "b", "c"} {
+		mustCreate(t, s, &Session{ID: id, SortOrder: i + 1})
+	}
+	if err := s.SetSortOrders(ctx, map[string]int{"a": 3, "c": 1}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListSessions(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(ids(list)); got != "[c b a]" {
+		t.Errorf("order after swap = %s, want [c b a]", got)
+	}
+	// One unknown id rolls the whole change back.
+	err = s.SetSortOrders(ctx, map[string]int{"a": 1, "zz": 9})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown id: err = %v, want ErrNotFound", err)
+	}
+	if a, _ := s.GetSession(ctx, "a"); a.SortOrder != 3 {
+		t.Errorf("failed batch changed a's order to %d", a.SortOrder)
+	}
+	if err := s.SetSortOrders(ctx, nil); err != nil {
+		t.Errorf("empty batch: %v", err)
+	}
+}

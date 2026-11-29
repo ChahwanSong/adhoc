@@ -18,11 +18,12 @@
 ╰ M-n new  M-s focus ─────────╯└──────────────────────────────────────┘
 ```
 
-현재 버전은 **v0.3 (Recovery)** 입니다: 세션 생성·표시·전환·종료·재개·이름 변경, 한글 IME에서도 동작하는
-전역 단축키(v0.1), 내장 claude 플러그인의 hook으로 계산하는 상세 상태·이벤트 기록·알림(v0.2)에 더해,
-재부팅·WSL 종료·tmux 서버 종료 뒤 `adhoc`을 다시 실행하면 세션을 원래 대화로 복구하고(작업 중이던 세션은
-"계속" 프롬프트로 이어감, 아래 [지속성과 복구](#지속성과-복구)), `adhoc doctor`로 환경을 진단하고
-`adhoc setup-wsl`로 WSL이 터미널을 닫아도 꺼지지 않게 설정합니다(아래 [진단과 WSL 설정](#진단과-wsl-설정)).
+현재 버전은 **v0.4 (UX)** 입니다: 세션 생성·표시·전환·종료·재개·이름 변경, 한글 IME에서도 동작하는
+전역 단축키(v0.1), 내장 claude 플러그인의 hook으로 계산하는 상세 상태·이벤트 기록·알림(v0.2),
+재부팅·WSL 종료·tmux 서버 종료 뒤의 세션 복구와 `adhoc doctor`·`adhoc setup-wsl`(v0.3, 아래
+[지속성과 복구](#지속성과-복구), [진단과 WSL 설정](#진단과-wsl-설정))에 더해, 명령 팔레트(`M-x`)와 도움말
+(`M-/`), 사이드바 필터·고정·순서 바꾸기·상태별 묶음, 최대 4개 세션의 그리드 보기(`M-w`), 실행 중 바꿀 수
+있는 테마 네 가지, 마우스, `[keys]`로 바꾸는 전역 키, 최근 폴더·경로 완성을 갖춘 새 세션 폼을 더했습니다.
 
 ## 요구 사항
 
@@ -63,7 +64,14 @@ adhoc            # 서버가 없으면 만들고(사이드바 + 숨김 daemon) �
 ```
 
 1. `M-n`(Alt+n)으로 새 세션 폼을 엽니다. 이름, 디렉터리(`~` 사용 가능), 프로필을 고르고 Enter.
-   Claude가 아직 신뢰하지 않은 폴더면 폼이 "이 폴더를 신뢰할까요?"를 묻습니다. `y`(또는 Enter)를 고르면
+   디렉터리 칸에는 지금 폴더가 미리 채워져 있고, 글자를 치면 그 값을 대신합니다(`Backspace`는 통째로 지움,
+   먼저 `→`/`End`로 커서를 옮기면 이어서 고침, `Ctrl+U`는 지움). 칸 아래에는 최근에 세션을 연 폴더가 자주·최근
+   쓴 순서(frecency, 종료한 세션 포함)로 나오고,
+   `↑`/`↓`로 고르면 칸이 채워집니다. 글자를 치면 목록이 퍼지 검색으로 좁혀지고, `Tab`은 셸처럼 경로를
+   완성합니다(여러 개면 공통 부분까지 채우고 후보를 보여 주며, 다시 `Tab`이면 후보를 돌아가며 고름).
+   이름을 비워 두면 폴더 이름이 쓰이고, 같은 이름의 세션이 있으면 `-2`, `-3`…이 붙습니다(흐린 글씨로 미리
+   보이며 `→`로 받아 고칠 수 있음). 프로필 아래 한 줄은 그 프로필이 바꾸는 설정(model, permission mode,
+   MCP, orchestrate)을 요약합니다. Claude가 아직 신뢰하지 않은 폴더면 폼이 "이 폴더를 신뢰할까요?"를 묻습니다. `y`(또는 Enter)를 고르면
    adhoc이 claude의 신뢰 대화상자에 "Yes, I trust this folder"로 대신 답합니다(↓ 후 Enter, 실행마다 한 번).
    `n`이면 세션이 뜬 뒤 직접 답하세요(기본값 "No, exit"는 세션을 종료합니다). `~/.claude.json`은 쓰지 않습니다.
    자동 응답은 claude가 아직 시작되기 전(hook도 sessions 파일도 없을 때)에 보이는 신뢰 대화상자에만 하며,
@@ -96,30 +104,82 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
 | `M-u` | `M-ㅕ` | 주의가 필요한 다음 세션 (입력 필요 먼저, 그다음 안 본 완료; 오래된 순) |
 | `M-s` | `M-ㄴ` | 사이드바 ↔ 세션 포커스 토글 |
 | `M-n` | `M-ㅜ` | 새 세션 (팝업 폼) |
-| `M-r` | `M-ㄱ` | 표시 중인 세션 재개 (종료된 claude를 같은 대화로 다시 시작) |
-| `M-z` | `M-ㅋ` | 슬롯 줌 토글 |
+| `M-x` | `M-ㅌ` | 명령 팔레트: 세션·동작·최근 폴더를 퍼지 검색 (초성 검색: `ㄹㅍ` → `리포트`) |
+| `M-/`, `M-?` | | 도움말 (검색되는 키·팁 모음; 실제 바인딩을 보여 줌) |
+| `M-w` | `M-ㅈ` | 그리드 보기 토글: 세션 최대 4개를 한 화면에 (아래 [그리드 보기](#그리드-보기)) |
+| `M-r` | `M-ㄱ` | 표시 중인 세션 재개 (종료된 claude를 같은 대화로 다시 시작; 그리드에서는 선택한 칸의 세션) |
+| `M-z` | `M-ㅋ` | 슬롯 줌 토글 (그리드에서는 선택한 칸) |
 | `M-q` | `M-ㅂ` | detach (세션은 계속 실행) |
 
 `M-`는 Alt(Meta) 키입니다. `M-Enter`, `M-[`, `M-]`는 바인딩하지 않습니다(claude 줄바꿈, 이스케이프
 시퀀스와 충돌). claude 입력창의 줄바꿈은 `Alt+Enter`, `Ctrl+J`, 또는 `\` 다음 Enter.
+새 키(`M-x`, `M-/`, `M-?`, `M-w`)는 Claude Code와 Windows Terminal의 기본 단축키와 겹치지 않습니다.
+키는 설정의 `[keys]`로 바꿀 수 있습니다(아래 [설정](#설정)).
 
-사이드바에 포커스가 있을 때(한글 자모도 같은 키로 인식):
+사이드바에 포커스가 있을 때(한글 자모도 같은 키로 인식; 단 한글 모드에서 `Shift+j`/`k`/`g`는 `ㅓ`/`ㅏ`/`ㅎ`
+그대로라 `J`/`K`/`G`가 되지 않으니 `Shift+↓`/`Shift+↑`/`End`를 쓰세요):
 
 | 키 | 동작 |
 |---|---|
 | `j` / `k` / `↓` / `↑` | 커서 이동 |
-| `g` / `G` | 맨 위 / 맨 아래 |
+| `g` / `G` (`Home` / `End`) | 맨 위 / 맨 아래 |
 | `Enter` | 선택한 세션 표시 (종료된 세션은 재개, 일시정지 `⏸` 세션은 시작) |
+| `/` | 필터: 이름이나 폴더로 퍼지 검색 (한글·초성 입력 가능, 일치 글자 강조). `Enter` 유지, `Esc` 지움 |
 | `n` | 새 세션 |
 | `r` | 이름 변경 |
-| `x` | 종료 (확인 후) |
+| `x` | 종료 (확인 후). 표시 중이던 세션이면 다음 세션(없으면 이전 세션)을 표시 |
 | `R` | 재개 |
+| `p` | 고정(pin) / 해제. 고정 세션은 맨 위에 모이고 이름 뒤에 `▪` |
+| `J` / `K` (`Shift+↓` / `Shift+↑`) | 화면에 보이는 아래 / 위 행을 지나도록 순서 이동 (고정 세션끼리, 나머지끼리; 필터로 숨은 행은 건너뛰고, 상태별 묶음에서는 같은 묶음 안에서만) |
+| `o` | 상태별 묶어 보기 토글 (입력 필요 · 작업 중 · 완료 · 대기 · 종료) |
+| `Space` | 그리드에 넣을 세션 표시/해제 (최대 4개, 이름 뒤에 `▦`; 표시 후 커서가 다음 줄로) |
+| `w` (`ㅈ`) | 표시한 세션들로 그리드 보기 (표시가 없으면 `M-w`와 같은 토글) |
 | `l` (`ㅣ`) | 선택한 세션의 이벤트 기록 팝업 (`j`/`k` 스크롤, `g`/`G` 처음/끝, `q` 닫기) |
-| `q` / `Esc` | 세션(슬롯)으로 포커스 |
+| `?` | 도움말 |
+| `q` / `Esc` | 세션(슬롯)으로 포커스 (`Esc`는 필터, 그다음 그리드 표시를 먼저 지움) |
 
-사이드바 순서는 고정입니다(고정(pin) 세션 먼저, 그다음 생성 순서). 상태가 바뀌어도 순서가 바뀌지 않으므로
-`M-1`…`M-9`는 항상 같은 세션을 가리킵니다. 입력 필요/안 본 완료 세션은 목록 위 "주의 띠"에 칩으로 표시되고
-`M-u`로 순회합니다.
+마우스: 행을 클릭하면 선택, 더블클릭(0.4초 안에 같은 행을 한 번 더)하면 표시, 주의 띠의 칩을 클릭하면 그
+세션을 표시, 휠은 커서 이동. 사이드바가 막 뜬 순간(첫 상태를 받기 전)에 누른 키는 버리지 않고 모아 두었다가 적용합니다.
+
+사이드바 순서는 고정입니다(고정(pin) 세션 먼저, 그다음 생성 순서이고 `J`/`K`로 바꿀 수 있음). 상태가 바뀌어도
+순서가 바뀌지 않으므로 `M-1`…`M-9`는 항상 같은 세션을 가리킵니다. 입력 필요/안 본 완료 세션은 목록 위
+"주의 띠"에 칩으로 표시되고 `M-u`로 순회합니다. `o`(또는 `ui.group_by_status = true`)는 상태별 묶음으로
+보여 줄 뿐 순서와 `M-1`…`M-9`는 그대로입니다. 창 높이가 20줄 미만이면 사이드바가 압축 모드(머리·바닥 한 줄,
+세션마다 한 줄, 선택한 세션만 두 줄)로 바뀌고, 터미널이 좁으면 사이드바 폭이 창의 35%(최소 24칸)로 줄어
+슬롯에 claude를 쓸 자리를 남깁니다. 세션을 종료하면 커서는 화면에서 그 자리에 오는 행으로 갑니다.
+
+### 그리드 보기
+
+`M-w`(사이드바 `w`, 팔레트의 "Toggle grid", `adhoc grid toggle [<id|name>...]`)는 세션을 최대 4개까지
+`grid` 창에 타일로 보여 줍니다(1개 1x1, 2개 좌우 1x2, 3–4개 2x2; 3개면 한 칸은 빈 칸). 사이드바에서
+`Space`로 표시한 세션이 있으면 그 세션들을, 없으면 표시 중인 세션 → 주의가 필요한 세션 → 나머지 순서로
+고릅니다. 슬롯과 같은 swap 방식이라 claude는 다시 시작하지 않고(pane·프로세스 그대로), 상태줄 왼쪽에
+`▦ grid M-w leave`가 보입니다. 칸마다 테두리에 `<이름> · <상태>`가 상태 색으로 표시되고(긴 이름만 잘림),
+선택한 칸의 이름은 강조, 나머지는 흐리게 그려집니다. `M-z`는 선택한 칸을 줌하고(상태줄에 `zoomed`),
+그리드에 보이는 세션의 완료는 본 것으로 처리됩니다.
+
+- 나가기: `M-w`를 다시 누르거나, 아무 세션이나 표시하거나(`M-j`/`M-k`, `M-1`…, 사이드바 `Enter`, 팔레트),
+  `M-s`로 사이드바로 가면 모든 pane이 원래 창으로 돌아가고 슬롯 크기로 맞춰집니다. 그리드가 슬롯에서
+  가져간 세션은 `M-w`/`M-s`로 나갈 때 다시 슬롯에 표시됩니다.
+- 그리드 안에서 claude가 끝나면 그 칸은 테두리에 `<이름> · exited`가 남고 본문에 종료 상태와
+  `M-r`(그 칸의 세션 재개)·`M-w`(나가기) 안내가 보입니다. 세션을 종료(kill)하면 그 칸은 빈 칸이 됩니다.
+  어느 쪽이든 남는 pane은 없습니다.
+- daemon이 다시 떠도 열려 있던 그리드를 그대로 이어받습니다.
+
+### 명령 팔레트, 도움말, 테마
+
+- `M-x` 팔레트는 세션(Enter로 표시), 동작(새 세션, 표시 중인 세션의 재개·이름 변경·종료·고정·순서 이동·
+  이벤트·줌, 그리드, 테마 바꾸기, doctor, 도움말, detach), 최근 폴더(Enter로 그 폴더에서 새 세션)를 한 목록에서
+  찾습니다. `Tab`/`Shift+Tab`은 종류 필터(전체·세션·동작·폴더), 클릭으로 실행, `Esc`로 닫기. 그리드 위에서
+  열면 세션 동작은 선택한 칸의 세션에 적용됩니다. 키 표시는 `[keys]`로 바꾼 키를 따릅니다(사이드바 바닥,
+  placeholder도 같음).
+- `M-/`(또는 `M-?`, 사이드바 `?`) 도움말은 전역 키(설정의 `[keys]` 반영)·사이드바·팝업 키와 Claude Code·WSL
+  팁을 검색해 보여 줍니다.
+- 테마는 `tokyonight`(기본), `catppuccin`, `light`, `contrast` 네 가지이며 모두 대비 검사(글자 ≥ 4.5:1,
+  강조색과 상태 색 ≥ 3:1, 선택 행 배경 위에서도)를 통과합니다. 종료(`exited`) 색만은 일부러 흐리게 두어
+  ≥ 1.5:1이고 대기 색보다 어둡습니다. 팔레트의 "Theme: …" 또는 `adhoc theme <이름>`으로 실행 중에 바꾸면 tmux 상태줄·테두리·팝업,
+  사이드바, placeholder, 폼이 바로 새 테마로 그려지고, 선택은 다시 시작해도 유지됩니다(설정의 `ui.theme`를
+  고치면 다시 설정을 따름). `adhoc theme`만 실행하면 목록과 현재 테마를 보여 줍니다.
 
 ## 상태와 알림
 
@@ -188,9 +248,15 @@ model = "haiku"
 mcp = "none"              # MCP 서버를 띄우지 않아 메모리 절약 (--strict-mcp-config)
 
 [ui]
-theme = "tokyonight"      # tokyonight | light | contrast
+theme = "tokyonight"      # tokyonight | catppuccin | light | contrast (실행 중 변경: 팔레트, adhoc theme)
 sidebar_width = 34        # 20 미만은 20으로 맞춤
 icons = "unicode"         # unicode | ascii
+group_by_status = false   # true면 사이드바를 상태별 묶음으로 시작 (사이드바 o로 토글)
+
+[keys]                    # 전역 키 바꾸기 (동작 = "tmux 키 이름"; 생략한 동작은 기본값)
+next = "M-l"              # Alt+l 과 한글 자모 M-ㅣ 가 함께 바인딩됨
+help = ["M-/", "M-?"]     # 키 여러 개: 배열 또는 공백으로 구분한 문자열
+grid = "none"             # "none" 또는 "" = 바인딩 해제 (adhoc을 다시 실행하면 적용)
 
 [notify]                  # 알림 (위 "상태와 알림" 참고; daemon 시작 시 읽음)
 bell = true
@@ -200,6 +266,17 @@ windows_toast = false
 [env]
 passthrough = ["CORP_*"]  # 세션 환경에 추가로 넘길 변수 (끝에 * 허용)
 ```
+
+`[keys]`의 동작 이름: `next`, `prev`, `jump1`…`jump9`, `attention`, `focus`, `new`, `palette`, `help`,
+`grid`, `resume`, `zoom`, `detach`. 키는 `C-`(Ctrl)나 `M-`(Alt)가 있어야 하고(F1–F12 제외), Alt+영문 키에는
+2벌식 자모 키가 자동으로 함께 바인딩됩니다. 다음은 거부되어 바인딩하지 않습니다: `M-Enter`·`M-[`·`M-]`(Alt
+조합 포함), `C-c`·`C-d`·`C-m`·`C-i`·`C-[`·`C-h`·`C-j`, 알 수 없는 동작·키, 두 동작에 같은 키. 거부된
+항목만 있으면 그 동작은 기본 키를 유지합니다. Claude Code(`M-p`·`M-o`·`M-t`·`M-v`·`M-b`·`M-f`·`M-d`·`M-y`·`M-m`
+등)나 Windows Terminal(`M-Space`, Alt+화살표 등)과 겹치는 키는 바인딩하되 경고합니다. 문제는 `adhoc` 실행 시
+경고로 출력되고 daemon 로그와 `adhoc doctor`의 `keys` 항목에도 나타납니다(설정 오류로 실행이 막히지 않음).
+`[keys]`와 `ui.theme`를 고친 뒤 `adhoc`을 다시 실행하면(서버가 떠 있어도) 바뀐 키 표가 그대로 적용됩니다:
+빠지거나 옮긴 키는 바인딩이 풀리고, daemon이 새 키와 테마를 다시 읽어 사이드바·팔레트·도움말의 키 표시도
+맞춰집니다. 그 전까지는 실행 중인 키가 그대로입니다.
 
 세션의 환경 변수는 허용 목록(HOME, PATH, LANG, TERM, `ANTHROPIC_*`, 프록시, `WSL_*` 등)만 전달됩니다.
 `CLAUDECODE`, `CLAUDE_CODE_*`, `TMUX` 같은 변수는 제거되므로 Claude Code 세션 안이나 다른 tmux 안에서
@@ -287,6 +364,7 @@ slash 명령을 대신 입력하지 않으며, 기본 tmux 서버나 Claude 백�
 | `locale`, `terminal` | UTF-8 로케일, truecolor·Windows Terminal 여부 (값 대신 판정만 출력) |
 | `memory`, `disk` | 남은 메모리 대비 세션 수, 상태 디렉터리 여유 공간 |
 | `plugin`, `trust`, `leak` | 내장 플러그인 버전, 세션 폴더 신뢰 여부, Claude Code 세션 안에서 실행했는지 |
+| `keys`, `theme` | `[keys]`의 거부·무시된 항목과 다른 프로그램 단축키와 겹치는 키, 알 수 없는 `ui.theme` |
 | `probe` | `--probe`일 때만: `claude -p`로 아주 짧은 요청 한 번(최대 90초)을 보내 인증·모델·네트워크 오류를 분류 |
 
 - `adhoc doctor --json`은 같은 결과를 JSON으로 출력합니다.
@@ -322,6 +400,9 @@ adhoc show|kill|rename <id|name> ...   (kill --yes 는 확인 생략)
 adhoc resume [<id|name>]         인자가 없으면 표시 중인 세션
 adhoc nav next|prev|jump <n>|attention
 adhoc focus sidebar|slot|toggle
+adhoc theme [<이름>]             테마 목록 / 실행 중인 adhoc의 테마 바꾸기 (유지됨)
+adhoc grid toggle [<id|name>...] 그리드 보기 (세션 최대 4개; 인자 없으면 토글)
+adhoc help [--popup]             사용법 / --popup: 도움말 오버레이
 adhoc events <id|name> [--limit N] [--plain]   세션 이벤트 기록 (터미널에서는 q로 닫는 보기)
 adhoc notify test                [notify] 설정으로 테스트 알림 보내기
 adhoc doctor [--json] [--probe]  환경 진단 (실패가 있으면 종료 코드 1)
@@ -329,8 +410,8 @@ adhoc setup-wsl [--dry-run] [--yes] [--force]   WSL이 터미널을 닫아도 �
 adhoc version | help
 ```
 
-`daemon`, `sidebar`, `placeholder`, `form`, `hook`(claude 플러그인 hook), `hook-tmux`는 adhoc 내부용
-서브커맨드입니다.
+`daemon`, `sidebar`, `placeholder`, `palette`, `form`, `hook`(claude 플러그인 hook), `hook-tmux`는 adhoc
+내부용 서브커맨드입니다.
 
 ## 개발
 
@@ -342,6 +423,9 @@ make lint                  # go vet
 make e2e                   # 중첩 tmux 하네스 + 가짜 claude 로 실제 키 입력 시나리오
 ADHOC_STRESS=1 go test -tags e2e -v -run TestRestoreStress ./internal/e2e/
                            # 복구 부하 점검 (선택, 약 30초): 세션 20개 중 8개 작업 중에 재부팅 2회, 2회차는 복구 중 daemon SIGKILL
+ADHOC_PERF=1 go test -tags e2e -v -run TestPerf ./internal/e2e/
+                           # 체감 성능 측정 (선택, 약 30초): 세션 10개로 M-j·팔레트 지연 p50/p95, daemon·사이드바 CPU/RSS
+go test -run '^$' -bench . ./internal/ui/sidebar/   # 사이드바 한 프레임 렌더 시간 (세션 20개)
 scripts/smoke-real.sh      # 실제 claude(haiku)로 스모크 테스트 (선택; 토큰 소량 사용)
 scripts/release.sh v0.1.0  # dist/ 에 릴리스 tarball 2개 + checksums.txt
 ```
@@ -375,9 +459,12 @@ on the left and the selected session on the right. Sessions live in that server,
 does not stop them; run `adhoc` again to reattach. v0.1 covered creating, showing, switching, killing,
 resuming and renaming sessions and global Alt-key bindings that also work in Korean IME mode. v0.2 added
 detailed status from an embedded claude plugin's hooks (running tool, permission prompts, questions,
-subagent count `↯n`, last answer), a per-session event log and notifications. The current version, v0.3
-(Recovery), restores every session to its conversation after a reboot, WSL shutdown or tmux server death
-(interrupted ones continue with a resume prompt), and adds `adhoc doctor` and `adhoc setup-wsl`.
+subagent count `↯n`, last answer), a per-session event log and notifications. v0.3 (Recovery) restores
+every session to its conversation after a reboot, WSL shutdown or tmux server death (interrupted ones
+continue with a resume prompt), and adds `adhoc doctor` and `adhoc setup-wsl`. The current version, v0.4
+(UX), adds the command palette, the help overlay, sidebar filter/pin/reorder/group-by-status, the grid view
+of up to 4 sessions, four runtime-switchable themes, mouse support, configurable global keys (`[keys]`) and
+a new-session form with recent folders and path completion.
 
 - **Requirements:** Ubuntu 24.04 (native or WSL2), tmux 3.4+ (`sudo apt-get install -y tmux`), the
   `claude` CLI. On WSL2 you need WSL 2.5.4+ (`wsl --update`) and `[general]` / `instanceIdleTimeout=-1`
@@ -396,12 +483,42 @@ subagent count `↯n`, last answer), a per-session event log and notifications. 
 - **Install:** `curl -fsSL https://raw.githubusercontent.com/ChahwanSong/adhoc/dev/scripts/install.sh | sh`
   (verifies sha256, installs to `~/.local/bin`; `ADHOC_VERSION`, `ADHOC_INSTALL_DIR` override).
 - **Keys:** `M-j`/`M-k` next/prev, `M-1..9` jump, `M-u` next session needing attention, `M-s` focus
-  toggle, `M-n` new, `M-r` resume, `M-z` zoom, `M-q` detach, each also bound to its Hangul 2-beolsik
-  jamo. Sidebar: `j/k` move, `Enter` show, `n` new, `r` rename, `x` kill, `R` resume, `l` events popup,
-  `q`/`Esc` back.
+  toggle, `M-n` new (recent folders by frecency with `↑`/`↓` and fuzzy filtering, `Tab` path completion,
+  name suggested from the folder with a unique `-2` suffix, a one-line profile summary), `M-x` command palette (fuzzy, Hangul initial-consonant search), `M-/` or `M-?` help
+  overlay, `M-w` grid view, `M-r` resume, `M-z` zoom (the active tile in the grid), `M-q` detach, each Alt+letter also bound
+  to its Hangul 2-beolsik jamo; none clashes with Claude Code or Windows Terminal defaults. Sidebar: `j/k`
+  move, `Enter` show, `/` fuzzy filter (`Enter` keeps, `Esc` clears), `n` new, `r` rename, `x` kill (a shown
+  session is replaced by its neighbour), `R` resume, `p` pin, `J`/`K` (or `Shift+↓`/`Shift+↑`, which also
+  work in Hangul IME mode where Shift+j/k/g stay ㅓ/ㅏ/ㅎ) move the row past the displayed neighbour within
+  the pinned or unpinned group (hidden rows skipped, within a status group when grouped), `o` group by
+  status, `Space` mark for the grid (up to 4), `w` grid of the marked, `l` events popup, `?` help,
+  `q`/`Esc` back (`Esc` clears marks first); click selects, a double-click (within 0.4 s) shows, a chip
+  click shows that session, the wheel moves. Key hints (sidebar footer, placeholder, palette) follow
+  `[keys]`. Keys typed before the first snapshot are queued. Under 20
+  rows the sidebar turns compact (one line per session).
+- **Grid view:** `M-w` (or sidebar `w`, the palette, `adhoc grid toggle [ids]`) tiles up to 4 sessions
+  in a `grid` window (1x1, 1x2 or 2x2) by swapping their panes in, like the slot does: no restart, the
+  status line shows `▦ grid`. Without marked sessions it takes the shown session, then those needing
+  attention, then the rest. `M-w` again, showing any session (`M-j`, `M-1`, `Enter`, ...) or `M-s` returns
+  every pane to its home window, slot-sized. Tile borders show `<name> · <state>` in the state colour
+  (only the name is shortened), the active tile's name highlighted; the status line adds `M-w leave` and
+  `zoomed`. A session that exits in the grid leaves a tile naming it with its exit status, where `M-r`
+  resumes it; a killed one leaves a free tile; nothing is orphaned. Tiled sessions count as seen.
+- **Keys config:** `[keys]` maps actions (`next`, `prev`, `jump1..9`, `attention`, `focus`, `new`,
+  `palette`, `help`, `grid`, `resume`, `zoom`, `detach`) to tmux keys (a string, space-separated keys or an
+  array; `"none"` unbinds). Reserved keys (`M-Enter`, `M-[`, `M-]`, `C-c`, `C-d`, `C-m`, `C-i`, `C-[`,
+  `C-h`, `C-j`) and bad entries are skipped with a warning (launcher, daemon log, `adhoc doctor` check
+  `keys`); keys shadowing a Claude Code or Windows Terminal shortcut are bound with a warning. Running
+  `adhoc` again after an edit replaces the key table on the live server (dropped keys are unbound) and
+  the daemon reloads `[keys]` and `ui.theme`.
+- **Themes:** `tokyonight` (default), `catppuccin`, `light`, `contrast`, all contrast-checked (text >= 4.5:1,
+  accent and state colours >= 3:1 on plain and selected rows; `exited` is deliberately dim, >= 1.5:1). Switch at
+  runtime from the palette or with `adhoc theme <name>`: tmux styles, sidebar, placeholder and popups
+  restyle at once and the choice persists until `ui.theme` in config.toml is edited.
 - **Config:** `~/.config/adhoc/config.toml` with `[claude]` (binary, default_profile, `restore`,
   `stagger_restore_seconds`, `resume_prompt`), `[profiles.<name>]` (model, permission_mode,
-  mcp, orchestrate), `[ui]`, `[notify]`, `[env] passthrough`. Session panes get an allowlisted
+  mcp, orchestrate), `[ui]` (theme, sidebar_width, icons, group_by_status), `[keys]`, `[notify]`,
+  `[env] passthrough`. Session panes get an allowlisted
   environment; `CLAUDECODE`, `CLAUDE_CODE_*` and `TMUX` are stripped.
 - **Status and notifications:** sessions run with `CLAUDE_CODE_PLUGIN_DIRS=<data dir>/plugin` (the user's
   own value is appended only if `CLAUDE_CODE_PLUGIN_DIRS` is in `env.passthrough`); its hooks run
@@ -439,7 +556,8 @@ subagent count `↯n`, last answer), a per-session event log and notifications. 
 - **Development:** `make build`, `make test`, `make lint`, `make e2e` (nested-tmux harness with a fake
   claude; `ADHOC_STRESS=1 go test -tags e2e -v -run TestRestoreStress ./internal/e2e/` adds the opt-in
   restore load check: 20 sessions, 8 mid-turn, two reboots, the second with the daemon SIGKILLed
-  mid-restore), `scripts/smoke-real.sh` (real claude, haiku: a plain turn and an approved permission prompt;
+  mid-restore; `ADHOC_PERF=1 ... -run TestPerf` logs M-j and palette latency and idle CPU/RSS with 10
+  sessions), `scripts/smoke-real.sh` (real claude, haiku: a plain turn and an approved permission prompt;
   `--recovery`: kill the tmux server mid-tool-call, rerun the launcher, check the `--resume` + resume-prompt
   relaunch finishes its turn; runs in `bypassPermissions` unless `SMOKE_RECOVERY_MODE` says otherwise),
   `scripts/release.sh vX.Y.Z`.

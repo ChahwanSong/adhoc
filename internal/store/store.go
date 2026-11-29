@@ -320,6 +320,33 @@ func (s *Store) NextSortOrder(ctx context.Context) (int, error) {
 	return n, nil
 }
 
+// SetSortOrders sets the sort_order of several sessions (id -> order) in
+// one transaction, so a reorder is never half applied. UpdatedAt is left
+// alone. It returns ErrNotFound (and changes nothing) if any id is absent.
+func (s *Store) SetSortOrders(ctx context.Context, orders map[string]int) error {
+	if len(orders) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: set sort orders: %w", err)
+	}
+	defer tx.Rollback()
+	for id, order := range orders {
+		res, err := tx.ExecContext(ctx, "UPDATE sessions SET sort_order = ? WHERE id = ?", order, id)
+		if err == nil {
+			err = rowAffected(res)
+		}
+		if err != nil {
+			return fmt.Errorf("store: set sort order of %s: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: set sort orders: %w", err)
+	}
+	return nil
+}
+
 // SetKV stores v under k, replacing any previous value.
 func (s *Store) SetKV(ctx context.Context, k, v string) error {
 	_, err := s.db.ExecContext(ctx,

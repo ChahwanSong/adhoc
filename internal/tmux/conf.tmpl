@@ -21,7 +21,6 @@ set -g history-limit 50000
 
 # --- windows / panes --------------------------------------------------------
 set -g remain-on-exit on
-set -g remain-on-exit-format '#[fg={{.C.Error}}]session exited (status #{pane_dead_status}#{?pane_dead_signal, signal #{pane_dead_signal},})#[fg={{.C.Muted}}] - press M-r to resume'
 set -g automatic-rename off
 set -g allow-rename off
 set -g detach-on-destroy off
@@ -30,54 +29,28 @@ set -g display-time 1500
 set -g @adhoc_sidebar_width {{.SidebarWidth}}
 {{- end}}
 
-# --- theme: status line -----------------------------------------------------
+# --- status line, borders, popups (layout; colours below) ------------------
 set -g status on
 set -g status-position bottom
 set -g status-interval 5
 set -g status-justify left
-set -g status-style 'bg=default,fg={{.C.Fg}}'
 set -g status-left-length 60
-set -g status-left '#[fg={{.C.Accent}},bold,reverse]▌adhoc▐#[default] #[fg={{.C.Fg}},bold]#{=/40/…:@adhoc_title}#[default] '
 set -g status-right-length 80
-# The daemon writes plain counters to #{@adhoc_status} ("⚡3 ⚠1 ✓2 ✗1", or
-# "*3 !1 v2 x1" with ascii icons). Each nested s/// below matches one
-# state's chip, colours it and appends its label, giving
-# "⚡3 working ⚠1 needs ✓2 done ✗1 error" (spec §6.9). The value only
-# ever holds icon+number chips and no inserted style or label matches
-# another pattern, so no word boundary is needed (and tmux 3.4 regsub
-# copies a backreference to an empty group, e.g. "(^| )", as a literal
-# digit). "#," is a literal comma inside a format argument.
-set -g status-right '#{s/(✗|x)([0-9]+)/#[fg={{.C.Error}}#,bold]\1\2 error#[default]/:#{s/(✓|v)([0-9]+)/#[fg={{.C.Done}}]\1\2 done#[default]/:#{s/(⚠|!)([0-9]+)/#[fg={{.C.NeedsInput}}#,bold]\1\2 needs#[default]/:#{s/(⚡|\*)([0-9]+)/#[fg={{.C.Working}}]\1\2 working#[default]/:@adhoc_status}}}} #[fg={{.C.Muted}}]│ %H:%M '
 # Session windows are an implementation detail: hide the window list.
 set -g window-status-format ''
 set -g window-status-current-format ''
 set -g window-status-separator ''
-set -g message-style 'bg=default,fg={{.C.Accent}}'
-set -g message-command-style 'bg=default,fg={{.C.Accent}}'
-set -g mode-style 'bg={{.C.SelBg}},fg={{.C.Fg}}'
-set -g clock-mode-colour '{{.C.Accent}}'
-
-# --- theme: pane borders ----------------------------------------------------
 # pane-border-status stays off globally: in tmux 3.4 it also takes a line
 # from single-pane (hidden session) windows, so slot-sized windows would be
-# one row short. The daemon enables it (top) on the main window only, where
-# the slot's border shows the shown session's #{@adhoc_label} ("name ·
-# state · ↯n", set per session pane by the daemon) or, without one,
-# #{@adhoc_title}; with neither (no session shown) nothing is drawn.
+# one row short. The daemon enables it (top) on the main window and the grid
+# window, where a session pane's border shows its label (#{@adhoc_label} and
+# #{@adhoc_label_state}: "name · state · ↯n", set per session pane by the
+# daemon) or, without one, #{@adhoc_title}; with neither (no session shown)
+# nothing is drawn.
 set -g pane-border-lines heavy
-set -g pane-border-style 'fg={{.C.Muted}}'
-set -g pane-active-border-style 'fg={{.C.Accent}}'
-set -g pane-border-format '#{?#{==:#{@adhoc_role},sidebar},,#{?#{@adhoc_label},#[fg={{.C.Accent}}]#[bold] #{@adhoc_label} ,#{?#{@adhoc_title},#[fg={{.C.Accent}}]#[bold] #{@adhoc_title} ,}}}'
-
-# --- theme: popups and menus ------------------------------------------------
 set -g popup-border-lines rounded
-set -g popup-style 'bg=default,fg={{.C.Fg}}'
-set -g popup-border-style 'fg={{.C.Accent}}'
 set -g menu-border-lines rounded
-set -g menu-style 'bg=default,fg={{.C.Fg}}'
-set -g menu-border-style 'fg={{.C.Accent}}'
-set -g menu-selected-style 'bg={{.C.SelBg}},fg={{.C.Fg}},bold'
-
+{{template "styles" .}}
 # --- hooks ------------------------------------------------------------------
 # pane-died: #{hook_pane} is reliable (in pane-exited / window-unlinked
 # #{pane_id} / #{window_id} point at the wrong objects). Status and signal
@@ -88,6 +61,51 @@ set-hook -g pane-died {
 
 # --- key bindings (root table, no prefix) -----------------------------------
 # Never bind Alt+Enter (claude newline), Alt+[ or Alt+] (escape sequences).
+# source-file only adds bindings: first unbind every key an earlier conf
+# may have bound (the defaults and #{@adhoc_keys}), so a key dropped from
+# [keys] stops working when adhoc re-sources this file.
+{{- range .Unbind}}
+unbind -n {{.}}
+{{- end}}
 {{- range .Bindings}}
 bind -n {{.Key}} {{.Command}}
 {{- end}}
+set -g @adhoc_keys {{.KeyList}}
+{{define "styles"}}
+# --- theme ------------------------------------------------------------------
+# Only colours live here: adhoc re-sources this block alone (RenderStyles) to
+# switch themes on a running server.
+set -g remain-on-exit-format '#[fg={{.C.Error}},bold]session exited (status #{pane_dead_status}#{?pane_dead_signal, signal #{pane_dead_signal},})#[fg={{.C.Muted}}]{{.ResumeHint}}'
+set -g status-style 'bg=default,fg={{.C.Fg}}'
+# In the grid view (#{@adhoc_grid} set by the daemon) the indicator replaces
+# the shown session's name, which is not on screen there, with the key that
+# leaves it (the sidebar is hidden). A zoomed pane says so: the window list,
+# where tmux would show its Z flag, is hidden.
+set -g status-left '#[fg={{.C.Accent}},bold,reverse]▌adhoc▐#[default] #{?@adhoc_grid,#[fg={{.C.Working}}#,bold]#{@adhoc_grid}{{if .GridHint}}#[fg={{.C.Muted}}#,nobold] {{.GridHint}}{{end}},#[fg={{.C.Fg}}#,bold]#{=/40/…:@adhoc_title}}#{?window_zoomed_flag,#[fg={{.C.Accent}}#,nobold] zoomed,}#[default] '
+# The daemon writes plain counters to #{@adhoc_status} ("⚡3 ⚠1 ✓2 ✗1", or
+# "*3 !1 v2 x1" with ascii icons). Each nested s/// below matches one
+# state's chip, colours it and appends its label, giving
+# "⚡3 working ⚠1 needs ✓2 done ✗1 error" (spec §6.9). The value only
+# ever holds icon+number chips and no inserted style or label matches
+# another pattern, so no word boundary is needed (and tmux 3.4 regsub
+# copies a backreference to an empty group, e.g. "(^| )", as a literal
+# digit). "#," is a literal comma inside a format argument.
+set -g status-right '#{s/(✗|x)([0-9]+)/#[fg={{.C.Error}}#,bold]\1\2 error#[default]/:#{s/(✓|v)([0-9]+)/#[fg={{.C.Done}}]\1\2 done#[default]/:#{s/(⚠|!)([0-9]+)/#[fg={{.C.NeedsInput}}#,bold]\1\2 needs#[default]/:#{s/(⚡|\*)([0-9]+)/#[fg={{.C.Working}}]\1\2 working#[default]/:@adhoc_status}}}} #[fg={{.C.Muted}}]│ %H:%M '
+set -g message-style 'bg=default,fg={{.C.Accent}}'
+set -g message-command-style 'bg=default,fg={{.C.Accent}}'
+set -g mode-style 'bg={{.C.SelBg}},fg={{.C.Fg}}'
+set -g clock-mode-colour '{{.C.Accent}}'
+set -g pane-border-style 'fg={{.C.Muted}}'
+set -g pane-active-border-style 'fg={{.C.Accent}}'
+# A session label is " <name><state> " (@adhoc_label, @adhoc_label_state):
+# only the name is cut to fit the pane (7 cells go to the border, the
+# padding and the ellipsis), so the state always shows, in its state
+# colour. In the grid the inactive tiles' names are muted, so the active
+# tile stands out.
+set -g pane-border-format '#{?#{==:#{@adhoc_role},sidebar},,#{?#{@adhoc_label},#{?#{&&:#{==:#{window_id},#{@adhoc_gridw}},#{!=:#{pane_active},1}},#[fg={{.C.Muted}}],#[fg={{.C.Accent}}]#[bold]} #{?#{e|>:#{e|-:#{pane_width},#{e|+:#{w:@adhoc_label_state},7}},0},#{=/#{e|-:#{pane_width},#{e|+:#{w:@adhoc_label_state},7}}/…:@adhoc_label},}#[nobold]#{?#{m:*needs input*,#{@adhoc_label_state}},#[fg={{.C.NeedsInput}}]#[bold],#{?#{m:*error*,#{@adhoc_label_state}},#[fg={{.C.Error}}]#[bold],#{?#{m:*exited*,#{@adhoc_label_state}},#[fg={{.C.Error}}],#{?#{m:*working*,#{@adhoc_label_state}},#[fg={{.C.Working}}],#{?#{m:*done*,#{@adhoc_label_state}},#[fg={{.C.Done}}],#[fg={{.C.Muted}}]}}}}}#{@adhoc_label_state} ,#{?#{@adhoc_title},#[fg={{.C.Accent}}]#[bold] #{@adhoc_title} ,}}}'
+set -g popup-style 'bg=default,fg={{.C.Fg}}'
+set -g popup-border-style 'fg={{.C.Accent}}'
+set -g menu-style 'bg=default,fg={{.C.Fg}}'
+set -g menu-border-style 'fg={{.C.Accent}}'
+set -g menu-selected-style 'bg={{.C.SelBg}},fg={{.C.Fg}},bold'
+{{end}}

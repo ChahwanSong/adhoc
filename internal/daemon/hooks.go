@@ -389,7 +389,7 @@ func (d *Daemon) ingestLocked(ctx context.Context, ev hook.Event) {
 		// (clear) that follows carries the new session.
 	default:
 		now := time.Now()
-		s.info = status.ApplyHook(s.info, ev, d.isShown(s))
+		s.info = status.ApplyHook(s.info, ev, d.onScreen(s))
 		s.info = status.Merge(s.info, s.info.HookAt, s.proc, nil, now)
 	}
 	if !internalAgentEvent(ev) {
