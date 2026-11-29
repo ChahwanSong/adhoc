@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -157,6 +158,67 @@ func ReadSessionsDir(dir string) ([]ProcStatus, error) {
 			out = append(out, ps)
 		}
 	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].PID < out[j].PID })
+	return out, nil
+}
+
+// sessionsFresh: SessionsReader re-reads a file modified this recently
+// even when its size and time look unchanged, so a coarse file system
+// clock (one rewrite of "busy" to "idle" within the same tick, same size)
+// cannot hide a change.
+const sessionsFresh = 2 * time.Second
+
+// SessionsReader is ReadSessionsDir with a parse cache, for the daemon's
+// status loop that reads the sessions dir every tick: a file whose size
+// and modification time are unchanged since the last Read, and older than
+// sessionsFresh, is not opened again. It is not safe for concurrent use.
+type SessionsReader struct {
+	files map[string]cachedSession
+}
+
+type cachedSession struct {
+	size int64
+	mod  time.Time
+	ps   ProcStatus
+	ok   bool
+}
+
+// Read is ReadSessionsDir(dir) at time now.
+func (r *SessionsReader) Read(dir string, now time.Time) ([]ProcStatus, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		clear(r.files)
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if r.files == nil {
+		r.files = map[string]cachedSession{}
+	}
+	seen := make(map[string]bool, len(entries))
+	var out []ProcStatus
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue // removed since ReadDir
+		}
+		path := filepath.Join(dir, e.Name())
+		seen[path] = true
+		c, hit := r.files[path]
+		if !hit || c.size != fi.Size() || !c.mod.Equal(fi.ModTime()) || now.Sub(fi.ModTime()) < sessionsFresh {
+			c = cachedSession{size: fi.Size(), mod: fi.ModTime()}
+			c.ps, c.ok = readSessionFile(path)
+			r.files[path] = c
+		}
+		if c.ok {
+			out = append(out, c.ps)
+		}
+	}
+	maps.DeleteFunc(r.files, func(path string, _ cachedSession) bool { return !seen[path] })
 	sort.SliceStable(out, func(i, j int) bool { return out[i].PID < out[j].PID })
 	return out, nil
 }

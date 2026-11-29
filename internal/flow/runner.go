@@ -60,9 +60,15 @@ const (
 
 // Environment of every worker (plan v0.8 Global Constraints).
 const (
-	EnvFlow            = "ADHOC_FLOW"      // the flow id; the guard hook denies instead of asking
-	EnvFlowTask        = "ADHOC_FLOW_TASK" // the task id ("" for the planner and the reporter)
-	EnvFlowStage       = "ADHOC_FLOW_STAGE"
+	EnvFlow      = "ADHOC_FLOW"      // the flow id; the guard hook denies instead of asking
+	EnvFlowTask  = "ADHOC_FLOW_TASK" // the task id ("" for the planner and the reporter)
+	EnvFlowStage = "ADHOC_FLOW_STAGE"
+	// EnvFlowScope ties a worker to the adhoc instance that started it (a
+	// hash of the flow data directory, flowScope): process discovery
+	// (workerGroups, taskGroups) only matches workers of the same
+	// instance, so two adhoc homes (or test runs) whose flows share an id
+	// never stop each other's workers.
+	EnvFlowScope       = "ADHOC_FLOW_SCOPE"
 	EnvDisableBGTasks  = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
 	defaultClaude      = "claude"
 	maxRateRetries     = 3

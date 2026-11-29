@@ -51,10 +51,24 @@ func popupKill(v rpc.SessionView) popupSpec {
 	if v.Worktree != "" {
 		return popupSpec{title: " kill session ", width: 76, height: 22, steps: [][]string{{"form", "kill", v.ID}}}
 	}
-	return popupSpec{title: " kill session ", width: 52, height: 8, steps: [][]string{
-		{"form", "confirm", "Kill " + v.Name + "?"},
+	return popupSpec{title: " kill session ", width: 56, height: 11, steps: [][]string{
+		append([]string{"form", "confirm"}, killQuestion(v)...),
 		{"kill", v.ID, "--yes"},
 	}}
+}
+
+// killQuestion is the question and the details (`form confirm` draws them
+// muted) of killing v: which session it is (its short id and folder, so
+// two sessions of similar names differ) and that the conversation
+// survives.
+func killQuestion(v rpc.SessionView) []string {
+	id := v.ID
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	return []string{"Kill " + cleanLine(v.Name) + "?",
+		cleanLine(id) + " · " + truncateLeft(shortPath(cleanLine(v.Cwd)), 40, "…") + "\n" +
+			"The conversation is kept (claude --resume can continue it)."}
 }
 
 // popupEvents shows the session's recent events (`adhoc events <id>`),

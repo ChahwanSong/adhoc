@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -38,6 +39,7 @@ type payload struct {
 	TranscriptPath       string          `json:"transcript_path"`
 	Cwd                  string          `json:"cwd"`
 	ToolName             string          `json:"tool_name"`
+	ToolInput            json.RawMessage `json:"tool_input"`
 	NotificationType     string          `json:"notification_type"`
 	Message              string          `json:"message"`
 	AgentID              string          `json:"agent_id"`
@@ -90,6 +92,7 @@ func Parse(eventName string, stdin []byte, getenv func(string) string, ppid int,
 	ev.TranscriptPath = p.TranscriptPath
 	ev.Cwd = p.Cwd
 	ev.ToolName = p.ToolName
+	ev.FilePath = toolFilePath(p.ToolName, p.ToolInput)
 	ev.NotificationType = p.NotificationType
 	ev.Message = p.Message
 	ev.AgentID = p.AgentID
@@ -108,6 +111,31 @@ func Parse(eventName string, stdin []byte, getenv func(string) string, ppid int,
 		}
 	}
 	return ev.Clip(), nil
+}
+
+// fileTools are the tools whose tool_input.file_path Parse keeps
+// (Event.FilePath).
+var fileTools = map[string]bool{"Write": true, "Edit": true, "MultiEdit": true}
+
+// toolFilePath is tool_input.file_path of a file-writing tool call, ""
+// for other tools, a malformed input or a non-string file_path. Only that
+// field is decoded (a Write's content can be large); a path longer than
+// MaxField is dropped rather than cut.
+func toolFilePath(tool string, input json.RawMessage) string {
+	if !fileTools[tool] || len(input) == 0 {
+		return ""
+	}
+	var in struct {
+		FilePath json.RawMessage `json:"file_path"`
+	}
+	if json.Unmarshal(input, &in) != nil || len(in.FilePath) == 0 {
+		return ""
+	}
+	var path string
+	if json.Unmarshal(in.FilePath, &path) != nil || len(path) > MaxField || strings.ContainsRune(path, 0) {
+		return ""
+	}
+	return path
 }
 
 // claudePID is the hook's parent (claude runs exec-form hooks directly),

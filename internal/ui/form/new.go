@@ -845,6 +845,8 @@ func (m *newModel) submit() tea.Cmd {
 	name := strings.TrimSpace(m.name.Value())
 	if name == "" {
 		name = uniqueName(filepath.Base(dir), m.taken)
+	} else if _, alt := m.takenName(); alt != "" {
+		name = alt // status() said so
 	}
 	p := rpc.NewParams{Name: name, Cwd: dir}
 	if len(m.profiles) > 0 {
@@ -1080,7 +1082,21 @@ func (m *newModel) status() string {
 	case m.err != "":
 		return m.st.err.Render("✗ " + m.err)
 	}
+	if typed, alt := m.takenName(); alt != "" {
+		return m.st.err.Render("! " + cleanText(typed) + " is taken; enter creates " + cleanText(alt))
+	}
 	return ""
+}
+
+// takenName returns the typed name and the free name submit uses
+// instead when another session already has it ("", "" otherwise).
+// Session names are unique: the daemon refuses a taken one.
+func (m *newModel) takenName() (typed, alt string) {
+	typed = strings.TrimSpace(m.name.Value())
+	if typed == "" || !m.taken[typed] {
+		return "", ""
+	}
+	return typed, uniqueName(typed, m.taken)
 }
 
 // hints are the key hints for the focused field, fitted to w cells.

@@ -51,7 +51,7 @@ func (a *app) cmdTheme(args []string) error {
 			if name == cur {
 				mark = "* "
 			}
-			fmt.Fprintln(a.stdout, mark+name)
+			fmt.Fprintf(a.stdout, "%s%-11s %s\n", mark, name, theme.ForBackground(name))
 		}
 		return nil
 	case 1:

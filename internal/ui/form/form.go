@@ -230,9 +230,17 @@ func (m *renameModel) View() tea.View {
 
 // RunConfirm asks a yes/no question titled title; Esc/n answer false.
 // The title is word-wrapped to the terminal width (a newline in it starts
-// a new paragraph), so a long question is never cut.
+// a new paragraph), so a long question is never cut. Every paragraph is
+// drawn in the warning style (a guard's findings matter as much as the
+// question).
 func RunConfirm(title string) (bool, error) {
-	m := &confirmModel{st: newStyles(popupTheme), title: title}
+	return RunConfirmDetails(title, "")
+}
+
+// RunConfirmDetails is RunConfirm with details (which session a kill
+// targets, what is kept) drawn muted below the question.
+func RunConfirmDetails(question, details string) (bool, error) {
+	m := &confirmModel{st: newStyles(popupTheme), title: question, details: details}
 	if _, err := run(m); err != nil {
 		return false, err
 	}
@@ -240,22 +248,30 @@ func RunConfirm(title string) (bool, error) {
 }
 
 type confirmModel struct {
-	st     styles
-	title  string
-	width  int  // terminal width (0 until known)
-	yes    bool // highlighted choice; "No" is the default
-	answer bool
+	st      styles
+	title   string
+	details string // drawn muted below the title ("" for none)
+	width   int    // terminal width (0 until known)
+	yes     bool   // highlighted choice; "No" is the default
+	answer  bool
 }
 
-// titleLines is the title wrapped to the width (one-cell margins).
+// titleLines is the title, then the details, wrapped to the width
+// (one-cell margins).
 func (m *confirmModel) titleLines() []string {
 	w := m.width - 2
 	if w < 10 {
 		w = 78
 	}
 	var out []string
-	for _, para := range strings.Split(m.title, "\n") {
-		out = append(out, strings.Split(m.st.warning.Width(w).Render(para), "\n")...)
+	add := func(text string, style lipgloss.Style) {
+		for _, para := range strings.Split(text, "\n") {
+			out = append(out, strings.Split(style.Width(w).Render(para), "\n")...)
+		}
+	}
+	add(m.title, m.st.warning)
+	if m.details != "" {
+		add(m.details, m.st.muted)
 	}
 	return out
 }

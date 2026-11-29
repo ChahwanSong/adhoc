@@ -68,6 +68,9 @@ type Session struct {
 	Name    string
 	Cwd     string
 	Running bool // a live claude process (pane alive) right now
+	// PID is the session pane's process while Running (0 = unknown): the
+	// memory check sums the RSS of its process tree.
+	PID int
 }
 
 // Default timeouts.

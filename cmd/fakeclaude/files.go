@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -25,6 +26,7 @@ type session struct {
 	waitingFor string
 	transcript string // "" until the first prompt (unless resumed)
 	lastUUID   string // parentUuid chain for transcript records
+	model      string // message.model of assistant records ("" = claude-fake)
 }
 
 func (s *session) sessionFilePath() string {
@@ -125,8 +127,32 @@ func (s *session) appendAssistant(text string) {
 	}
 }
 
+// fakeUsage is the usage every assistant message reports, like the API's
+// message.usage: $FAKECLAUDE_USAGE as "input,output,cache_read,cache_write"
+// (non-negative integers), default 1200,300,5000,800.
+func fakeUsage() map[string]any {
+	n := []int64{1200, 300, 5000, 800}
+	if parts := strings.Split(os.Getenv("FAKECLAUDE_USAGE"), ","); len(parts) == 4 {
+		for i, p := range parts {
+			if v, err := strconv.ParseInt(strings.TrimSpace(p), 10, 64); err == nil && v >= 0 {
+				n[i] = v
+			}
+		}
+	}
+	return map[string]any{"input_tokens": n[0], "output_tokens": n[1],
+		"cache_read_input_tokens": n[2], "cache_creation_input_tokens": n[3]}
+}
+
 func (s *session) appendMessage(role, text string) {
 	id := uuid.NewString()
+	msg := map[string]any{"role": role, "content": text}
+	if role == "assistant" {
+		// Shaped like claude's transcript: the API message id, model and
+		// usage (adhoc's usage parser counts it).
+		msg["id"] = "msg_fake_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+		msg["model"] = cmp.Or(s.model, "claude-fake")
+		msg["usage"] = fakeUsage()
+	}
 	rec := map[string]any{
 		"type":       role,
 		"uuid":       id,
@@ -134,7 +160,7 @@ func (s *session) appendMessage(role, text string) {
 		"sessionId":  s.id,
 		"cwd":        s.cwd,
 		"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
-		"message":    map[string]any{"role": role, "content": text},
+		"message":    msg,
 	}
 	if s.lastUUID != "" {
 		rec["parentUuid"] = s.lastUUID

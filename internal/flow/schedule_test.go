@@ -422,7 +422,7 @@ func TestReadyQueueResumeMidway(t *testing.T) {
 				}
 				// Run kills its workers; a SIGKILLed runner's die with it.
 				deadline := time.Now().Add(3 * time.Second)
-				for len(workerGroups(id)) != 0 && time.Now().Before(deadline) {
+				for len(workerGroups(h.engine.Dir, id)) != 0 && time.Now().Before(deadline) {
 					time.Sleep(10 * time.Millisecond)
 				}
 				now := time.Now().UnixNano()

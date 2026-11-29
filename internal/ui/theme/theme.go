@@ -115,6 +115,16 @@ var themes = map[string]Theme{
 	},
 }
 
+// ForBackground says which terminal background the named theme is made
+// for: adhoc never paints a background (Bg is not drawn), so "light" is
+// readable only on a light terminal and the others only on a dark one.
+func ForBackground(name string) string {
+	if strings.EqualFold(strings.TrimSpace(name), "light") {
+		return "for light terminal backgrounds"
+	}
+	return "for dark terminal backgrounds"
+}
+
 // Names returns the theme names in display order, the default
 // ("tokyonight") first. The slice is a copy.
 func Names() []string { return append([]string(nil), names...) }

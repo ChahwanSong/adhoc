@@ -129,6 +129,11 @@ type Event struct {
 	Message          string `json:"message,omitempty"`           // message: Notification
 	AgentID          string `json:"agent_id,omitempty"`          // agent_id: SubagentStart/Stop
 	AgentType        string `json:"agent_type,omitempty"`        // agent_type; "" on SubagentStop = claude-internal agent
+	// FilePath is tool_input.file_path of a Write, Edit or MultiEdit call
+	// (PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest;
+	// v0.9: the daemon registers the HTML reports a session writes), ""
+	// for other tools.
+	FilePath string `json:"file_path,omitempty"`
 	// LastMessage is last_assistant_message (Stop, StopFailure,
 	// SubagentStop), truncated to MaxLastMessage bytes on a rune boundary.
 	LastMessage string `json:"last_message,omitempty"`
@@ -159,7 +164,7 @@ func (e Event) Clip() Event {
 	e.Error = truncate(e.Error, MaxLastMessage)
 	e.PromptHead = truncate(e.PromptHead, MaxPromptHead)
 	for _, f := range []*string{&e.Event, &e.SID, &e.Pane, &e.SessionID, &e.TranscriptPath, &e.Cwd,
-		&e.ToolName, &e.NotificationType, &e.AgentID, &e.AgentType, &e.Reason, &e.Source, &e.Trigger} {
+		&e.ToolName, &e.FilePath, &e.NotificationType, &e.AgentID, &e.AgentType, &e.Reason, &e.Source, &e.Trigger} {
 		*f = truncate(*f, MaxField)
 	}
 	if len(e.Raw) > MaxSpoolLine {

@@ -110,10 +110,13 @@ const (
 	launchFresh             // --session-id
 	launchResume            // --resume
 	launchPrompt            // --resume with a positional prompt
+	launchAttach            // claude attach <id> (a bg session, v0.9)
 )
 
 func (m launchMode) String() string {
 	switch m {
+	case launchAttach:
+		return "attach"
 	case launchFresh:
 		return "--session-id"
 	case launchResume:
@@ -222,6 +225,9 @@ func (d *Daemon) planRestore(ctx context.Context) {
 			}
 			reason += "directory not responding"
 		case policy == config.RestoreNone:
+		case s.rec.Kind == store.KindBG:
+			// Attached to a Claude Code background session, which claude
+			// itself keeps (or lost); it reattaches when shown.
 		case kind == claude.RestoreInterrupted:
 			item = &restoreItem{s: s, kind: kind, prompt: d.cfg.Claude.ResumePrompt}
 		case marked, policy == config.RestoreAll, s.rec.ID == lastShown,
@@ -706,15 +712,18 @@ func (d *Daemon) ensureRunning(ctx context.Context, s *session, prompt string) (
 	}
 	restoring := awaitingLaunch(s)
 	before := snapshotOf(s)
-	spec := d.launchSpec(s, prompt)
+	argv, mode, err := d.launchArgv(s, prompt)
+	if err != nil {
+		return notLaunched, err
+	}
 	if s.missing {
-		if err := d.launchWindow(ctx, s, spec); err != nil {
+		if err := d.launchWindow(ctx, s, argv); err != nil {
 			return notLaunched, err
 		}
 	} else {
 		args := []string{"respawn-pane", "-k", "-t", s.rec.PaneID, "-c", tmux.ArgLiteral(s.rec.Cwd)}
 		args = append(args, envArgs(d.launchEnv(s))...)
-		args = append(args, claude.ShellQuote(claude.Command(spec)))
+		args = append(args, claude.ShellQuote(argv))
 		if _, err := d.tm.Run(ctx, args...); err != nil {
 			return notLaunched, fmt.Errorf("respawn session: %w", err)
 		}
@@ -740,13 +749,6 @@ func (d *Daemon) ensureRunning(ctx context.Context, s *session, prompt string) (
 		d.save(ctx, s) // commit would not: LaunchCount and DesiredState are not in the snapshot
 	}
 	d.commit(ctx, s, before, sourceRestore)
-	mode := launchFresh
-	switch {
-	case spec.Resume && spec.Prompt != "":
-		mode = launchPrompt
-	case spec.Resume:
-		mode = launchResume
-	}
 	d.log.Printf("session %s launched (launch %d, %s)", short(s.rec.ID), s.rec.LaunchCount, mode)
 	d.addEvent(ctx, s, time.Now(), eventKindLaunch, fmt.Sprintf("launch %d (%s)", s.rec.LaunchCount, mode))
 	return mode, nil

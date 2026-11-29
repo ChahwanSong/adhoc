@@ -10,7 +10,7 @@
 // <id|name> [--yes] [--worktree keep|remove|force], worktree remove
 // [--force] <path>,
 // resume [<id|name>] (no argument = shown session), rename <id|name> <new>,
-// focus sidebar|slot|toggle|hosts|sessions, list [--json], events
+// focus sidebar|slot|toggle|hosts|sessions|flows|reports, list [--json], events
 // <id|name> [--limit N]
 // [--plain], git [status|diff|log|commit|push] [<id|name>], notify test,
 // doctor [--json] [--probe], setup-wsl [--dry-run] [--yes] [--force],
@@ -18,7 +18,9 @@
 // ssh <host>, ssh-loop [--auto-reconnect D] <host>, exec-popup [-g group]
 // [-H host,...] [-t tag],
 // hook-tmux died <pane> <status> <signal>, hook <Event>, flow
-// new|list|show|logs|resume|cancel|approve|promote|run, version,
+// new|list|show|logs|resume|cancel|approve|promote|run, report
+// list|open|serve, usage [--json] [--since D], bg list|attach <id>,
+// self-update [--check] [--version V], restart-daemon, version,
 // help [--popup]; launcher flag --no-attach.
 //
 // Files: cli.go (router and shared helpers), launch.go (launcher),
@@ -26,7 +28,8 @@
 // claude hooks, plugin install), events.go (events, notify test),
 // doctor.go (doctor, setup-wsl), git.go (git view and git commands),
 // exec.go (remote exec), sshloop.go (SSH windows, quick-exec popup),
-// flow.go (the flow engine's commands and runner).
+// flow.go (the flow engine's commands and runner), polish.go (report,
+// usage, bg, self-update), restart.go (restart-daemon).
 package cli
 
 import (
@@ -48,6 +51,7 @@ import (
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/remote"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
+	"github.com/ChahwanSong/adhoc/internal/selfupdate"
 	"github.com/ChahwanSong/adhoc/internal/ui/gitview"
 )
 
@@ -76,6 +80,9 @@ type app struct {
 	// color, when set, overrides useColor (the quick-exec popup tees
 	// stdout into its log but still draws on a terminal).
 	color *bool
+	// updateOptions, when set, adjusts self-update's options (tests point
+	// it at a local release server).
+	updateOptions func(*selfupdate.Options)
 }
 
 // readLine reads one line of stdin (without the newline).
@@ -218,6 +225,16 @@ func (a *app) run(args []string) error {
 		return a.cmdExecPopup(rest)
 	case "flow":
 		return a.cmdFlow(rest)
+	case "report", "reports":
+		return a.cmdReport(rest)
+	case "usage":
+		return a.cmdUsage(rest)
+	case "bg":
+		return a.cmdBG(rest)
+	case "self-update":
+		return a.cmdSelfUpdate(rest)
+	case "restart-daemon":
+		return a.cmdRestartDaemon(rest)
 	default:
 		return usagef("unknown command %q", cmd)
 	}
@@ -240,7 +257,7 @@ Usage:
                                       switch sessions (key bindings)
   adhoc resume [<id|name>]            start an exited or suspended session (default: shown)
   adhoc rename <id|name> <new name>   rename a session
-  adhoc kill <id|name> [--yes] [--worktree keep|remove|force]
+  adhoc kill <id|name> [--yes] [--worktree keep|remove|force] [--confirm delete]
                                       stop a session (archived; conversation
                                       kept); a worktree session's worktree is
                                       kept, or removed if nothing would be lost
@@ -259,9 +276,10 @@ Usage:
                                       toggle the shown session; applies from
                                       the next prompt; a session named
                                       on/off/toggle: orchestrate toggle <name>)
-  adhoc focus sidebar|slot|toggle|hosts|sessions|flows
-                                      move keyboard focus (hosts/sessions:
-                                      the sidebar on that tab)
+  adhoc focus sidebar|slot|toggle|hosts|sessions|flows|reports
+                                      move keyboard focus (hosts, sessions,
+                                      flows, reports: the sidebar on that
+                                      tab)
   adhoc theme [<name>]                list the colour themes, or switch the
                                       running adhoc to one (kept across
                                       restarts until config.toml changes)
@@ -322,6 +340,30 @@ Usage:
   adhoc flow promote <id> <task> [--trust]
                                       continue a task's worker conversation
                                       in an interactive session
+  adhoc report list [--json]          HTML reports (~/reports, each session's
+                                      reports/, and those sessions wrote)
+  adhoc report open <n|path|title>    open a report in the browser (WSL:
+                                      wslview or explorer.exe; else xdg-open)
+                                      and print its URL
+  adhoc report serve [--stop]         start (or stop) the local report server
+                                      on 127.0.0.1 and print its URL
+  adhoc usage [--json] [--since 24h]  token usage per session: all of it and
+                                      since --since (default today; 7d,
+                                      2026-11-29 and RFC 3339 work too;
+                                      whole hours, at most the last 8 days;
+                                      killed sessions still count in it)
+  adhoc bg list [--json] [--refresh]  Claude Code's background sessions
+                                      (claude agents --json, read-only)
+  adhoc bg attach <id>                attach one in the slot (an adhoc session
+                                      running claude attach <id>; killing it
+                                      only detaches)
+  adhoc self-update [--check] [--version vX.Y.Z]
+                                      install the latest (or given) release
+                                      over the running binary (checksum
+                                      verified); --check only reports
+  adhoc restart-daemon                restart the daemon (rereads [notify],
+                                      [reports] …; runs a self-updated
+                                      binary); sessions keep running
   adhoc notify test                   send a test notification ([notify] config)
   adhoc doctor [--json] [--probe]     check the environment (WSL, tmux, claude,
                                       gateway env, ...); --probe sends one tiny
@@ -343,7 +385,8 @@ Global keys (no prefix; Hangul 2-beolsik jamo work too; [keys] in
 config.toml rebinds them):
   M-j/M-k next/prev   M-1..M-9 jump   M-u attention   M-s focus toggle
   M-n new   M-x palette   M-/ or M-? help   M-w grid   M-r resume
-  M-a orchestration on/off   M-g git   M-h hosts   M-z zoom   M-q detach
+  M-a orchestration on/off   M-g git   M-h hosts   M-e reports   M-z zoom
+  M-q detach
 `
 
 // parseFlags parses fs over args allowing flags and positionals to be

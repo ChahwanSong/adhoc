@@ -157,7 +157,7 @@ var scrubbedWorkerEnv = func() map[string]bool {
 	for _, k := range []string{
 		"CLAUDECODE", "CLAUDE_PID", "CLAUDE_JOB_DIR", "CLAUDE_EFFORT", "AI_AGENT",
 		"CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SSE_PORT",
-		EnvFlow, EnvFlowTask, EnvFlowStage, EnvDisableBGTasks,
+		EnvFlow, EnvFlowTask, EnvFlowStage, EnvFlowScope, EnvDisableBGTasks,
 		// The runner's tmux pane: a worker (or a program it runs) must
 		// not reach adhoc's tmux server, where it could type into an
 		// interactive session or kill the server.
@@ -179,12 +179,16 @@ func (r *run) workerEnv(task, stage string) []string {
 		}
 	}
 	env = append(env, r.e.Env...)
-	return append(env,
+	env = append(env,
 		EnvDisableBGTasks+"=1",
 		EnvFlow+"="+r.flow.ID,
 		EnvFlowTask+"="+task,
 		EnvFlowStage+"="+stage,
 	)
+	if s := flowScope(r.e.Dir); s != "" {
+		env = append(env, EnvFlowScope+"="+s)
+	}
+	return env
 }
 
 // execClaude runs claude in its own process group (execGroup).
@@ -590,7 +594,7 @@ func (r *run) runWithRetry(ctx context.Context, s workerSpec) (Result, error) {
 			// SIGKILL of claude's group: stop it before the session goes
 			// on beside it (or the task fails).
 			if s.Task != "" {
-				killGroups(ctx, taskGroups(r.flow.ID, s.Task, s.Stage), r.e.killGrace())
+				killGroups(ctx, taskGroups(r.e.Dir, r.flow.ID, s.Task, s.Stage), r.e.killGrace())
 			}
 			if restarts >= r.e.StallRetries {
 				text := fmt.Sprintf("%v; restarted %d times", le, restarts)

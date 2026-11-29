@@ -28,3 +28,33 @@ func TestConfirmWrapsLongTitle(t *testing.T) {
 		}
 	}
 }
+
+// TestConfirmDetailsStyle: RunConfirm draws every paragraph (a guard's
+// findings, the "Run anyway?" question) in the warning style; only the
+// details of RunConfirmDetails (the kill dialogs) are muted.
+func TestConfirmDetailsStyle(t *testing.T) {
+	st := newStyles(popupTheme)
+	const w = 60
+	render := func(style lipgloss.Style, paras ...string) []string {
+		var out []string
+		for _, p := range paras {
+			out = append(out, strings.Split(style.Width(w).Render(p), "\n")...)
+		}
+		return out
+	}
+	guard := &confirmModel{st: st, title: "adhoc guard: dangerous\nAll findings:\n- rm -rf\nRun anyway?"}
+	guard.Update(tea.WindowSizeMsg{Width: w + 2, Height: 20})
+	want := render(st.warning, "adhoc guard: dangerous", "All findings:", "- rm -rf", "Run anyway?")
+	if got := guard.titleLines(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("RunConfirm lines =\n%q\nwant all in the warning style\n%q", got, want)
+	}
+	kill := &confirmModel{st: st, title: "Kill api?", details: "aaaaaaaa · ~/src/api\nThe conversation is kept."}
+	kill.Update(tea.WindowSizeMsg{Width: w + 2, Height: 20})
+	want = append(render(st.warning, "Kill api?"), render(st.muted, "aaaaaaaa · ~/src/api", "The conversation is kept.")...)
+	if got := kill.titleLines(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("RunConfirmDetails lines =\n%q\nwant question warning, details muted\n%q", got, want)
+	}
+	if st.warning.Render("x") == st.muted.Render("x") {
+		t.Fatal("warning and muted styles render alike; the test proves nothing")
+	}
+}

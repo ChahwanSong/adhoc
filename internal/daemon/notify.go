@@ -126,6 +126,11 @@ func (d *Daemon) commit(ctx context.Context, s *session, before persisted, sourc
 		return
 	}
 	d.noteInterrupted(ctx, s, prev, next)
+	if prev.State == status.Working && next.State != status.Working {
+		// A turn ended, possibly without a Stop (interrupted with Esc):
+		// read its usage now rather than at the next Stop.
+		d.requestUsage(s, "")
+	}
 	if source != sourceHook && source != sourceRestore {
 		detail := string(next.State)
 		if next.Detail != "" {

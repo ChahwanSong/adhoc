@@ -141,6 +141,16 @@ type model struct {
 	// unfolded (true); the others follow flowExpanded's default.
 	flowCursor string
 	flowOpen   map[string]bool
+
+	// Reports tab (reports.go, v0.9): the selected report's path.
+	reportCursor string
+
+	// The Sessions tab's "Claude BG" section (bg.go, v0.9): bgOn while
+	// the cursor is in it (bgCursor 0 = its header, i+1 = background
+	// session i), bgOpen while it is unfolded (folded by default).
+	bgOn     bool
+	bgCursor int
+	bgOpen   bool
 }
 
 // Option configures New.
@@ -263,6 +273,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Tick(refreshInterval, func(time.Time) tea.Msg { return refreshMsg{} })
 	case actionErrMsg:
 		return m, m.setFlash("! " + msg.err.Error())
+	case infoMsg:
+		return m, m.setFlash(msg.text)
 	case flashDoneMsg:
 		if msg.seq == m.flashSeq {
 			m.flash = ""
@@ -307,6 +319,9 @@ func (m *model) animate() tea.Cmd {
 	if m.tab == rpc.TabFlows && len(m.snap.Grid) == 0 {
 		// The Flows tab spins for running flows, not for sessions.
 		step = flowsAnimating(m.snap)
+	}
+	if m.tab == rpc.TabReports {
+		step = 0 // nothing moves in the Reports tab
 	}
 	if step == 0 {
 		return nil
@@ -369,8 +384,11 @@ func (m *model) apply(s rpc.Snapshot) {
 		m.th = theme.ByName(s.Theme)
 		styleFilterInput(&m.filter, m.th)
 	}
+	bgSel := m.bgSelectedID()
 	m.snap, m.haveSnap = s, true
 	m.visOK = false
+	m.followBG(bgSel)
+	m.fixBG()
 	defer m.keepVisible()
 	m.marked = slices.DeleteFunc(m.marked, func(id string) bool {
 		return !slices.ContainsFunc(s.Sessions, func(v rpc.SessionView) bool { return v.ID == id })
@@ -383,6 +401,7 @@ func (m *model) apply(s rpc.Snapshot) {
 	target := m.cursorID
 	if shownChanged && s.Shown != "" {
 		target = s.Shown
+		m.bgOn = false // the cursor follows the shown session
 	}
 	if i := slices.IndexFunc(s.Sessions, func(v rpc.SessionView) bool { return v.ID == target }); i >= 0 {
 		m.cursor = i
@@ -536,6 +555,13 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.hostKey(k)
 	case rpc.TabFlows:
 		return m.flowKey(k)
+	case rpc.TabReports:
+		return m.reportKey(k)
+	}
+	if m.bgOn {
+		if cmd, ok := m.bgKey(k); ok {
+			return cmd
+		}
 	}
 	switch keyName(k) {
 	case "tab":
@@ -545,7 +571,9 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	case "N":
 		return m.pop.open(popupFlowNew())
 	case "j", "down":
-		m.step(1)
+		if !m.stepIntoBG() {
+			m.step(1)
+		}
 	case "k", "up":
 		m.step(-1)
 	case "home":
@@ -720,8 +748,14 @@ func (m *model) cursorStep(delta int) {
 		m.hostStep(delta)
 	case rpc.TabFlows:
 		m.flowStep(delta)
+	case rpc.TabReports:
+		m.reportStep(delta)
 	default:
-		m.step(delta)
+		if m.bgOn {
+			m.bgStep(delta)
+		} else if delta < 0 || !m.stepIntoBG() {
+			m.step(delta)
+		}
 	}
 }
 
@@ -737,7 +771,10 @@ func (m *model) filterInput(msg tea.Msg) tea.Cmd {
 			m.firstHostRow()
 		case rpc.TabFlows:
 			m.flowMove(m.flowRows(), 0)
+		case rpc.TabReports:
+			m.reportMove(m.reportRows(), 0)
 		default:
+			m.bgOn = false
 			m.stepTo(false)
 		}
 	}
@@ -768,9 +805,16 @@ func (m *model) click(x, y int) tea.Cmd {
 	if ok && m.tab == rpc.TabFlows {
 		return m.clickFlow(h.session)
 	}
+	if ok && m.tab == rpc.TabReports {
+		return m.clickReport(h.session)
+	}
+	if ok && h.bg > 0 {
+		return m.clickBG(h.bg - 1)
+	}
 	if !ok || h.session < 0 || h.session >= len(m.snap.Sessions) {
 		return nil
 	}
+	m.bgOn = false
 	v := m.snap.Sessions[h.session]
 	if h.chip {
 		m.move(h.session)
@@ -826,6 +870,7 @@ func (m *model) compose() frame {
 	}
 	var rows []hostRow
 	var frows []flowRow
+	var rrows []reportRow
 	shown, total := len(order), len(m.snap.Sessions)
 	switch m.tab {
 	case rpc.TabHosts:
@@ -844,6 +889,9 @@ func (m *model) compose() frame {
 				shown++
 			}
 		}
+	case rpc.TabReports:
+		rrows = m.reportRows()
+		shown, total = len(rrows), len(m.snap.Reports)
 	}
 	if m.editing || m.query() != "" {
 		m.filter.SetWidth(max(m.width-12, 4))
@@ -860,8 +908,19 @@ func (m *model) compose() frame {
 		return hostsLayout(m.snap, rows, m.hostIndex(rows), m.width, m.height, m.folded, o, p)
 	case rpc.TabFlows:
 		return flowsLayout(m.snap, frows, m.flowIndex(frows), m.height, m.flowOpen, o, p)
+	case rpc.TabReports:
+		cur := -1
+		if len(rrows) > 0 {
+			cur = m.reportIndex(rrows)
+		}
+		return reportsLayout(m.snap, rrows, cur, m.height, o, p)
 	}
-	return layout(m.snap, m.cursor, m.width, m.height, m.th, m.icons, m.frame, o)
+	o.bg = m.bgSection()
+	cursor := m.cursor
+	if o.bg != nil && m.bgOn {
+		cursor = -1 // the selection is in the Claude BG section
+	}
+	return layout(m.snap, cursor, m.width, m.height, m.th, m.icons, m.frame, o)
 }
 
 func (m *model) View() tea.View {

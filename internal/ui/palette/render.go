@@ -431,11 +431,15 @@ func (m *model) row(p painter, h hit, selected bool, col, iconW int) string {
 		titleW = col
 	}
 	segs := []seg{{text: bar, fg: m.th.Accent}, {text: " "}, {text: icon, fg: iconCol}, {text: " "}}
-	segs = append(segs, m.highlight(it.Title, h.titlePos, titleW, titleFg, selected, it.Kind == KindDir)...)
-	used := titleW
+	title := m.highlight(it.Title, h.titlePos, titleW, titleFg, selected, it.Kind == KindDir)
+	segs = append(segs, title...)
+	// What was drawn, not what was asked for: cutting before a
+	// double-width rune leaves one cell less.
+	drawn := segsWidth(title)
+	used := drawn
 	if hasSub {
 		sub := m.highlight(it.Subtitle, h.subPos, avail-subStart, subFg, false, false)
-		segs = append(segs, seg{text: strings.Repeat(" ", subStart-titleW)})
+		segs = append(segs, seg{text: strings.Repeat(" ", max(subStart-drawn, 0))})
 		segs = append(segs, sub...)
 		used = subStart + segsWidth(sub)
 	}

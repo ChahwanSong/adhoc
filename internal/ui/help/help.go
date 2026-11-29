@@ -8,6 +8,7 @@ package help
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -113,8 +114,10 @@ var fixedSections = []Section{
 		row("select / show (double-click) / scroll", "click", "wheel"),
 		row("Hangul jamo act as their Latin key", "ㅓ=j"),
 		row("in Hangul mode Shift+j/k/g give ㅓ/ㅏ/ㅎ (= j/k/g) again: use these", "S-↓", "S-↑", "End"),
-		row("next / previous tab: Sessions, Hosts, Flows", "Tab", "S-Tab"),
+		row("next / previous tab: Sessions, Hosts, Flows, Reports", "Tab", "S-Tab"),
 		row("new flow (goal, folder, max-par, in-place, model)", "N"),
+		row("Claude BG (claude's background sessions): j past the last row, Enter unfolds", "j", "Enter"),
+		row("Claude BG: attach the session in the slot (x leaves claude's session running) / ask claude again", "Enter", "r"),
 	}},
 	{Title: "Hosts tab", Rows: []Row{
 		row("open the host's SSH window (a group: fold / unfold)", "Enter"),
@@ -122,9 +125,10 @@ var fixedSections = []Section{
 		row("close the host's SSH window (asks first when connected)", "c"),
 		row("fold / unfold the group", "Space", "h", "l"),
 		row("probe reachability now (every 30 s otherwise)", "r"),
+		row("new flow", "N"),
 		row("filter by name, group, address, tag or notes", "/"),
 		row("● up · ● down · ● unknown or via proxy; ▣ linux · ⇄ switch · ! critical", "●"),
-		row("SSH window: ▸ connected · ◦ waiting at its reconnect prompt", "▸", "◦"),
+		row("SSH window: ▸ connected (dim while the host does not answer: connecting) · ◦ waiting at its reconnect prompt", "▸", "◦"),
 		row("SSH window prompt: reconnect / close the window", "Enter", "q"),
 	}},
 	{Title: "Flows tab", Rows: []Row{
@@ -139,6 +143,14 @@ var fixedSections = []Section{
 		row("▰▰▱▱▱ tasks done · ! waits for approval · ×2 retried after review", "▰"),
 		row("follow view: select a task / close", "j", "k", "q"),
 	}},
+	{Title: "Reports tab", Rows: []Row{
+		row("open the report in the browser (Windows browser through wslview / explorer.exe)", "Enter"),
+		row("start / stop the local report server (127.0.0.1) and show its URL", "s"),
+		row("copy the report's URL to the clipboard (OSC 52)", "y"),
+		row("rescan ~/reports, sessions' reports/ and written reports", "r"),
+		row("filter by title, path or session", "/"),
+		row("◆ written by a session · ◆ found in a report folder", "◆"),
+	}},
 	{Title: "Popups", Rows: []Row{
 		row("close / cancel", "Esc", "C-c"),
 		row("confirm / run", "Enter"),
@@ -147,11 +159,16 @@ var fixedSections = []Section{
 		row("new: clear the folder (typing replaces it)", "C-u"),
 		row("new: pick a recent folder", "↑", "↓"),
 		row("new: take the suggested name", "→"),
+		row("new: isolated git worktree on / off (on the worktree field)", "Space"),
 		row("palette: choose / run", "↑", "↓", "click"),
 		row("palette: next / previous kind filter", "Tab", "S-Tab"),
 		row("events: scroll, oldest / newest", "j", "k", "g", "G"),
 		row("events: close", "q", "Esc"),
 		row("git: Status / Diff / Log tab", "1", "2", "3", "Tab"),
+		row("git: next / previous file in the diff", "n", "N"),
+		row("git: scroll a line / a page", "j", "k", "PgUp", "PgDn"),
+		row("git: top / bottom, scroll sideways", "g", "G", "←", "→"),
+		row("git commit: staged changes only / all tracked changes", "C-a"),
 		row("git: commit (C-g suggests a message, C-s then y commits)", "c"),
 		row("git: push (asks first; never prompts for credentials)", "p"),
 		row("git: tig / lazygit (when installed), refresh", "t", "l", "r"),
@@ -521,11 +538,20 @@ func (m *Model) section(s Section, w int) []string {
 		kw = max(kw, lipgloss.Width(r.keyText()))
 	}
 	kw = min(kw, maxKeyColumn, max(w/2, 1))
+	descW := max(w-kw-2, 0)
+	indent := strings.Repeat(" ", kw+2)
 	for _, r := range s.Rows {
 		keys := clip(r.keyText(), kw)
 		pad := strings.Repeat(" ", kw-lipgloss.Width(keys))
-		descW := max(w-kw-2, 0)
-		out = append(out, m.keyCaps(r, keys)+pad+"  "+m.highlight(clip(r.Desc, descW), q, latin))
+		// A long description wraps under itself rather than being cut, so
+		// a wide terminal (two columns) shows as much as a narrow one.
+		for i, part := range wrap(r.Desc, descW) {
+			if i == 0 {
+				out = append(out, m.keyCaps(r, keys)+pad+"  "+m.highlight(part, q, latin))
+			} else {
+				out = append(out, indent+m.highlight(part, q, latin))
+			}
+		}
 	}
 	return out
 }
@@ -579,6 +605,77 @@ func clip(s string, w int) string {
 		used += rw
 	}
 	return b.String() + "…"
+}
+
+// wrapLines caps the lines one description wraps to; the last one is
+// clipped.
+const wrapLines = 3
+
+// wrap breaks s at spaces into lines of at most w cells (a word wider
+// than w is cut across lines), at most wrapLines of them, the last one
+// clipped with "…" when text remains.
+func wrap(s string, w int) []string {
+	if w <= 0 {
+		return []string{""}
+	}
+	if lipgloss.Width(s) <= w {
+		return []string{s}
+	}
+	var lines []string
+	line, lw := "", 0
+	flush := func() {
+		lines = append(lines, line)
+		line, lw = "", 0
+	}
+	for _, word := range strings.Fields(s) {
+		ww := lipgloss.Width(word)
+		if lw > 0 && lw+1+ww > w {
+			flush()
+		}
+		if lw > 0 {
+			line += " "
+			lw++
+		}
+		for ww > w-lw { // a word too long for any line: cut it
+			cut, cw := "", 0
+			for _, r := range word {
+				rw := lipgloss.Width(string(r))
+				if cw+rw > w-lw {
+					break
+				}
+				cut += string(r)
+				cw += rw
+			}
+			if cut == "" {
+				if lw == 0 {
+					// A rune wider than a whole line (w == 1): it
+					// cannot be drawn, so "…" stands for it.
+					_, size := utf8.DecodeRuneInString(word)
+					line, lw = "…", 1
+					flush()
+					word = word[size:]
+					ww = lipgloss.Width(word)
+					continue
+				}
+				flush()
+				continue
+			}
+			line += cut
+			flush()
+			word = word[len(cut):]
+			ww = lipgloss.Width(word)
+		}
+		line += word
+		lw += ww
+	}
+	if lw > 0 {
+		flush()
+	}
+	if len(lines) > wrapLines {
+		rest := strings.Join(lines[wrapLines-1:], " ")
+		lines = append(lines[:wrapLines-1], clip(rest, w))
+	}
+	return lines
 }
 
 // clipStyled truncates an already styled line to w cells.

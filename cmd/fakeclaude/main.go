@@ -14,6 +14,11 @@
 //
 // "fakeclaude --version" (or -v) prints Version like "claude --version" and
 // exits 0 without logging a start (doctor's claude check runs it).
+// "fakeclaude agents --json" prints $FAKECLAUDE_AGENTS (see runAgents),
+// also without a start. "fakeclaude attach <id>" runs an interactive
+// session named "attach <id>" (a stand-in for a background session).
+// Assistant transcript records carry message.id, model and usage
+// ($FAKECLAUDE_USAGE, see fakeUsage).
 //
 // Every start appends one JSON line to $FAKECLAUDE_LOG (if set):
 //
@@ -110,6 +115,10 @@
 //	/fake orchestrate [N]     like "/fake subagents" with two agents of types
 //	                          adhoc:implementer and adhoc:reviewer, which
 //	                          report back after N s (default 3)
+//	/fake write <path> [title]
+//	                          a Write tool call (tool_input.file_path = path)
+//	                          that creates an HTML file titled title
+//	                          (relative paths: in the cwd), PostToolUse, Stop
 //	/fake fail [error]        a turn ending in StopFailure (default api_error)
 //	/fake clear, /clear       SessionEnd(clear), new session id, SessionStart(clear)
 //	/fake compact [N], /compact
@@ -176,6 +185,7 @@ package main
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -300,6 +310,9 @@ func run(args []string) int {
 		fmt.Println(Version)
 		return 0
 	}
+	if sub, _ := subcommand(args); sub == "agents" {
+		return runAgents(args)
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fakeclaude:", err)
@@ -315,13 +328,22 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	if sub, rest := subcommand(args); sub == "attach" {
+		// `claude attach <id>`: an interactive session standing for the
+		// background session, without a prompt.
+		if len(rest) == 0 {
+			fmt.Fprintln(os.Stderr, "error: missing required argument 'id'")
+			return 1
+		}
+		opts.prompt, opts.name = "", "attach "+rest[0]
+	}
 	home, err := fakeHome()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fakeclaude:", err)
 		return 2
 	}
 
-	s := &session{home: home, cwd: cwd, name: opts.name, id: opts.sessionID, started: time.Now()}
+	s := &session{home: home, cwd: cwd, name: opts.name, id: opts.sessionID, started: time.Now(), model: opts.model}
 	source := "startup"
 	switch {
 	case opts.resume:
@@ -383,6 +405,60 @@ func run(args []string) int {
 		a.startSession(source)
 	}
 	return a.loop()
+}
+
+// subcommand returns the first positional argument (flags such as
+// --fake-trust-dialog a wrapper adds are skipped) and the arguments after
+// it; "" when there is none or "--" comes first.
+func subcommand(args []string) (string, []string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			return "", nil
+		case strings.HasPrefix(a, "-"):
+			if valueFlags[a] {
+				i++ // its value (--model x)
+			}
+		default:
+			return a, args[i+1:]
+		}
+	}
+	return "", nil
+}
+
+// runAgents is `claude agents --json`: it prints the file
+// $FAKECLAUDE_AGENTS (an empty list when unset), exits with
+// $FAKECLAUDE_AGENTS_EXIT when set (stderr "unknown command 'agents'"
+// for 1, like a claude without the command), sleeps
+// $FAKECLAUDE_AGENTS_SLEEP seconds first, and appends one line per call
+// to $FAKECLAUDE_LOG + ".agents". It logs no start (it is not a session).
+func runAgents(args []string) int {
+	if log := os.Getenv("FAKECLAUDE_LOG"); log != "" {
+		line, _ := json.Marshal(map[string]any{"argv": args, "pid": os.Getpid(), "ts": time.Now().UnixNano()})
+		if f, err := os.OpenFile(log+".agents", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			_, _ = f.Write(append(line, '\n'))
+			_ = f.Close()
+		}
+	}
+	if v, err := strconv.ParseFloat(os.Getenv("FAKECLAUDE_AGENTS_SLEEP"), 64); err == nil && v > 0 {
+		time.Sleep(time.Duration(v * float64(time.Second)))
+	}
+	if code, err := strconv.Atoi(os.Getenv("FAKECLAUDE_AGENTS_EXIT")); err == nil && code != 0 {
+		fmt.Fprintln(os.Stderr, "error: unknown command 'agents'")
+		return code
+	}
+	data := []byte("[]\n")
+	if p := os.Getenv("FAKECLAUDE_AGENTS"); p != "" {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fakeclaude:", err)
+			return 1
+		}
+		data = b
+	}
+	_, _ = os.Stdout.Write(data)
+	return 0
 }
 
 // permNotifyDelay is how long a permission prompt waits before the

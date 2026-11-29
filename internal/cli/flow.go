@@ -671,7 +671,17 @@ func (a *app) writeLog(lf logFile, raw bool) error {
 func streamLine(ev flow.StreamEvent) string {
 	switch {
 	case ev.Type == "system" && ev.Subtype == "init":
-		return "  started (model " + oneLine(ev.Model) + ", session " + oneLine(ev.SessionID) + ")"
+		var parts []string
+		if m := oneLine(ev.Model); m != "" {
+			parts = append(parts, "model "+m)
+		}
+		if id := oneLine(ev.SessionID); id != "" {
+			parts = append(parts, "session "+id)
+		}
+		if len(parts) == 0 {
+			return "  started"
+		}
+		return "  started (" + strings.Join(parts, ", ") + ")"
 	case ev.Type == "system" && ev.Subtype == "permission_denied":
 		return "  denied " + oneLine(ev.Tool) + ": " + clipRunes(oneLine(ev.Text), 200)
 	case ev.Type == "system" && strings.HasPrefix(ev.Subtype, "task_") && ev.Description != "":

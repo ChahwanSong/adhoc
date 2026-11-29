@@ -121,6 +121,18 @@ func (d *Daemon) showPane(ctx context.Context, pane string) error {
 	if err := d.leaveGrid(ctx, false); err != nil {
 		return err
 	}
+	switch s := d.shownSession(); {
+	case s != nil:
+		d.sshReturn, d.sshReturnPane = s.rec.ID, pane
+	case d.sshReturn != "" && d.lay.slot == d.sshReturnPane:
+		// One SSH window replaces another: the session behind the first
+		// still comes back when this one closes.
+		d.sshReturnPane = pane
+	default:
+		// From the placeholder (or a pane nobody returns from): closing
+		// this window shows the placeholder again.
+		d.sshReturn, d.sshReturnPane = "", ""
+	}
 	return d.putInSlot(ctx, pane, true)
 }
 
@@ -169,6 +181,22 @@ func (d *Daemon) killSSHPane(ctx context.Context, p tmux.Pane) error {
 	h, _ := sshHost(p.SID)
 	d.log.Printf("ssh window %s closed (pane %s)", h, p.ID)
 	d.listPanes(ctx)
+	if p.ID == d.sshReturnPane {
+		// Give the slot back to the session this window replaced, when
+		// the window was still shown and the session is still there and
+		// running (not a placeholder for no reason). A window closed
+		// while hidden returns nobody, now or later.
+		ret := d.sshReturn
+		d.sshReturn, d.sshReturnPane = "", ""
+		for _, s := range d.sessions {
+			if shown && s.rec.ID == ret && !s.missing && !s.dead {
+				if err := d.show(ctx, s); err != nil {
+					d.logOnce("show %s after closing ssh window %s: %v", short(s.rec.ID), h, err)
+				}
+				break
+			}
+		}
+	}
 	return nil
 }
 
@@ -205,6 +233,18 @@ func sshPaneState(p tmux.Pane) string {
 		return rpc.SSHConnected
 	}
 	return rpc.SSHDisconnected
+}
+
+// sshShownState is the state shown for an SSH window in pane state st
+// (sshPaneState) of a host whose last probe is reach: while ssh runs but
+// the host does not answer its probe, ssh is still trying to reach it
+// (interactive ssh has no ConnectTimeout), so the window reads
+// "connecting", not "connected", next to the "down" probe result.
+func sshShownState(st string, reach *rpc.HostReach) string {
+	if st == rpc.SSHConnected && reach != nil && !reach.OK && !reach.Skipped {
+		return rpc.SSHConnecting
+	}
+	return st
 }
 
 // procGroups reads the process group (field 5) and the controlling
@@ -244,12 +284,20 @@ func parseStatGroups(b []byte) (pgrp, tpgid int, ok bool) {
 // -> label as syncLabels keys it) and the commands that set changed ones.
 func (d *Daemon) sshLabels(want map[string]string) [][]string {
 	var cmds [][]string
+	var reach map[string]*rpc.HostReach
 	for host, p := range d.sshPanes() {
 		if p.Dead {
 			continue
 		}
+		if reach == nil {
+			views, _, _ := d.hosts.snapshot()
+			reach = make(map[string]*rpc.HostReach, len(views))
+			for _, v := range views {
+				reach[v.Name] = v.Reach
+			}
+		}
 		name := tmux.FormatLiteral("ssh " + host)
-		rest := tmux.FormatLiteral(" · " + sshPaneState(p))
+		rest := tmux.FormatLiteral(" · " + sshShownState(sshPaneState(p), reach[host]))
 		l := name + "\x00" + rest
 		want[p.ID] = l
 		if d.labels[p.ID] != l {

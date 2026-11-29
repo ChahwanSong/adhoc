@@ -42,7 +42,7 @@ func TestKill9OrphanReaped(t *testing.T) {
 	if syscall.Kill(child, 0) != nil {
 		t.Fatal("the worker's tool child died with the runner; the test needs an orphan")
 	}
-	if g := workerGroups("k9"); len(g) != 1 {
+	if g := workerGroups(h.engine.Dir, "k9"); len(g) != 1 {
 		t.Fatalf("worker groups after the kill = %v, want the orphan's", g)
 	}
 
@@ -60,7 +60,7 @@ func TestKill9OrphanReaped(t *testing.T) {
 	waitGone(t, child)
 	gone := <-goneAt
 	h.wantFlowState("k9", FlowDone)
-	if g := workerGroups("k9"); len(g) != 0 {
+	if g := workerGroups(h.engine.Dir, "k9"); len(g) != 0 {
 		t.Errorf("worker groups after the resumed run = %v", g)
 	}
 	work := stageCalls(h.fake.calls(t), StageWork, "w1")

@@ -178,8 +178,9 @@ func TestWorktreeSession(t *testing.T) {
 	}
 	h.WaitScreen("wt one · ⎇ adhoc/wt-one", 10*time.Second)
 
-	// A second session of the same name gets its own worktree.
-	id2 := newSessionIn(h, "wt one", repo, "--worktree")
+	// A second session whose name has the same slug (names themselves are
+	// unique) gets its own worktree.
+	id2 := newSessionIn(h, "wt-one", repo, "--worktree")
 	v2 := h.WaitSession(id2, 10*time.Second, func(v rpc.SessionView) bool { return v.Worktree != "" })
 	if v2.Worktree != wt+"-2" || v2.Branch != "adhoc/wt-one-2" {
 		t.Errorf("second worktree %q on %q", v2.Worktree, v2.Branch)

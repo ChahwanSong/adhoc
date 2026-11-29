@@ -142,7 +142,7 @@ func (d *Daemon) anchor(p tmux.Pane) (tmux.Pane, bool) {
 
 // listPanes refreshes d.panes, logging (once) a failure.
 func (d *Daemon) listPanes(ctx context.Context) {
-	panes, err := d.tm.ListPanes(ctx)
+	panes, err := d.queryPanes(ctx)
 	if err != nil {
 		d.logOnce("list panes: %v", err)
 		return

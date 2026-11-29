@@ -55,6 +55,9 @@ func (a *app) formFlowNew(p paths.Paths, cfg config.Config) error {
 		if err != nil {
 			return "", err
 		}
+		// Show the Flows tab, whichever tab (or the palette) the form
+		// came from; best effort: the flow runs either way.
+		_ = callAt(p, rpc.MethodUIFocus, rpc.FocusParams{Target: rpc.FocusFlows}, nil)
 		if !res.Started {
 			return fmt.Sprintf("flow %s recorded; its runner is already active", f.ID), nil
 		}

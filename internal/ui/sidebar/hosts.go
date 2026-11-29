@@ -186,7 +186,7 @@ func (m *model) firstHostRow() {
 // setTab switches the sidebar tab; the filter belongs to the tab it was
 // typed in, so it is cleared.
 func (m *model) setTab(tab string) {
-	if tab != rpc.TabHosts && tab != rpc.TabFlows {
+	if tab != rpc.TabHosts && tab != rpc.TabFlows && tab != rpc.TabReports {
 		tab = rpc.TabSessions
 	}
 	if tab == m.tab {
@@ -201,6 +201,9 @@ func (m *model) setTab(tab string) {
 	case rpc.TabFlows:
 		rows := m.flowRows()
 		m.flowMove(rows, m.flowIndex(rows))
+	case rpc.TabReports:
+		rows := m.reportRows()
+		m.reportMove(rows, m.reportIndex(rows))
 	}
 }
 
@@ -209,8 +212,8 @@ func (m *model) setTab(tab string) {
 func (m *model) cycleTab(dir int) { m.setTab(nextTab(m.snap, m.tab, dir)) }
 
 // visibleTabs are the tabs of the tab line: Sessions, Hosts when the
-// inventory has hosts and Flows when there are flows (each also while it
-// is the active tab).
+// inventory has hosts, Flows when there are flows and Reports when there
+// are reports (each also while it is the active tab).
 func visibleTabs(s rpc.Snapshot, active string) []string {
 	tabs := []string{rpc.TabSessions}
 	if len(s.Hosts) > 0 || active == rpc.TabHosts {
@@ -219,16 +222,19 @@ func visibleTabs(s rpc.Snapshot, active string) []string {
 	if len(s.Flows) > 0 || active == rpc.TabFlows {
 		tabs = append(tabs, rpc.TabFlows)
 	}
+	if len(s.Reports) > 0 || active == rpc.TabReports {
+		tabs = append(tabs, rpc.TabReports)
+	}
 	return tabs
 }
 
 // nextTab is the tab dir steps from cur in the tab line. With only the
-// Sessions tab drawn, Tab still visits the (empty) Hosts and Flows tabs,
-// which say how to fill them.
+// Sessions tab drawn, Tab still visits the (empty) Hosts, Flows and
+// Reports tabs, which say how to fill them.
 func nextTab(s rpc.Snapshot, cur string, dir int) string {
 	tabs := visibleTabs(s, cur)
 	if len(tabs) == 1 {
-		tabs = []string{rpc.TabSessions, rpc.TabHosts, rpc.TabFlows}
+		tabs = []string{rpc.TabSessions, rpc.TabHosts, rpc.TabFlows, rpc.TabReports}
 	}
 	i := max(slices.Index(tabs, cur), 0)
 	n := len(tabs)
@@ -242,6 +248,8 @@ func tabName(tab string) string {
 		return "hosts"
 	case rpc.TabFlows:
 		return "flows"
+	case rpc.TabReports:
+		return "reports"
 	}
 	return "sessions"
 }
@@ -327,7 +335,7 @@ func (m *model) hostKey(k tea.KeyPressMsg) tea.Cmd {
 	case "c":
 		if r, ok := m.selectedHost(); ok && r.host >= 0 && m.snap.Hosts[r.host].SSH != "" {
 			v := m.snap.Hosts[r.host]
-			if v.SSH == rpc.SSHConnected {
+			if v.SSH == rpc.SSHConnected || v.SSH == rpc.SSHConnecting {
 				// A live shell (an editor, a job, a half-typed switch
 				// config) is lost on close: ask first.
 				return m.pop.open(popupCloseSSH(v.Name))
@@ -425,8 +433,8 @@ func (p painter) tabLine(s rpc.Snapshot, tab string) (string, []hit) {
 		}
 	}
 	type part struct {
-		tab, label, count string
-		alert             bool // the count in the needs-input colour
+		tab, label, short, count string
+		alert                    bool // the count in the needs-input colour
 	}
 	hostsCount := fmt.Sprintf("%d/%d", up, total)
 	if n := openSSH(s); n > 0 {
@@ -436,40 +444,82 @@ func (p painter) tabLine(s rpc.Snapshot, tab string) (string, []hit) {
 	for _, t := range visibleTabs(s, tab) {
 		switch t {
 		case rpc.TabSessions:
-			parts = append(parts, part{tab: t, label: "Sessions", count: strconv.Itoa(len(s.Sessions))})
+			parts = append(parts, part{tab: t, label: "Sessions", short: "Sess", count: strconv.Itoa(len(s.Sessions))})
 		case rpc.TabHosts:
-			parts = append(parts, part{tab: t, label: "Hosts", count: hostsCount})
+			parts = append(parts, part{tab: t, label: "Hosts", short: "Hosts", count: hostsCount})
 		case rpc.TabFlows:
 			// Flows: how many there are, "!" when one waits for approval.
-			pt := part{tab: t, label: "Flows", count: strconv.Itoa(len(s.Flows))}
+			pt := part{tab: t, label: "Flows", short: "Flows", count: strconv.Itoa(len(s.Flows))}
 			if flowAlerts(s) > 0 {
 				pt.count += "!"
 				pt.alert = true
 			}
 			parts = append(parts, pt)
+		case rpc.TabReports:
+			parts = append(parts, part{tab: t, label: "Reports", short: "Rpts", count: reportsCount(s)})
 		}
 	}
-	full := 1
-	for _, pt := range parts {
-		full += textWidth(pt.label) + 1 + textWidth(pt.count) + 3
+	// Narrow sidebars first use the short labels, then keep only the
+	// active tab's count (and an alert such as Flows' "!"), then drop the
+	// counts: the counts matter more than the long labels.
+	const (
+		countsAll = iota
+		countsActive
+		countsNone
+	)
+	showCount := func(mode int, pt part) bool {
+		return mode == countsAll || mode == countsActive && (pt.tab == tab || pt.alert)
 	}
-	withCounts := full <= p.w
+	width := func(mode int, short bool, gap int) int {
+		w := 1 + gap*(len(parts)-1)
+		for _, pt := range parts {
+			if short {
+				w += textWidth(pt.short)
+			} else {
+				w += textWidth(pt.label)
+			}
+			if showCount(mode, pt) {
+				w += 1 + textWidth(pt.count)
+			}
+		}
+		return w
+	}
+	type layout struct {
+		mode  int
+		short bool
+		gap   int
+	}
+	pick := layout{countsNone, true, 2}
+	for _, l := range []layout{
+		{countsAll, false, 3}, {countsAll, true, 2}, {countsActive, false, 2},
+		{countsActive, true, 2}, {countsNone, false, 2},
+	} {
+		if width(l.mode, l.short, l.gap) <= p.w {
+			pick = l
+			break
+		}
+	}
+	short, gap := pick.short, pick.gap
 	segs := []seg{{text: " "}}
 	var hits []hit
 	x := 1
 	for i, pt := range parts {
 		if i > 0 {
-			segs = append(segs, seg{text: "   "})
-			x += 3
+			segs = append(segs, seg{text: strings.Repeat(" ", gap)})
+			x += gap
 		}
 		active := pt.tab == tab
 		col := p.th.Muted
 		if active {
 			col = p.th.Accent
 		}
-		w := textWidth(pt.label)
-		segs = append(segs, seg{text: pt.label, fg: col, bold: active, ul: active})
-		if withCounts {
+		label := pt.label
+		if short {
+			label = pt.short
+		}
+		w := textWidth(label)
+		segs = append(segs, seg{text: label, fg: col, bold: active, ul: active})
+		if showCount(pick.mode, pt) {
 			countCol := p.th.Muted
 			if pt.alert {
 				countCol = p.pulse()
@@ -558,7 +608,7 @@ func (p painter) hostLine(s rpc.Snapshot, v rpc.HostView, selected bool, match [
 	shown := s.ShownSSH != "" && s.ShownSSH == v.Name
 	right := reachText(v)
 	// fixed: bar, space, dot, space, icon, space ... trailing pad
-	flex := p.w - 6 - textWidth(dot) - textWidth(icon) + 2
+	flex := p.w - 5 - textWidth(dot) - textWidth(icon)
 	if right != "" {
 		if flex-1-textWidth(right) < 4 {
 			right = ""
@@ -580,6 +630,8 @@ func (p painter) hostLine(s rpc.Snapshot, v rpc.HostView, selected bool, match [
 	switch v.SSH {
 	case rpc.SSHConnected:
 		addChip(g.open, p.th.Done)
+	case rpc.SSHConnecting:
+		addChip(g.open, p.th.Muted)
 	case rpc.SSHDisconnected:
 		addChip(g.idle, p.th.NeedsInput)
 	}

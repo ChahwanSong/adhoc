@@ -314,6 +314,38 @@ func validName(name string) error {
 	return nil
 }
 
+// nameTaken reports whether a session other than except is named name.
+// Callers hold d.mu.
+func (d *Daemon) nameTaken(name string, except *session) bool {
+	for _, s := range d.sessions {
+		if s != except && s.rec.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// uniqueSessionName returns name, or name-2, name-3… whichever no
+// session has (the new-session form suggests names the same way).
+// Callers hold d.mu.
+func (d *Daemon) uniqueSessionName(name string) string {
+	if !d.nameTaken(name, nil) {
+		return name
+	}
+	for i := 2; ; i++ {
+		if c := fmt.Sprintf("%s-%d", name, i); !d.nameTaken(c, nil) {
+			return c
+		}
+	}
+}
+
+// errNameTaken is the error for a name another session has: session names
+// must be unique, or the CLI, notifications and the kill dialog could not
+// tell the sessions apart. Callers hold d.mu.
+func (d *Daemon) errNameTaken(name string) error {
+	return fmt.Errorf("a session named %q already exists; names must be unique (try %q)", name, d.uniqueSessionName(name))
+}
+
 // profileName maps a requested profile to a configured one: unknown or
 // empty names fall back to claude.default_profile, then "default".
 func (d *Daemon) profileName(name string) string {
@@ -333,6 +365,9 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams, wt *newWorktre
 	if cwd == "" {
 		cwd = d.p.Home
 	}
+	// A name the user typed must be free; one derived from the directory
+	// gets a -2, -3… suffix instead.
+	derived := strings.TrimSpace(p.Name) == ""
 	if wt != nil {
 		if strings.TrimSpace(p.Name) == "" {
 			// The name the user would have got without a worktree.
@@ -356,6 +391,12 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams, wt *newWorktre
 	}
 	if err := validName(name); err != nil {
 		return rpc.NewResult{}, err
+	}
+	if d.nameTaken(name, nil) {
+		if !derived {
+			return rpc.NewResult{}, d.errNameTaken(name)
+		}
+		name = d.uniqueSessionName(name)
 	}
 	if err := d.checkClaude(); err != nil {
 		return rpc.NewResult{}, err
@@ -395,7 +436,7 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams, wt *newWorktre
 			d.log.Printf("record trust flag of %s: %v", short(id), err)
 		}
 	}
-	if err := d.launchWindow(ctx, s, d.launchSpec(s, "")); err != nil {
+	if err := d.launchWindow(ctx, s, claude.Command(d.launchSpec(s, ""))); err != nil {
 		if derr := d.st.DeleteSession(ctx, id); derr != nil {
 			d.log.Printf("drop failed session %s: %v", short(id), derr)
 		}
@@ -410,7 +451,22 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams, wt *newWorktre
 	if err := d.show(ctx, s); err != nil {
 		d.log.Printf("show new session %s: %v", short(id), err)
 	}
-	return rpc.NewResult{ID: id, Worktree: rec.Worktree, Branch: rec.Branch}, nil
+	res := rpc.NewResult{ID: id, Worktree: rec.Worktree, Branch: rec.Branch, Warning: d.sessionsWarning()}
+	if res.Warning != "" {
+		d.flash(ctx, res.Warning)
+	}
+	return res, nil
+}
+
+// sessionsWarning is the limits.max_sessions_warn warning when more live
+// sessions than that exist, else "". Callers hold d.mu.
+func (d *Daemon) sessionsWarning() string {
+	limit := d.cfg.Limits.MaxSessionsWarn
+	if limit <= 0 || len(d.sessions) <= limit {
+		return ""
+	}
+	return fmt.Sprintf("%d sessions open (limits.max_sessions_warn = %d): every claude takes 0.3-1 GB; see adhoc doctor",
+		len(d.sessions), limit)
 }
 
 // resumeTarget validates session.new's Resume (v0.8 flow promote): the
@@ -470,11 +526,33 @@ func (d *Daemon) launchSpec(s *session, prompt string) claude.LaunchSpec {
 	return spec
 }
 
-// launchWindow creates s's hidden home window running claude (spec, see
-// launchSpec) directly as the pane command, pre-sized to the slot, with
-// @adhoc_sid on the pane and launchEnv in its environment.
-func (d *Daemon) launchWindow(ctx context.Context, s *session, spec claude.LaunchSpec) error {
-	argv := claude.Command(spec)
+// launchArgv is the pane command that (re)starts s and how it starts: for
+// a bg session `claude attach <id>` (prompt is ignored), else claude per
+// launchSpec.
+func (d *Daemon) launchArgv(s *session, prompt string) ([]string, launchMode, error) {
+	if s.rec.Kind == store.KindBG {
+		argv, err := claude.AttachCommand(d.claudeBin, s.rec.AttachID)
+		if err != nil {
+			return nil, notLaunched, err
+		}
+		return argv, launchAttach, nil
+	}
+	spec := d.launchSpec(s, prompt)
+	mode := launchFresh
+	switch {
+	case spec.Resume && spec.Prompt != "":
+		mode = launchPrompt
+	case spec.Resume:
+		mode = launchResume
+	}
+	return claude.Command(spec), mode, nil
+}
+
+// launchWindow creates s's hidden home window running argv (claude, see
+// launchSpec, or `claude attach <id>` for a bg session) directly as the
+// pane command, pre-sized to the slot, with @adhoc_sid on the pane and
+// launchEnv in its environment.
+func (d *Daemon) launchWindow(ctx context.Context, s *session, argv []string) error {
 	pane, win, err := d.tm.NewWindow(ctx, tmux.WindowOpts{
 		Session:  d.lay.session,
 		Name:     "s-" + short(s.rec.ID),
@@ -501,7 +579,7 @@ func (d *Daemon) launchWindow(ctx context.Context, s *session, spec claude.Launc
 	s.missing, s.dead = false, false
 	// The window exists and carries @adhoc_sid, so the session is launched
 	// even if this listing fails; the next refresh picks the pane up.
-	if panes, err := d.tm.ListPanes(ctx); err != nil {
+	if panes, err := d.queryPanes(ctx); err != nil {
 		d.logOnce("list panes after launch: %v", err)
 	} else {
 		d.panes = panes
@@ -709,6 +787,7 @@ func (d *Daemon) kill(ctx context.Context, id string) (rpc.KillResult, error) {
 	d.deleteKV(ctx, kvRestorePrefix+s.rec.ID)
 	d.deleteKV(ctx, kvInterruptedPrefix+s.rec.ID)
 	d.forgetContext(ctx, s)
+	d.forgetUsage(s.rec.ID)
 	d.save(ctx, s)
 	for i, x := range d.sessions {
 		if x == s {
@@ -717,7 +796,7 @@ func (d *Daemon) kill(ctx context.Context, id string) (rpc.KillResult, error) {
 		}
 	}
 	d.log.Printf("session %s %q killed", short(s.rec.ID), s.rec.Name)
-	if d.panes, err = d.tm.ListPanes(ctx); err != nil {
+	if d.panes, err = d.queryPanes(ctx); err != nil {
 		d.logOnce("list panes: %v", err)
 	}
 	d.shownAfterKill(ctx, nb)
@@ -759,6 +838,9 @@ func (d *Daemon) rename(ctx context.Context, id, name string) error {
 	name = strings.TrimSpace(name)
 	if err := validName(name); err != nil {
 		return err
+	}
+	if d.nameTaken(name, s) {
+		return d.errNameTaken(name)
 	}
 	s.rec.Name = name
 	d.save(ctx, s)

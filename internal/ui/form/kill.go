@@ -358,6 +358,11 @@ func (m *killModel) View() tea.View {
 	if m.t.Worktree != "" {
 		lines = append(lines, wrapLines(st.muted, "worktree "+m.t.Worktree+" (branch "+m.t.Branch+")")...)
 	}
+	id := m.t.ID
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	lines = append(lines, wrapLines(st.muted, "session "+id+"; the conversation is kept (claude --resume can continue it)")...)
 	lines = append(lines, "")
 	var cur *tea.Cursor
 	switch m.step {

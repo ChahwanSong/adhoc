@@ -178,6 +178,48 @@ func (ctl *Control) Command(ctx context.Context, cmd string) (string, error) {
 	}
 }
 
+// Run sends one command given as separate arguments, like Client.Run, and
+// returns its output. Each argument is single-quoted for tmux's command
+// parser, so it reaches the command as the same literal word an argv
+// argument would (no ~, $VAR, #{} or {} processing at parse time). An
+// argument containing a newline, a carriage return or ';' is refused (see
+// Command): callers fall back to Client.Run for those.
+func (ctl *Control) Run(ctx context.Context, args ...string) (string, error) {
+	if len(args) == 0 {
+		return "", errors.New("tmux control: empty command")
+	}
+	var b strings.Builder
+	for i, a := range args {
+		if strings.ContainsAny(a, "\r\n;") {
+			return "", fmt.Errorf("tmux control: argument %d of %s cannot be sent over control mode", i, args[0])
+		}
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(controlQuote(a))
+	}
+	return ctl.Command(ctx, b.String())
+}
+
+// controlQuote single-quotes s for tmux's command parser: inside single
+// quotes nothing is special, and a single quote itself is written as
+// '"'"' (close, a double-quoted quote, reopen), which the parser joins
+// into one word.
+func controlQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+// ListPanes is Client.ListPanes over the control connection: no tmux
+// process is started, which is what makes the daemon's periodic refresh
+// (every status tick and RPC) cheap for both sides.
+func (ctl *Control) ListPanes(ctx context.Context) ([]Pane, error) {
+	out, err := ctl.Run(ctx, "list-panes", "-a", "-F", paneFormat)
+	if err != nil {
+		return nil, err
+	}
+	return parsePanes(out)
+}
+
 // Events returns the notification stream. It is closed when the client
 // exits (after an EventExit if tmux sent one) or Close is called. Events are
 // dropped rather than blocking the reader if the consumer falls behind.

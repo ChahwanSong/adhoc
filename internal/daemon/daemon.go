@@ -16,7 +16,8 @@
 // poller behind the branch badges), remote.go (v0.7: the host inventory,
 // reachability probes and the guard's hosts cache), remote_ssh.go (SSH
 // windows), flows.go (v0.8: flow runner windows, flow.update, restarting
-// running flows).
+// running flows), perf.go (v0.9: snapshot coalescing, list-panes over the
+// control-mode client, the buffered event log).
 //
 // Concurrency: d.mu serialises every tmux mutation and all in-memory state;
 // RPC handlers, the status loop, the hook ingest worker and the screen
@@ -25,7 +26,8 @@
 // are delivered by their own goroutine outside d.mu. Subscribers are
 // guarded by d.subMu, which is always taken after d.mu. The git poller runs
 // git outside d.mu under its own lock (taken after d.mu, never before), and
-// so does the hosts loop (hostsState.mu) with its probes.
+// so does the hosts loop (hostsState.mu) with its probes. The event log
+// buffer (d.evMu) is likewise taken after d.mu and written without it.
 package daemon
 
 import (
@@ -52,6 +54,7 @@ import (
 	"github.com/ChahwanSong/adhoc/internal/hook"
 	"github.com/ChahwanSong/adhoc/internal/notify"
 	"github.com/ChahwanSong/adhoc/internal/paths"
+	"github.com/ChahwanSong/adhoc/internal/reports"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/status"
 	"github.com/ChahwanSong/adhoc/internal/store"
@@ -121,19 +124,27 @@ type Daemon struct {
 	nudged   map[string]bool     // dead panes already nudged with run-shell
 	resizes  []time.Time         // recent resize batches (loop guard)
 	globals  map[string]string   // last values written to tmux global options
-	lastErr  string              // last logged tick error (deduplicated)
 	labels   map[string]string   // pane id -> last @adhoc_label written
+
+	// lastErr is the last message logOnce logged (deduplicated). It has
+	// its own leaf lock: logOnce runs under d.mu (tick) and under
+	// usageState.io (usageLoop) alike.
+	logMu   sync.Mutex
+	lastErr string
+
+	// sessReader caches the parsed sessions json files between ticks; only
+	// the status loop goroutine (tick) uses it.
+	sessReader claude.SessionsReader
 
 	rs        restoreState // restore reconciler (restore.go)
 	lastShown string       // id of the session last put in the slot (kvLastShown)
 	theme     string       // active theme name (ActiveTheme, ui.theme)
 	grid      gridState    // grid view (grid.go)
 
-	unmatched   int  // hook events that matched no session (debug log)
-	foreign     int  // hook events of a claude running inside a session (dropped)
-	eventsAdded int  // event rows inserted (prune cadence)
-	serverPID   int  // tmux server pid (tmuxServerPID), 0 = not known yet
-	muteNotes   bool // drainSpool: replaying stale events, commit queues no notification
+	unmatched int  // hook events that matched no session (debug log)
+	foreign   int  // hook events of a claude running inside a session (dropped)
+	serverPID int  // tmux server pid (tmuxServerPID), 0 = not known yet
+	muteNotes bool // drainSpool: replaying stale events, commit queues no notification
 
 	// Recently ingested hook events (duplicate): a set and its ring.
 	recent     map[hookKey]struct{}
@@ -145,6 +156,31 @@ type Daemon struct {
 	nextSub    int
 	snap       rpc.Snapshot // last published
 	subsClosed bool
+	// Snapshot coalescing (perf.go), guarded by subMu: pushes go out at
+	// most once per pushGap; lastPush/pushedSeq are the last push and
+	// pushArmed a pending trailing push.
+	pushGap   time.Duration
+	lastPush  time.Time
+	pushedSeq uint64
+	pushArmed bool
+	// lastPublish is the last publishLocked; publishSoon defers a hook
+	// publish inside pushGap (publishDue, publishArmed). Guarded by d.mu.
+	lastPublish  time.Time
+	publishDue   bool
+	publishArmed bool
+
+	// ctl is the attached control-mode client (controlLoop), used for
+	// list-panes and option writes (perf.go); nil while none is attached.
+	ctl atomic.Pointer[tmux.Control]
+
+	// The buffered event log (perf.go): rows wait in evBuf until
+	// flushEvents. evMu is taken after d.mu, never before; eventsAdded
+	// (prune cadence) and evLastErr are guarded by it too.
+	evMu        sync.Mutex
+	evBuf       []*store.Event
+	evTouched   map[string]bool // sessions with rows since the last prune
+	eventsAdded int
+	evLastErr   string
 
 	// In-session orchestration (orchestrate.go). protocols (the protocol
 	// text per {{max_parallel}}) is guarded by d.mu; session.context reads
@@ -172,6 +208,10 @@ type Daemon struct {
 	// sshSeen is each SSH window's last state, to probe again when one
 	// connects or disconnects (guarded by d.mu).
 	sshSeen map[string]string
+	// sshReturn is the session that was in the slot when the SSH window
+	// sshReturnPane took it; closing that window while it is shown shows
+	// the session again (guarded by d.mu).
+	sshReturn, sshReturnPane string
 
 	// flowsLive is the latest progress of the flow runners (flows.go,
 	// v0.8), kept without d.mu; flows is the journal side of the
@@ -181,6 +221,13 @@ type Daemon struct {
 	flows          *flowViews
 	flowPollActive time.Duration
 	flowPollIdle   time.Duration
+
+	// v0.9 (reports.go, usage.go, bg.go): the report index and server,
+	// the token usage of the sessions and Claude's background sessions,
+	// each kept by its own loop without d.mu.
+	reports *reportsState
+	usage   *usageState
+	bg      *bgState
 }
 
 // session is the in-memory view of one non-archived store row.
@@ -262,13 +309,17 @@ func New(p paths.Paths, cfg config.Config, version string, adhocBin string) (*Da
 		nudged:          map[string]bool{},
 		globals:         map[string]string{},
 		subs:            map[int]chan rpc.Snapshot{},
+		pushGap:         snapshotGap,
 		injected:        map[string]string{},
 		hosts:           newHostsState(),
 		getenv:          os.Getenv,
 		flows:           newFlowViews(time.Now()),
 		flowPollActive:  flowPollActive,
 		flowPollIdle:    flowPollIdle,
+		reports:         newReportsState(reports.ExpandDirs(cfg.Reports.Dirs, p.Home), cfg.Reports.Port),
+		usage:           newUsageState(),
 	}
+	d.bg = newBGState(d.claudeBin)
 	d.git = newGitPoller(d.kickTick, d.log.Printf)
 	d.loadProtocol()
 	return d, nil
@@ -320,6 +371,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	wg.Go(func() { d.hostsLoop(ctx) })
 	wg.Go(func() { d.restoreFlows(ctx) })
 	wg.Go(func() { d.flowsLoop(ctx) })
+	wg.Go(func() { d.reportsLoop(ctx) })
+	wg.Go(func() { d.usageLoop(ctx) })
+	wg.Go(func() { d.bgLoop(ctx) })
 	wg.Go(func() {
 		if _, err := d.restore(ctx); err != nil && ctx.Err() == nil {
 			d.log.Printf("restore: %v", err)
@@ -411,6 +465,7 @@ func (d *Daemon) close() {
 	d.mu.Lock()
 	d.closed = true
 	d.ready = false
+	d.flushEvents(context.Background())
 	if err := d.st.Close(); err != nil {
 		d.log.Printf("close store: %v", err)
 	}
@@ -468,12 +523,13 @@ func (d *Daemon) statusLoop(ctx context.Context) {
 // tick is one status-loop pass: read the sessions dir, list panes, fold
 // observations into each session, keep sizes in sync and publish.
 func (d *Daemon) tick(ctx context.Context) {
-	procs, err := claude.ReadSessionsDir(d.sessionsDir())
+	procs, err := d.sessReader.Read(d.sessionsDir(), time.Now())
+	d.flushEvents(ctx)
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if err != nil {
 		d.logOnce("read sessions dir: %v", err)
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	if !d.ready || ctx.Err() != nil {
 		return
 	}
@@ -494,6 +550,8 @@ func (d *Daemon) tick(ctx context.Context) {
 
 func (d *Daemon) logOnce(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
+	d.logMu.Lock()
+	defer d.logMu.Unlock()
 	if msg != d.lastErr {
 		d.lastErr = msg
 		d.log.Print(msg)
@@ -514,7 +572,9 @@ func (d *Daemon) controlLoop(ctx context.Context, fail context.CancelCauseFunc) 
 		}
 		ctl, err := d.tm.Control(ctx, target)
 		if err == nil {
+			d.ctl.Store(ctl)
 			d.consumeEvents(ctx, ctl)
+			d.ctl.CompareAndSwap(ctl, nil)
 			_ = ctl.Close()
 		}
 		if ctx.Err() != nil {
@@ -615,8 +675,58 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return nil, d.flowUpdate(p)
+	case rpc.MethodReportsList, rpc.MethodReportsOpen, rpc.MethodReportsServe, rpc.MethodUsageGet, rpc.MethodBGList:
+		if err := d.readyErr(); err != nil {
+			return nil, err
+		}
+		return d.handleIO(ctx, method, params)
 	}
 	return d.locked(ctx, func() (any, error) { return d.handleLocked(ctx, method, params) })
+}
+
+// readyErr is the error of a handler called before startup finished (or
+// after shutdown began).
+func (d *Daemon) readyErr() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.ready {
+		return errors.New("daemon is not running")
+	}
+	return nil
+}
+
+// handleIO handles the v0.9 methods that do file or process I/O; they run
+// without d.mu (reports.go, usage.go, bg.go).
+func (d *Daemon) handleIO(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	switch method {
+	case rpc.MethodReportsList:
+		return d.reportsList(), nil
+	case rpc.MethodReportsOpen:
+		p, err := decode[rpc.ReportsOpenParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.reportsOpen(ctx, p)
+	case rpc.MethodReportsServe:
+		p, err := decode[rpc.ReportsServeParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.reportsServe(ctx, p)
+	case rpc.MethodUsageGet:
+		p, err := decode[rpc.UsageParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.usageGet(ctx, p), nil
+	case rpc.MethodBGList:
+		p, err := decode[rpc.BGListParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.bgList(ctx, p), nil
+	}
+	return nil, fmt.Errorf("unknown method %q", method)
 }
 
 // locked runs fn as an RPC handler: under d.mu, once the daemon is ready,
@@ -682,7 +792,7 @@ func (d *Daemon) handleLocked(ctx context.Context, method string, params json.Ra
 		if err != nil {
 			return nil, err
 		}
-		if p.Target == rpc.FocusHosts || p.Target == rpc.FocusSessions || p.Target == rpc.FocusFlows {
+		if p.Target == rpc.FocusHosts || p.Target == rpc.FocusSessions || p.Target == rpc.FocusFlows || p.Target == rpc.FocusReports {
 			return nil, d.focusTab(ctx, p.Target)
 		}
 		return nil, d.setFocus(ctx, p.Target)
@@ -742,6 +852,12 @@ func (d *Daemon) handleLocked(ctx context.Context, method string, params json.Ra
 			return nil, err
 		}
 		return d.startFlow(ctx, p.ID)
+	case rpc.MethodBGAttach:
+		p, err := decode[rpc.BGAttachParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.bgAttach(ctx, p.ID)
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
 }
@@ -791,16 +907,26 @@ func (d *Daemon) snapshot() rpc.Snapshot {
 }
 
 // publishLocked rebuilds the snapshot, updates the tmux status globals and,
-// if anything changed, pushes it to every subscriber (latest wins for slow
-// readers). Callers hold d.mu.
+// if anything changed, makes it the answer of state.get and pushes it to
+// every subscriber (latest wins for slow readers; at most one push per
+// snapshotGap, see pushLocked). Callers hold d.mu.
 func (d *Daemon) publishLocked(ctx context.Context) {
 	if d.git != nil {
 		d.git.track(time.Now(), d.gitTargets())
+	}
+	if d.reports != nil {
+		cwds := make(map[string]string, len(d.sessions))
+		for _, s := range d.sessions {
+			cwds[s.rec.ID] = s.rec.Cwd
+		}
+		d.reports.setSessionDirs(cwds)
 	}
 	snap := d.buildSnapshot()
 	d.publishCtxIndex()
 	d.syncGlobals(ctx, snap)
 	d.syncLabels(ctx)
+
+	d.lastPublish, d.publishDue = time.Now(), false
 
 	d.subMu.Lock()
 	defer d.subMu.Unlock()
@@ -811,19 +937,7 @@ func (d *Daemon) publishLocked(ctx context.Context) {
 	}
 	snap.Seq = d.snap.Seq + 1
 	d.snap = snap
-	for _, ch := range d.subs {
-		select {
-		case ch <- snap:
-		default:
-			// Drop the stale pending snapshot; only this goroutine sends,
-			// so the second send cannot block.
-			select {
-			case <-ch:
-			default:
-			}
-			ch <- snap
-		}
-	}
+	d.pushLocked()
 }
 
 func (d *Daemon) buildSnapshot() rpc.Snapshot {
@@ -858,7 +972,12 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 			Git:         d.gitView(s),
 			Worktree:    s.rec.Worktree,
 			Branch:      s.rec.Branch,
+			Kind:        s.rec.Kind,
+			PanePID:     d.livePanePID(s),
 		})
+		if d.usage != nil {
+			views[len(views)-1].Usage = d.usage.sessionView(s.rec.ID)
+		}
 		infos = append(infos, s.info)
 	}
 	counts := map[string]int{}
@@ -884,6 +1003,20 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 	snap.ShownSSH = d.shownSSH()
 	snap.Tab, snap.TabSeq = d.tab, d.tabSeq
 	snap.Flows = d.flowSnapshot()
+	if d.reports != nil {
+		snap.Reports, snap.ReportsURL = d.reports.snapshotViews()
+	}
+	if d.usage != nil {
+		ids := make([]string, len(d.sessions))
+		for i, s := range d.sessions {
+			ids[i] = s.rec.ID
+		}
+		snap.UsageToday = d.usage.todayOf(ids)
+	}
+	if d.bg != nil {
+		views, _, _ := d.bg.get()
+		snap.BG = d.markAttached(views)
+	}
 	return snap
 }
 

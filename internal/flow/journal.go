@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -508,7 +509,7 @@ func (j *Journal) Cancel(ctx context.Context, id string, grace time.Duration) (C
 		}
 		res.RunnerStopped = !j.RunnerActive(id)
 	}
-	groups := workerGroups(id)
+	groups := workerGroups(j.Dir, id)
 	res.Groups = len(groups)
 	killGroups(ctx, groups, grace)
 
@@ -648,7 +649,7 @@ func (e *Engine) RunExclusive(ctx context.Context, id string, events chan<- Upda
 	// run beside the resumed worker on the same session. They are swept
 	// again before the lock is released, while no other runner can have
 	// started workers.
-	reap := func() { killGroups(context.Background(), workerGroups(id), e.killGrace()) }
+	reap := func() { killGroups(context.Background(), workerGroups(e.Dir, id), e.killGrace()) }
 	reap()
 	release := func() {
 		lock.once.Do(func() {
@@ -925,16 +926,42 @@ func orphanGits(dirs []string) []int {
 	return out
 }
 
-// workerGroups finds the process groups of flow id's workers: the groups
-// of live processes with $ADHOC_FLOW=id whose group leader is a flow
-// process too (or gone). The caller's own group is never included.
-func workerGroups(id string) []int { return groupsWithEnv(EnvFlow + "=" + id) }
+// workerGroups finds the process groups of flow id's workers started by
+// the adhoc instance whose flow data directory is dir: the groups of live
+// processes with $ADHOC_FLOW=id (and $ADHOC_FLOW_SCOPE=flowScope(dir))
+// whose group leader is such a process too (or gone). The caller's own
+// group is never included.
+func workerGroups(dir, id string) []int {
+	return groupsWithEnv(scopedEnv(dir, EnvFlow+"="+id)...)
+}
 
 // taskGroups lists the process groups of flow id's task task in stage
 // (the worker's and those of the commands it started in groups of their
 // own), like workerGroups.
-func taskGroups(id, task, stage string) []int {
-	return groupsWithEnv(EnvFlow+"="+id, EnvFlowTask+"="+task, EnvFlowStage+"="+stage)
+func taskGroups(dir, id, task, stage string) []int {
+	return groupsWithEnv(scopedEnv(dir, EnvFlow+"="+id, EnvFlowTask+"="+task, EnvFlowStage+"="+stage)...)
+}
+
+// flowScope identifies the adhoc instance owning flow data directory dir
+// (EnvFlowScope): the first 12 hex digits of the SHA-256 of its absolute
+// path ("" without a directory: discovery then matches by flow id only).
+func flowScope(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(dir)))
+	return hex.EncodeToString(sum[:6])
+}
+
+// scopedEnv adds the instance scope of dir to kvs.
+func scopedEnv(dir string, kvs ...string) []string {
+	if s := flowScope(dir); s != "" {
+		kvs = append(kvs, EnvFlowScope+"="+s)
+	}
+	return kvs
 }
 
 // groupsWithEnv lists the process groups (other than ours) of the

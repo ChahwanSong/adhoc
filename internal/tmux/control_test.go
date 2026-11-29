@@ -215,3 +215,58 @@ func TestParseEvent(t *testing.T) {
 		}
 	}
 }
+
+// TestControlRunQuoting: Control.Run delivers every argument as the same
+// literal word Client.Run (argv) does, including the characters tmux's
+// parser would otherwise act on; arguments it cannot carry are refused.
+// ListPanes over control mode matches Client.ListPanes.
+func TestControlRunQuoting(t *testing.T) {
+	c := newTestClient(t)
+	startServer(t, c)
+	ctl := newControl(t, c)
+	ctx := context.Background()
+	pane := mustRun(t, c, "display", "-p", "-t", "=adhoc:", "#{pane_id}")
+	values := []string{
+		"plain", "", " lead and trail ", `it's "quoted"`, "''", `a\b\\c`, "$HOME ${HOME}", "~/x", "~",
+		"#{pane_id} #[fg=red] ##", "{ brace }", "%if 1", "#comment", "리포트 · ⚙ ↯3", "\t tab", `\'`,
+	}
+	for _, v := range values {
+		if _, err := ctl.Run(ctx, "set-option", "-p", "-t", pane, "@adhoc_q", v); err != nil {
+			t.Fatalf("Run set-option %q: %v", v, err)
+		}
+		got, err := c.Run(ctx, "show-options", "-p", "-t", pane, "-v", "@adhoc_q")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Run(ctx, "set-option", "-p", "-t", pane, "@adhoc_ref", v); err != nil {
+			t.Fatal(err)
+		}
+		want, err := c.Run(ctx, "show-options", "-p", "-t", pane, "-v", "@adhoc_ref")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("value %q: control mode stored %q, argv stored %q", v, got, want)
+		}
+	}
+	for _, bad := range []string{"a;b", "a\nb", "a\rb"} {
+		if _, err := ctl.Run(ctx, "set-option", "-p", "-t", pane, "@adhoc_q", bad); err == nil {
+			t.Errorf("Run accepted %q", bad)
+		}
+	}
+	// Still in sync after the refusals.
+	if out, err := ctl.Run(ctx, "display", "-p", "ok"); err != nil || out != "ok" {
+		t.Fatalf("display after refusals = %q, %v", out, err)
+	}
+	viaCtl, err := ctl.ListPanes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viaExec, err := c.ListPanes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(viaCtl, viaExec) {
+		t.Errorf("ListPanes over control mode = %+v, exec = %+v", viaCtl, viaExec)
+	}
+}

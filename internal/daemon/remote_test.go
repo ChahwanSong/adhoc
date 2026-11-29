@@ -332,6 +332,16 @@ func sshState(host, want string) func(rpc.Snapshot) bool {
 	}
 }
 
+// sshRunning is true while ssh runs in host's window: "connected", or
+// "connecting" once the host's probe failed (the fixture's port 1 refuses
+// the probe while the fake ssh runs on).
+func sshRunning(host string) func(rpc.Snapshot) bool {
+	return func(s rpc.Snapshot) bool {
+		h, ok := hostView(s, host)
+		return ok && (h.SSH == rpc.SSHConnected || h.SSH == rpc.SSHConnecting)
+	}
+}
+
 // TestSSHWindow: ssh.open runs `adhoc ssh-loop` (with ssh a fake) in a
 // hidden window shown in the slot; its state follows the pane (connected
 // while ssh runs, disconnected at the reconnect prompt); Enter reconnects,
@@ -345,7 +355,7 @@ func TestSSHWindow(t *testing.T) {
 
 	e.mustCall(rpc.MethodSSHOpen, rpc.SSHParams{Host: "gpu1"}, nil)
 	s := e.waitState("gpu1 connected and shown", 10*time.Second, func(s rpc.Snapshot) bool {
-		return s.ShownSSH == "gpu1" && sshState("gpu1", rpc.SSHConnected)(s)
+		return s.ShownSSH == "gpu1" && sshRunning("gpu1")(s)
 	})
 	if s.Shown != "" {
 		t.Errorf("Shown = %q while an SSH window is in the slot", s.Shown)
@@ -377,7 +387,7 @@ func TestSSHWindow(t *testing.T) {
 		return strings.Contains(e.capture(p.ID), "disconnected from gpu1: ssh exited 255")
 	})
 	e.sendKeys(p.ID, "Enter")
-	e.waitState("gpu1 reconnected", 10*time.Second, sshState("gpu1", rpc.SSHConnected))
+	e.waitState("gpu1 reconnected", 10*time.Second, sshRunning("gpu1"))
 	waitFor(t, 5*time.Second, "second ssh run", func() bool { return strings.Count(e.capture(p.ID), "fake-ssh ") == 2 })
 
 	// Opening again shows the same window.
@@ -418,7 +428,7 @@ func TestSSHWindow(t *testing.T) {
 	// ssh.close closes an open window, its name matched ignoring case as
 	// ssh.open matches it; closing again says there is no window.
 	e.mustCall(rpc.MethodSSHOpen, rpc.SSHParams{Host: "gpu1"}, nil)
-	e.waitState("gpu1 reopened", 10*time.Second, sshState("gpu1", rpc.SSHConnected))
+	e.waitState("gpu1 reopened", 10*time.Second, sshRunning("gpu1"))
 	e.mustCall(rpc.MethodSSHClose, rpc.SSHParams{Host: "GPU1"}, nil)
 	e.waitState("gpu1 closed by rpc", 10*time.Second, sshState("gpu1", ""))
 	if err := e.call(rpc.MethodSSHClose, rpc.SSHParams{Host: "gpu1"}, nil); err == nil || !strings.Contains(err.Error(), "no SSH window") {
@@ -427,7 +437,7 @@ func TestSSHWindow(t *testing.T) {
 
 	// A dead ssh-loop (killed from outside) is reaped.
 	e.mustCall(rpc.MethodSSHOpen, rpc.SSHParams{Host: "gpu1"}, nil)
-	e.waitState("gpu1 open again", 10*time.Second, sshState("gpu1", rpc.SSHConnected))
+	e.waitState("gpu1 open again", 10*time.Second, sshRunning("gpu1"))
 	p, _ = e.sshPane("gpu1")
 	if err := syscall.Kill(p.PID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)

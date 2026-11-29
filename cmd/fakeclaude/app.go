@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -291,6 +292,23 @@ func (a *app) fake(args []string, line string) (int, bool) {
 		input := map[string]any{"command": command, "description": "run " + clipRunes(command, 60)}
 		a.startTurn(prompt, a.toolStart(short, "Bash", input),
 			a.decisionStep(short/2, a.toolEnd(3*short, false, nil), a.stopStep(2*short, "fake bash done")))
+	case "write":
+		// Write tool call creating an HTML (or any) file: PreToolUse,
+		// the file, PostToolUse, with tool_input.file_path as given.
+		path := arg(1, "")
+		if path == "" {
+			a.ui.echo("  usage: /fake write <path> [title]")
+			break
+		}
+		title := strings.Join(args[min(2, len(args)):], " ")
+		if title == "" {
+			title = "fake report"
+		}
+		content := "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>" + title +
+			"</title></head><body><h1>" + title + "</h1></body></html>\n"
+		input := map[string]any{"file_path": path, "content": content, "description": "write " + clipRunes(path, 60)}
+		a.startTurn(prompt, a.toolStart(short, "Write", input), a.writeStep(path, content),
+			a.toolEnd(short, false, map[string]any{"type": "create", "filePath": path}), a.stopStep(2*short, "fake wrote "+path))
 	case "perm":
 		name := arg(1, "Bash")
 		a.startTurn(prompt, a.toolStart(short, name, nil), a.permStep(short/2), a.toolEnd(secs(2, 1), false, nil),
@@ -458,6 +476,23 @@ func (a *app) toolEnd(after time.Duration, fail bool, response any) step {
 		}
 		fields["tool_response"] = response
 		a.hook(evPostToolUse, t.name, fields)
+	}}
+}
+
+// writeStep writes content to path (relative to the session's cwd) the
+// way the Write tool does, creating parent directories.
+func (a *app) writeStep(path, content string) step {
+	return step{0, func() {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(a.s.cwd, path)
+		}
+		err := os.MkdirAll(filepath.Dir(path), 0o755)
+		if err == nil {
+			err = os.WriteFile(path, []byte(content), 0o644)
+		}
+		if err != nil {
+			a.ui.echo("  ⎿  Error: " + err.Error())
+		}
 	}}
 }
 

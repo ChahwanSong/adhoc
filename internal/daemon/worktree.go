@@ -49,6 +49,9 @@ func (d *Daemon) newSessionRPC(ctx context.Context, p rpc.NewParams) (any, error
 		// doomed request leaves no worktree or branch behind.
 		d.mu.Lock()
 		ready, cerr := d.ready, d.checkClaude()
+		if name := strings.TrimSpace(p.Name); cerr == nil && name != "" && d.nameTaken(name, nil) {
+			cerr = d.errNameTaken(name)
+		}
 		d.mu.Unlock()
 		if !ready {
 			return nil, errors.New("daemon is not running")

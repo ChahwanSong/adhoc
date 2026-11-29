@@ -156,7 +156,7 @@ func flowViewsEqual(a, b []rpc.FlowView) bool {
 // publishes) when a view changed.
 func (d *Daemon) flowsLoop(ctx context.Context) {
 	var last time.Time
-	lastErr := "" // logged once until it changes (d.logOnce needs d.mu)
+	lastErr := "" // logged once until it changes (kept apart from d.logOnce's tick errors)
 	for {
 		if gap := time.Since(last); gap < flowPollGap {
 			select {

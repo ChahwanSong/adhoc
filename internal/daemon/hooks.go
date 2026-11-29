@@ -156,7 +156,7 @@ func (d *Daemon) ingestLoop(ctx context.Context) {
 					break batch
 				}
 			}
-			d.publishLocked(ctx)
+			d.publishSoon(ctx)
 			d.mu.Unlock()
 		}
 	}
@@ -389,6 +389,9 @@ func (d *Daemon) ingestLocked(ctx context.Context, ev hook.Event) {
 		}
 		d.git.request(time.Now(), s.rec.Cwd, cause)
 	}
+	// A report written by a claude running inside the session belongs to
+	// the session too.
+	d.registerReport(ev, s.rec.ID, s.rec.Cwd)
 	if !d.fromOwnClaude(s, ev, how) {
 		d.foreign++
 		if d.foreign == 1 || d.foreign%100 == 0 {
@@ -425,6 +428,14 @@ func (d *Daemon) ingestLocked(ctx context.Context, ev hook.Event) {
 	}
 	d.offNoticeDone(ctx, s, ev)
 	d.commit(ctx, s, before, sourceHook)
+	if ev.Event == hook.Stop || ev.Event == hook.SubagentStop || ev.Event == hook.StopFailure {
+		// The turn's responses are in the transcript now.
+		transcript := ""
+		if ev.SessionID != "" && ev.SessionID == s.rec.ClaudeSessionID {
+			transcript = ev.TranscriptPath
+		}
+		d.requestUsage(s, transcript)
+	}
 }
 
 // internalAgentEvent reports a SubagentStart/Stop of a claude-internal
@@ -446,20 +457,6 @@ func (d *Daemon) rekey(ctx context.Context, s *session, ev hook.Event) {
 	s.rec.TranscriptPath = ev.TranscriptPath
 	d.log.Printf("session %s: claude session %s -> %s (%s)", short(s.rec.ID), short(old), short(ev.SessionID), ev.Source)
 	d.addEvent(ctx, s, ev.Time(), eventKindRekey, fmt.Sprintf("%s → %s (%s)", short(old), short(ev.SessionID), ev.Source))
-}
-
-// addEvent appends one row to s's event log (best effort) and prunes the
-// log now and then. Callers hold d.mu.
-func (d *Daemon) addEvent(ctx context.Context, s *session, ts time.Time, kind, detail string) {
-	row := &store.Event{SessionID: s.rec.ID, TS: ts, Kind: kind, Detail: clipBytes(detail, maxEventDetail)}
-	if err := d.st.AddEvent(ctx, row); err != nil {
-		d.logOnce("record event: %v", err)
-		return
-	}
-	d.eventsAdded++
-	if d.eventsAdded%pruneEvery == 0 {
-		d.pruneEvents(ctx)
-	}
 }
 
 func (d *Daemon) pruneEvents(ctx context.Context) {
@@ -489,6 +486,7 @@ func (d *Daemon) sessionEvents(ctx context.Context, params []byte) (rpc.EventsRe
 	if err != nil {
 		return rpc.EventsResult{}, err
 	}
+	d.flushEvents(ctx) // the rows buffered so far belong to the answer
 	limit := p.Limit
 	if limit <= 0 {
 		limit = defaultEventsLimit

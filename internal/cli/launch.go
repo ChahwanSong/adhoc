@@ -20,6 +20,7 @@ import (
 	"github.com/ChahwanSong/adhoc/internal/envx"
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/remote"
+	"github.com/ChahwanSong/adhoc/internal/reports"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/tmux"
 	"github.com/ChahwanSong/adhoc/internal/ui/theme"
@@ -34,7 +35,7 @@ const (
 // passthroughOverrides are the ADHOC_* variables copied into the tmux
 // server environment when set, so the daemon, sidebar, popups and hooks
 // resolve the same paths and socket as the launcher.
-var passthroughOverrides = []string{"ADHOC_HOME", "ADHOC_CLAUDE", "ADHOC_CLAUDE_HOME", "ADHOC_CONFIG",
+var passthroughOverrides = []string{"ADHOC_HOME", "ADHOC_CLAUDE", "ADHOC_CLAUDE_HOME", "ADHOC_CONFIG", reports.EnvOpener,
 	remote.EnvSSHConfig, remote.EnvHosts}
 
 // launch implements `adhoc [--no-attach]` (spec §5.1).

@@ -77,7 +77,7 @@ func (d *Daemon) roleCommand(role string) string {
 // refresh re-lists panes and re-reads the layout from them, repairing it
 // when the sidebar, placeholder or slot is gone. Callers hold d.mu.
 func (d *Daemon) refresh(ctx context.Context) error {
-	panes, err := d.tm.ListPanes(ctx)
+	panes, err := d.queryPanes(ctx)
 	if err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ func (d *Daemon) findSidebar(ctx context.Context, panes []tmux.Pane) (tmux.Pane,
 // the shown session, and the globals that record their ids. Callers hold
 // d.mu.
 func (d *Daemon) ensureLayout(ctx context.Context) error {
-	panes, err := d.tm.ListPanes(ctx)
+	panes, err := d.queryPanes(ctx)
 	if err != nil {
 		return err
 	}
@@ -184,7 +184,7 @@ func (d *Daemon) ensureLayout(ctx context.Context) error {
 			return err
 		}
 		d.log.Printf("created main window %s (sidebar %s)", win, pane)
-		if panes, err = d.tm.ListPanes(ctx); err != nil {
+		if panes, err = d.queryPanes(ctx); err != nil {
 			return err
 		}
 		if sb, ok = paneByID(panes, pane); !ok {
@@ -268,7 +268,7 @@ func (d *Daemon) ensureLayout(ctx context.Context) error {
 		d.log.Printf("layout: main %s sidebar %s placeholder %s slot %s", mainW, sb.ID, phID, slotID)
 	}
 	d.lay = layout{session: sb.SessionID, mainW: mainW, sidebar: sb.ID, placeholder: phID, slot: slotID}
-	if d.panes, err = d.tm.ListPanes(ctx); err != nil {
+	if d.panes, err = d.queryPanes(ctx); err != nil {
 		return err
 	}
 	d.readLayout()

@@ -32,6 +32,16 @@ type fakeDaemon struct {
 	fail   string          // method that returns an error
 	events []rpc.EventView // session.events result
 	kill   rpc.KillResult  // session.kill result
+	// results answers other methods (v0.9 report, usage, bg commands).
+	results map[string]any
+	pid     int // daemon.ping's PID (0: 1)
+}
+
+// setPID changes the PID daemon.ping reports (a restarted daemon).
+func (f *fakeDaemon) setPID(pid int) {
+	f.mu.Lock()
+	f.pid = pid
+	f.mu.Unlock()
 }
 
 func (f *fakeDaemon) Handle(_ context.Context, method string, params json.RawMessage) (any, error) {
@@ -47,13 +57,16 @@ func (f *fakeDaemon) Handle(_ context.Context, method string, params json.RawMes
 	case rpc.MethodSessionNew:
 		return rpc.NewResult{ID: "0123456789abcdef"}, nil
 	case rpc.MethodPing:
-		return rpc.PingResult{Version: "test", PID: 1}, nil
+		return rpc.PingResult{Version: "test", PID: max(f.pid, 1)}, nil
 	case rpc.MethodSessionEvents:
 		return rpc.EventsResult{Events: f.events}, nil
 	case rpc.MethodSessionKill:
 		return f.kill, nil
 	case rpc.MethodFlowStart:
 		return rpc.FlowStartResult{Window: "@9", Started: true}, nil
+	}
+	if r, ok := f.results[method]; ok {
+		return r, nil
 	}
 	return nil, nil
 }
@@ -180,7 +193,10 @@ func TestThemeLists(t *testing.T) {
 	if code := ta.exec("theme"); code != 0 {
 		t.Fatalf("exit %d: %s", code, ta.errb)
 	}
-	want := "  tokyonight\n  catppuccin\n  light\n* contrast\n"
+	want := "  tokyonight  for dark terminal backgrounds\n" +
+		"  catppuccin  for dark terminal backgrounds\n" +
+		"  light       for light terminal backgrounds\n" +
+		"* contrast    for dark terminal backgrounds\n"
 	if got := ta.out.String(); got != want {
 		t.Errorf("theme output =\n%s\nwant\n%s", got, want)
 	}

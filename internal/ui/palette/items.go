@@ -17,6 +17,7 @@ import (
 	"github.com/ChahwanSong/adhoc/internal/ui/form"
 	"github.com/ChahwanSong/adhoc/internal/ui/fuzzy"
 	"github.com/ChahwanSong/adhoc/internal/ui/keyhint"
+	"github.com/ChahwanSong/adhoc/internal/ui/theme"
 )
 
 // Item kinds; the kind filter (Tab) cycles through them.
@@ -55,6 +56,9 @@ type Env struct {
 	Rename func(id, name string) error
 	// Confirm asks a yes/no question.
 	Confirm func(title string) (bool, error)
+	// ConfirmDetails asks a yes/no question with muted details below it;
+	// nil falls back to Confirm with the details as further lines.
+	ConfirmDetails func(question, details string) (bool, error)
 	// Events opens the session's event log view.
 	Events func(id, name string) error
 	// Exec runs an adhoc subcommand on the popup's terminal; hold keeps
@@ -87,10 +91,11 @@ func DefaultEnv(sock string) Env {
 		NewSession: func(dir string) error {
 			return form.RunNew(sock, form.NewDefaults{Cwd: dir})
 		},
-		Rename:  func(id, name string) error { return form.RunRename(sock, id, name) },
-		Confirm: form.RunConfirm,
-		Events:  func(id, name string) error { return form.RunEvents(sock, id, name) },
-		Home:    home,
+		Rename:         func(id, name string) error { return form.RunRename(sock, id, name) },
+		Confirm:        form.RunConfirm,
+		ConfirmDetails: form.RunConfirmDetails,
+		Events:         func(id, name string) error { return form.RunEvents(sock, id, name) },
+		Home:           home,
 	}
 }
 
@@ -109,6 +114,10 @@ func DefaultEnv(sock string) Env {
 //   - Flows (v0.8): New flow… (the new-flow form), with flows the Flows
 //     tab and per flow Follow, Approve (a waiting task), Cancel and
 //     Resume (flowItems).
+//   - v0.9 (polishItems): the Reports tab, the report server, Open
+//     report <title> for the newest reports, Token usage, Claude
+//     background sessions (list, Attach per session), Check for updates
+//     and Update adhoc (confirmed).
 //   - Hosts (v0.7, KindHost): "SSH to <host>" per inventory host; Enter
 //     opens its SSH window.
 //   - Directories: distinct session directories, most recently active
@@ -177,9 +186,22 @@ func Items(s rpc.Snapshot, env Env) []Item {
 			action("Kill session", name+sep+"and keep or remove its worktree", "", func() error {
 				return env.Exec(false, "form", "kill", v.ID)
 			})
-		} else if env.Call != nil && env.Confirm != nil {
+		} else if env.Call != nil && (env.Confirm != nil || env.ConfirmDetails != nil) {
 			action("Kill session", name, "", func() error {
-				yes, err := env.Confirm("Kill " + name + "?")
+				id := v.ID
+				if len(id) > 8 {
+					id = id[:8]
+				}
+				question := "Kill " + name + "?"
+				details := cleanLine(id) + sep + shortPath(cleanLine(v.Cwd), env.Home) +
+					"\nThe conversation is kept (claude --resume can continue it)."
+				var yes bool
+				var err error
+				if env.ConfirmDetails != nil {
+					yes, err = env.ConfirmDetails(question, details)
+				} else {
+					yes, err = env.Confirm(question + "\n" + details)
+				}
 				if err != nil || !yes {
 					return err
 				}
@@ -205,8 +227,10 @@ func Items(s rpc.Snapshot, env Env) []Item {
 		if env.Events != nil {
 			action("Session events", name, "", func() error { return env.Events(v.ID, v.Name) })
 		}
-		if env.Exec != nil {
-			// The git view (`adhoc git --popup`) on the palette's terminal.
+		if env.Exec != nil && v.Git != nil {
+			// The git view (`adhoc git --popup`) on the palette's terminal,
+			// only for a session in a git work tree (its git badge); M-g
+			// still explains why elsewhere.
 			for _, g := range []struct{ title, verb, sub, key string }{
 				{"Git: status", "status", "branch and changed files", key("git")},
 				{"Git: diff", "diff", "staged and unstaged changes", ""},
@@ -241,7 +265,7 @@ func Items(s rpc.Snapshot, env Env) []Item {
 			current = s.Theme
 		}
 		for _, name := range env.Themes {
-			sub := "switch the colour theme"
+			sub := "switch the colour theme" + sep + theme.ForBackground(name)
 			if name == current {
 				sub = "current theme"
 			}
@@ -271,6 +295,7 @@ func Items(s rpc.Snapshot, env Env) []Item {
 	if env.Exec != nil {
 		items = append(items, flowItems(s, sep, env.Exec)...)
 	}
+	items = append(items, polishItems(s, env, sep, key("reports"), rpcCall)...)
 	if env.Exec != nil {
 		action("Doctor", "check the environment", "", func() error { return env.Exec(true, "doctor") })
 		action("Help", "keys and tips", key("help"), func() error { return env.Exec(false, "help", "--popup") })

@@ -93,7 +93,7 @@ func listSessionsForDoctor(p paths.Paths) func(ctx context.Context) ([]doctor.Se
 				out := make([]doctor.Session, len(snap.Sessions))
 				for i, v := range snap.Sessions {
 					out[i] = doctor.Session{Name: v.Name, Cwd: v.Cwd,
-						Running: !v.Dead && v.State != string(status.Exited)}
+						Running: !v.Dead && v.State != string(status.Exited), PID: v.PanePID}
 				}
 				return out, nil
 			}

@@ -46,10 +46,13 @@ var checks = []checkDef{
 
 // Tunables of the resource checks.
 const (
-	sessionMemory  = 0.4 * (1 << 30) // bytes per claude session (spec §3: 0.3 GB, more with MCP)
-	minDiskFree    = 1 << 30
-	minClaudeText  = "2.1.332" // README requirement
-	minRoomForMore = 2
+	sessionMemory = 0.4 * (1 << 30) // bytes per claude session (spec §3: 0.3 GB, more with MCP)
+	// minSessionMemory floors the measured per-session memory: a session
+	// that just started (or a test double) says little about a working one.
+	minSessionMemory = 0.1 * (1 << 30)
+	minDiskFree      = 1 << 30
+	minClaudeText    = "2.1.332" // README requirement
+	minRoomForMore   = 2
 )
 
 var minClaudeVersion = [4]int{2, 1, 332, 0}
@@ -418,22 +421,37 @@ func checkMemory(ctx context.Context, r *runner) Check {
 	if total == 0 || avail == 0 {
 		return warn("/proc/meminfo has no MemTotal/MemAvailable", "")
 	}
-	room := int(float64(avail) / sessionMemory)
 	detail := fmt.Sprintf("%s available of %s", gb(avail), gb(total))
 	sessions, serr := r.sessions(ctx)
 	waiting := 0
+	per := float64(sessionMemory)
 	if serr == nil {
 		running := 0
+		var roots []int
 		for _, s := range sessions {
 			if s.Running {
 				running++
+				if s.PID > 0 {
+					roots = append(roots, s.PID)
+				}
 			} else {
 				waiting++
 			}
 		}
 		detail += fmt.Sprintf("; %d running, %d stopped/suspended sessions", running, waiting)
+		// The estimate per session is what the running ones use now (RSS
+		// of each pane's process tree: claude, its MCP servers, tools).
+		if used, n := treeRSS(r.env, roots); n > 0 {
+			per = max(float64(used)/float64(n), minSessionMemory)
+			detail += fmt.Sprintf(" (the running ones use %s, live RSS)", gb(used))
+		}
 	}
-	detail += fmt.Sprintf("; room for ~%d more at %.1f GB each", room, sessionMemory/(1<<30))
+	room := int(float64(avail) / per)
+	detail += fmt.Sprintf("; room for ~%d more at %.1f GB each", room, per/(1<<30))
+	if limit := r.env.Config.Limits.MaxSessionsWarn; serr == nil && limit > 0 && len(sessions) > limit {
+		return warn(fmt.Sprintf("%s; %d sessions, more than limits.max_sessions_warn = %d", detail, len(sessions), limit),
+			"archive the sessions you no longer need (adhoc kill), or raise [limits] max_sessions_warn")
+	}
 	if room < minRoomForMore || room < waiting {
 		hint := "use a profile with mcp = \"none\" (MCP servers add up to ~0.7 GB per session) and keep claude.restore = \"active\""
 		if r.wsl.is {
@@ -468,6 +486,78 @@ func meminfo(b []byte, field string) uint64 {
 }
 
 func gb(n uint64) string { return fmt.Sprintf("%.1f GB", float64(n)/(1<<30)) }
+
+// treeRSS sums the resident memory (VmRSS) of every process in the trees
+// rooted at roots, from one scan of /proc; it returns the bytes and how
+// many roots were found alive. A process is counted once even when trees
+// overlap.
+func treeRSS(env Env, roots []int) (uint64, int) {
+	if len(roots) == 0 {
+		return 0, 0
+	}
+	stats, err := env.Glob("/proc/[0-9]*/stat")
+	if err != nil {
+		return 0, 0
+	}
+	children := map[int][]int{}
+	alive := map[int]bool{}
+	for _, path := range stats {
+		b, err := env.ReadFile(path)
+		if err != nil {
+			continue // exited since the scan
+		}
+		pid, ppid, ok := statPIDs(string(b))
+		if !ok {
+			continue
+		}
+		alive[pid] = true
+		children[ppid] = append(children[ppid], pid)
+	}
+	var total uint64
+	n := 0
+	seen := map[int]bool{}
+	for _, root := range roots {
+		if !alive[root] || seen[root] {
+			continue
+		}
+		n++
+		queue := []int{root}
+		seen[root] = true
+		for len(queue) > 0 {
+			pid := queue[0]
+			queue = queue[1:]
+			if b, err := env.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil {
+				total += meminfo(b, "VmRSS")
+			}
+			for _, c := range children[pid] {
+				if !seen[c] {
+					seen[c] = true
+					queue = append(queue, c)
+				}
+			}
+		}
+	}
+	return total, n
+}
+
+// statPIDs parses the pid and the parent pid of a /proc/<pid>/stat line
+// (the comm field may contain spaces and parentheses).
+func statPIDs(stat string) (pid, ppid int, ok bool) {
+	open, closing := strings.IndexByte(stat, '('), strings.LastIndexByte(stat, ')')
+	if open < 1 || closing < open {
+		return 0, 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(stat[:open]))
+	if err != nil {
+		return 0, 0, false
+	}
+	f := strings.Fields(stat[closing+1:])
+	if len(f) < 2 {
+		return 0, 0, false
+	}
+	ppid, err = strconv.Atoi(f[1])
+	return pid, ppid, err == nil
+}
 
 func checkDisk(_ context.Context, r *runner) Check {
 	dir := r.env.Paths.StateDir

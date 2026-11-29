@@ -49,7 +49,7 @@ func typeText(m *Model, s string) {
 }
 
 func TestHelpRenderGroups(t *testing.T) {
-	m := newModel(t, nil, 110, 60)
+	m := newModel(t, nil, 110, 100)
 	out := plain(strings.Join(screen(t, m), "\n"))
 	for _, want := range []string{
 		"adhoc help", "GLOBAL · no prefix", "SIDEBAR · M-s focuses it", "POPUPS", "CLAUDE CODE", "WSL & WINDOWS TERMINAL",

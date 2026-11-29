@@ -653,7 +653,7 @@ func (p painter) flowPanel(s rpc.Snapshot, r flowRow, room int) []string {
 	if r.task < 0 {
 		out = append(out, p.rule(" flow "+v.ID+" "))
 		out = append(out, wrapped(v.Goal, p.th.Fg, 2)...)
-		out = append(out, text(shortPath(cleanLine(v.Cwd)), p.th.Muted))
+		out = append(out, text(truncateLeft(shortPath(cleanLine(v.Cwd)), p.w-2, p.ic.Ellipsis), p.th.Muted))
 		state := stateWords(v.State)
 		if v.Running && flow.Final(v.State) {
 			state += " (runner stopping)"

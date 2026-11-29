@@ -171,11 +171,15 @@ func (a *app) cmdForm(args []string) error {
 		}
 		return form.RunKill(p.CtlSocket, t)
 	case "confirm":
-		if len(args) != 2 {
-			return usagef("form confirm: want <title>")
+		if len(args) != 2 && len(args) != 3 {
+			return usagef("form confirm: want <title> [<details>]")
 		}
 		useTheme()
-		yes, err := form.RunConfirm(args[1])
+		details := ""
+		if len(args) == 3 {
+			details = args[2]
+		}
+		yes, err := form.RunConfirmDetails(args[1], details)
 		if err != nil {
 			return err
 		}
@@ -421,6 +425,9 @@ func (a *app) cmdNew(args []string) error {
 	if res.Worktree != "" {
 		fmt.Fprintf(a.stderr, "worktree %s (branch %s)\n", oneLine(res.Worktree), oneLine(res.Branch))
 	}
+	if res.Warning != "" {
+		fmt.Fprintln(a.stderr, "warning: "+oneLine(res.Warning))
+	}
 	return nil
 }
 
@@ -509,10 +516,10 @@ func (a *app) cmdRename(args []string) error {
 
 func (a *app) cmdFocus(args []string) error {
 	if len(args) != 1 {
-		return usagef("focus: want sidebar|slot|toggle|hosts|sessions|flows")
+		return usagef("focus: want sidebar|slot|toggle|hosts|sessions|flows|reports")
 	}
 	switch args[0] {
-	case rpc.FocusSidebar, rpc.FocusSlot, rpc.FocusToggle, rpc.FocusHosts, rpc.FocusSessions, rpc.FocusFlows:
+	case rpc.FocusSidebar, rpc.FocusSlot, rpc.FocusToggle, rpc.FocusHosts, rpc.FocusSessions, rpc.FocusFlows, rpc.FocusReports:
 		return a.call(rpc.MethodUIFocus, rpc.FocusParams{Target: args[0]}, nil)
 	default:
 		return usagef("focus: unknown target %q", args[0])

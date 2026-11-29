@@ -130,6 +130,40 @@ func TestPruneEventsPerSession(t *testing.T) {
 	}
 }
 
+// TestPruneSessionEvents: only the named sessions are pruned, keeping the
+// newest rows by TS then insertion, like PruneEvents.
+func TestPruneSessionEvents(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	mustCreate(t, s, &Session{ID: "s1"})
+	mustCreate(t, s, &Session{ID: "s2"})
+	base := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	var evs []*Event
+	for i := range 10 {
+		// Two rows per timestamp: insertion order breaks the tie.
+		evs = append(evs, &Event{SessionID: "s1", TS: base.Add(time.Duration(i/2) * time.Second), Kind: fmt.Sprint(i)},
+			&Event{SessionID: "s2", TS: base, Kind: fmt.Sprint(i)})
+	}
+	if _, err := s.AddEvents(ctx, evs); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.PruneSessionEvents(ctx, []string{"s1", "nosuch"}, 3)
+	if err != nil || n != 7 {
+		t.Fatalf("PruneSessionEvents = %d, %v; want 7", n, err)
+	}
+	got, _ := s.ListEvents(ctx, "s1", 0)
+	var kinds []string
+	for _, ev := range got {
+		kinds = append(kinds, ev.Kind)
+	}
+	if fmt.Sprint(kinds) != "[7 8 9]" {
+		t.Errorf("s1 after prune = %v, want [7 8 9]", kinds)
+	}
+	if got, _ := s.ListEvents(ctx, "s2", 0); len(got) != 10 {
+		t.Errorf("s2 (not named) has %d events, want 10", len(got))
+	}
+}
+
 func TestEventsDeletedWithSession(t *testing.T) {
 	s, _ := openTemp(t)
 	ctx := context.Background()
@@ -159,6 +193,8 @@ func TestMigrateFromV1(t *testing.T) {
 		"ALTER TABLE sessions DROP COLUMN max_subagents",
 		"ALTER TABLE sessions DROP COLUMN worktree",
 		"ALTER TABLE sessions DROP COLUMN branch",
+		"ALTER TABLE sessions DROP COLUMN kind",
+		"ALTER TABLE sessions DROP COLUMN attach_id",
 		"DROP TABLE events",
 		"DROP TABLE flow_tasks",
 		"DROP TABLE flows",
@@ -180,5 +216,43 @@ func TestMigrateFromV1(t *testing.T) {
 	}
 	if err := s2.AddEvent(ctx, &Event{SessionID: "old", Kind: "SessionStart"}); err != nil {
 		t.Fatalf("AddEvent after migration: %v", err)
+	}
+}
+
+// TestAddEventsBatch: one transaction for many rows; a row whose session
+// is gone (deleted while the daemon buffered it) or has no session id is
+// skipped without losing the others.
+func TestAddEventsBatch(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	mustCreate(t, s, &Session{ID: "s1"})
+	base := time.Date(2026, 11, 30, 9, 0, 0, 123456789, time.UTC)
+	evs := []*Event{
+		{SessionID: "s1", TS: base, Kind: "PreToolUse", Detail: "Bash"},
+		{SessionID: "gone", TS: base.Add(time.Millisecond), Kind: "Stop"},
+		{SessionID: "", Kind: "Stop"},
+		{SessionID: "s1", TS: base.Add(2 * time.Millisecond), Kind: "PostToolUse", Detail: "Bash"},
+		{SessionID: "s1", TS: base.Add(3 * time.Millisecond), Kind: "status"},
+	}
+	n, err := s.AddEvents(ctx, evs)
+	if n != 3 || err == nil {
+		t.Fatalf("AddEvents = %d, %v; want 3 and the first row error", n, err)
+	}
+	got, err := s.ListEvents(ctx, "s1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, ev := range got {
+		kinds = append(kinds, ev.Kind)
+	}
+	if fmt.Sprint(kinds) != "[PreToolUse PostToolUse status]" {
+		t.Errorf("kinds = %v", kinds)
+	}
+	if !got[0].TS.Equal(time.UnixMilli(base.UnixMilli())) || evs[0].ID == 0 || evs[1].ID != 0 {
+		t.Errorf("TS/ID not set like AddEvent: %+v / %+v", got[0], evs)
+	}
+	if n, err := s.AddEvents(ctx, nil); n != 0 || err != nil {
+		t.Errorf("AddEvents(nil) = %d, %v", n, err)
 	}
 }

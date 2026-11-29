@@ -70,7 +70,18 @@ type Session struct {
 	// its adhoc/<slug> branch; both "" for an ordinary session.
 	Worktree string
 	Branch   string
+
+	// Kind is "" for an ordinary claude session and KindBG for one that
+	// attaches to a Claude Code background session (v0.9): its pane runs
+	// `claude attach <AttachID>` instead of starting a conversation, and
+	// stopping it only detaches (the background session keeps running).
+	Kind     string
+	AttachID string
 }
+
+// KindBG is Session.Kind of a session attached to a Claude Code background
+// session (`claude attach <id>`).
+const KindBG = "bg"
 
 // Store is a handle on the adhoc database. It is safe for concurrent use;
 // several Stores may open the same file (WAL + busy_timeout).
@@ -164,6 +175,9 @@ var migrations = []string{
 	// v0.8: what a flow's claude calls spent, and its liveness events
 	// (the flow package's Spend as JSON).
 	`ALTER TABLE flows ADD COLUMN spend_json TEXT NOT NULL DEFAULT '';`,
+	// v0.9: sessions attached to a Claude Code background session.
+	`ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT '';
+	ALTER TABLE sessions ADD COLUMN attach_id TEXT NOT NULL DEFAULT '';`,
 }
 
 // sessionCols is the column order shared by insert, update and scan.
@@ -173,6 +187,7 @@ var sessionCols = []string{
 	"status_detail", "unread", "pinned", "sort_order", "pane_id", "window_id",
 	"claude_pid", "transcript_path", "launch_count", "created_at",
 	"updated_at", "last_active_at", "max_subagents", "worktree", "branch",
+	"kind", "attach_id",
 }
 
 var (
@@ -445,6 +460,7 @@ func sessionArgs(s *Session) []any {
 		s.StatusDetail, s.Unread, s.Pinned, s.SortOrder, s.PaneID, s.WindowID,
 		s.ClaudePID, s.TranscriptPath, s.LaunchCount, toMS(s.CreatedAt),
 		toMS(s.UpdatedAt), toMS(s.LastActiveAt), s.MaxSubagents, s.Worktree, s.Branch,
+		s.Kind, s.AttachID,
 	}
 }
 
@@ -461,6 +477,7 @@ func scanSession(r scanner) (*Session, error) {
 		&s.StatusDetail, &s.Unread, &s.Pinned, &s.SortOrder, &s.PaneID, &s.WindowID,
 		&s.ClaudePID, &s.TranscriptPath, &s.LaunchCount, &created,
 		&updated, &lastActive, &s.MaxSubagents, &s.Worktree, &s.Branch,
+		&s.Kind, &s.AttachID,
 	)
 	if err != nil {
 		return nil, err

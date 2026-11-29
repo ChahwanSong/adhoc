@@ -458,10 +458,10 @@ func fakeDaemon(t *testing.T, record func(string)) *rpc.Client {
 
 func TestPopupArgv(t *testing.T) {
 	e := popupEnv{socket: "adhoc-test-x", bin: "/opt/my bin/adhoc", pane: "%3"}
-	v := rpc.SessionView{ID: "id-1", Name: "it's"}
+	v := rpc.SessionView{ID: "id-1", Name: "it's", Cwd: "/srv/x"}
 	got := e.argv(popupKill(v), 200, 50)
-	want := []string{"tmux", "-L", "adhoc-test-x", "display-popup", "-E", "-w", "52", "-h", "8", "-T", " kill session ", "-t", "%3",
-		`'/opt/my bin/adhoc' form confirm 'Kill it'\''s?' && '/opt/my bin/adhoc' kill id-1 --yes`}
+	want := []string{"tmux", "-L", "adhoc-test-x", "display-popup", "-E", "-w", "56", "-h", "11", "-T", " kill session ", "-t", "%3",
+		`'/opt/my bin/adhoc' form confirm 'Kill it'\''s?' 'id-1 · /srv/x` + "\nThe conversation is kept (claude --resume can continue it).' && '/opt/my bin/adhoc' kill id-1 --yes"}
 	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
 		t.Errorf("argv =\n%q\nwant\n%q", got, want)
 	}
@@ -515,7 +515,7 @@ func TestPopupCommandSurvivesFormatExpansion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expand: %v", err)
 	}
-	want := shellQuote([]string{e.bin, "form", "confirm", "Kill " + v.Name + "?"}) + " && " +
+	want := shellQuote(append([]string{e.bin, "form", "confirm"}, killQuestion(v)...)) + " && " +
 		shellQuote([]string{e.bin, "kill", v.ID, "--yes"})
 	if got != want {
 		t.Errorf("expanded command =\n%q\nwant\n%q", got, want)

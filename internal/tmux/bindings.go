@@ -94,6 +94,11 @@ func fixed(cmd string) func(string) string { return func(string) string { return
 //     Alt+H, is Backspace; the readline set is Alt+B/F/D/Y), and Windows
 //     Terminal binds no alt+h (its Alt defaults are listed above). The
 //     Hangul duplicate M-ㅗ follows from HangulKey.
+//   - v0.9 M-e (Reports tab, spec §6.13), re-checked 2026-11-30 against
+//     the same sources: Meta+E is not a Claude Code default (Ctrl+E, not
+//     Alt+E, is end of line; the readline set is Alt+B/F/D/Y) and not a
+//     Windows Terminal default (none of its Alt bindings above uses e).
+//     The Hangul duplicate is M-ㄷ.
 var actions = []Action{
 	{Name: "next", Keys: []string{"M-j"}, Desc: "next session", command: shell("nav next")},
 	{Name: "prev", Keys: []string{"M-k"}, Desc: "previous session", command: shell("nav prev")},
@@ -115,6 +120,9 @@ var actions = []Action{
 	// v0.7: the sidebar's Hosts tab (remote nodes, spec §6.12), focused.
 	{Name: "hosts", Keys: []string{"M-h"}, Desc: "hosts tab: remote nodes, SSH windows, quick exec",
 		command: shell("focus hosts")},
+	// v0.9: the sidebar's Reports tab (HTML reports, spec §6.13), focused.
+	{Name: "reports", Keys: []string{"M-e"}, Desc: "reports tab: HTML reports, open in the browser, local server",
+		command: shell("focus reports")},
 	// run-shell expands the format: in the grid window it names the
 	// active tile's session (a live pane's @adhoc_sid, or the exited
 	// session a tile stands in for), elsewhere "" (the shown session).
@@ -494,6 +502,7 @@ func actionNames() string {
 //	M-a/M-ㅁ orchestrate toggle (shown session)
 //	M-g/M-ㅎ popup git --popup (shown session)
 //	M-h/M-ㅗ focus hosts (the sidebar's Hosts tab)
+//	M-e/M-ㄷ focus reports (the sidebar's Reports tab)
 //
 // adhocBin is single-quoted inside the commands, e.g.
 // "run-shell -b '<bin> nav next >/dev/null 2>&1 || true'" (the redirect

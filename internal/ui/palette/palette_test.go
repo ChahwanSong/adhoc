@@ -27,7 +27,7 @@ func sampleSnapshot() rpc.Snapshot {
 	return rpc.Snapshot{
 		Shown: "aaaaaaaa-1",
 		Sessions: []rpc.SessionView{
-			{ID: "aaaaaaaa-1", Name: "api-refactor", Cwd: "/home/u/src/api", State: "working", Index: 1, Since: t0.Add(-12 * time.Minute)},
+			{ID: "aaaaaaaa-1", Name: "api-refactor", Cwd: "/home/u/src/api", State: "working", Index: 1, Since: t0.Add(-12 * time.Minute), Git: &rpc.GitView{Branch: "main"}},
 			{ID: "bbbbbbbb-2", Name: "infra-check", Cwd: "/home/u/ops", State: "needs_input", Index: 2, Since: t0.Add(-2 * time.Minute)},
 			{ID: "cccccccc-3", Name: "리포트-gpu", Cwd: "/srv/reports", State: "done", Unread: true, Index: 3, Since: t0.Add(-10 * time.Second)},
 			{ID: "dddddddd-4", Name: "notes", Cwd: "/home/u/src/api", State: "exited", Dead: true, Index: 4, Since: t0.Add(-90 * time.Minute)},
@@ -123,6 +123,8 @@ func TestPaletteItemsFromSnapshot(t *testing.T) {
 		"Toggle grid": "M-w", "Theme: tokyonight": "", "Theme: catppuccin": "", "Doctor": "",
 		"Help": "M-/", "Detach": "M-q", "Toggle orchestration": "M-a",
 		"Git: status": "M-g", "Git: diff": "", "Git: commit": "", "Git: push": "", "New flow…": "",
+		"Reports": "M-e", "Start report server": "", "Token usage": "", "Claude background sessions": "",
+		"Check for updates": "", "Update adhoc": "",
 	}
 	n := 0
 	for _, it := range items {
@@ -200,12 +202,25 @@ func TestPaletteItemsFromSnapshot(t *testing.T) {
 	if err := find(t, items, KindAction, "Kill session").Run(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(rec.calls, "; "); got != `confirm Kill api-refactor?; call session.kill {"id":"aaaaaaaa-1"}` {
+	if got := strings.Join(rec.calls, "; "); got != "confirm Kill api-refactor?\naaaaaaaa · ~/src/api\n"+
+		`The conversation is kept (claude --resume can continue it).; call session.kill {"id":"aaaaaaaa-1"}` {
 		t.Errorf("kill ran %q", got)
 	}
 
-	// A declined confirmation kills nothing.
+	// With ConfirmDetails the question and the (muted) details are apart.
 	env := rec.env()
+	env.ConfirmDetails = func(q, d string) (bool, error) { rec.log("details %s | %s", q, d); return true, nil }
+	rec.calls = nil
+	if err := find(t, Items(sampleSnapshot(), env), KindAction, "Kill session").Run(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(rec.calls, "; "); got != "details Kill api-refactor? | aaaaaaaa · ~/src/api\n"+
+		`The conversation is kept (claude --resume can continue it).; call session.kill {"id":"aaaaaaaa-1"}` {
+		t.Errorf("kill with ConfirmDetails ran %q", got)
+	}
+
+	// A declined confirmation kills nothing.
+	env = rec.env()
 	env.Confirm = func(string) (bool, error) { return false, nil }
 	rec.calls = nil
 	if err := find(t, Items(sampleSnapshot(), env), KindAction, "Kill session").Run(); err != nil || len(rec.calls) != 0 {
@@ -337,7 +352,7 @@ func TestPaletteRenderHighlights(t *testing.T) {
 	if cur == nil || cur.Y != 0 || cur.X != 3 {
 		t.Errorf("cursor = %+v, want the query caret at (3,0)", cur)
 	}
-	for _, tab := range []string{"All 28", "Sessions 4", "Actions 20", "Dirs 4"} {
+	for _, tab := range []string{"All 34", "Sessions 4", "Actions 26", "Dirs 4"} {
 		if !strings.Contains(plain(lines[1]), tab) {
 			t.Errorf("tabs line %q lacks %q", plain(lines[1]), tab)
 		}
@@ -386,7 +401,7 @@ func TestPaletteRenderHighlights(t *testing.T) {
 	press(m, tea.KeyPressMsg{Code: tea.KeyTab})
 	s, _ := m.render()
 	lines = checkBox(t, s, 72, 18)
-	if !strings.Contains(plain(lines[0]), "20/20") {
+	if !strings.Contains(plain(lines[0]), "26/26") {
 		t.Errorf("actions filter count: %q", plain(lines[0]))
 	}
 	if strings.Contains(plain(s), "infra-check") || !strings.Contains(plain(s), "New session") {

@@ -64,6 +64,11 @@ type Config struct {
 	// file table is merged onto the default of the same name.
 	Roles map[string]Role `toml:"roles"`
 	Flow  FlowConfig      `toml:"flow"`
+	// Reports configures the Reports tab and the local report server
+	// (v0.9).
+	Reports ReportsConfig `toml:"reports"`
+	// Limits are soft resource limits (v0.9).
+	Limits LimitsConfig `toml:"limits"`
 	// Keys overrides global key bindings: action name (lower case, e.g.
 	// "next", "palette", "jump1") -> tmux key names separated by spaces
 	// ("M-l", "M-/ M-?"; "" or "none" unbinds). In the file a value may
@@ -270,6 +275,34 @@ const (
 	FlowMCPInherit = "inherit"
 )
 
+// DefaultReportsPort is reports.port's default: the local report server
+// binds 127.0.0.1 on it, or the next free port.
+const DefaultReportsPort = 7337
+
+// ReportsConfig configures the Reports tab (v0.9, spec §6.13).
+type ReportsConfig struct {
+	// Dirs are the directories scanned for HTML reports ("~/" allowed;
+	// relative entries are ignored). Empty means ~/reports. The reports/
+	// directory of every session's cwd and the HTML files sessions write
+	// (Write/Edit) are always listed too.
+	Dirs []string `toml:"dirs"`
+	// Port is the local report server's preferred port on 127.0.0.1 (the
+	// next free one is used when it is busy; 0 = any free port).
+	Port int `toml:"port"`
+}
+
+// DefaultMaxSessionsWarn is limits.max_sessions_warn's default: the scale
+// adhoc is measured at (spec §2: 20 sessions, TestPerf20Sessions).
+const DefaultMaxSessionsWarn = 20
+
+// LimitsConfig holds soft resource limits; nothing is ever refused.
+type LimitsConfig struct {
+	// MaxSessionsWarn: creating a session beyond this many live (not
+	// archived) sessions shows a warning, and `adhoc doctor`'s memory
+	// check warns. 0 turns the warning off.
+	MaxSessionsWarn int `toml:"max_sessions_warn"`
+}
+
 // OrchestrationConfig configures the in-session orchestration protocol
 // (spec §6.6(a)).
 type OrchestrationConfig struct {
@@ -365,6 +398,8 @@ func Default() Config {
 		Roles:         DefaultRoles(),
 		Flow: FlowConfig{MaxPar: DefaultFlowMaxPar, MCP: FlowMCPNone, WorkerTimeout: DefaultFlowWorkerTimeout,
 			StallTimeout: DefaultFlowStallTimeout, StallRetries: DefaultFlowStallRetries, PlannerTimeout: DefaultFlowPlannerTimeout},
+		Reports: ReportsConfig{Port: DefaultReportsPort},
+		Limits:  LimitsConfig{MaxSessionsWarn: DefaultMaxSessionsWarn},
 	}
 }
 
@@ -382,6 +417,8 @@ type fileConfig struct {
 	Remote        Remote                    `toml:"remote"`
 	Roles         map[string]toml.Primitive `toml:"roles"`
 	Flow          FlowConfig                `toml:"flow"`
+	Reports       ReportsConfig             `toml:"reports"`
+	Limits        LimitsConfig              `toml:"limits"`
 	Keys          map[string]any            `toml:"keys"`
 }
 
@@ -424,7 +461,8 @@ func Load(path string) (Config, error) {
 		return cfg, fmt.Errorf("config: %w", err)
 	}
 
-	fc := fileConfig{Claude: cfg.Claude, UI: cfg.UI, Notify: cfg.Notify, Env: cfg.Env, Orchestration: cfg.Orchestration, Flow: cfg.Flow}
+	fc := fileConfig{Claude: cfg.Claude, UI: cfg.UI, Notify: cfg.Notify, Env: cfg.Env, Orchestration: cfg.Orchestration, Flow: cfg.Flow,
+		Reports: cfg.Reports, Limits: cfg.Limits}
 	md, err := toml.Decode(string(data), &fc)
 	if err != nil {
 		return Default(), fmt.Errorf("config %s: %w", path, err)
@@ -443,6 +481,8 @@ func Load(path string) (Config, error) {
 		cfg.Profiles[name] = p
 	}
 	cfg.Flow = fc.Flow
+	cfg.Reports = fc.Reports
+	cfg.Limits = fc.Limits
 	var mcpWarn []string
 	if m := strings.TrimSpace(cfg.Flow.MCP); m != "" && m != FlowMCPNone && m != FlowMCPInherit {
 		// Like protocol_file: relative to the config file's directory.
@@ -550,6 +590,14 @@ func (c *Config) normalize() (warnings []string) {
 	}
 	if c.Orchestration.MaxParallel <= 0 {
 		c.Orchestration.MaxParallel = d.Orchestration.MaxParallel
+	}
+	if c.Limits.MaxSessionsWarn < 0 {
+		warnings = append(warnings, fmt.Sprintf("limits.max_sessions_warn %d is negative; using %d", c.Limits.MaxSessionsWarn, DefaultMaxSessionsWarn))
+		c.Limits.MaxSessionsWarn = DefaultMaxSessionsWarn
+	}
+	if c.Reports.Port < 0 || c.Reports.Port > 65535 {
+		warnings = append(warnings, fmt.Sprintf("reports.port %d is not a TCP port; using %d", c.Reports.Port, DefaultReportsPort))
+		c.Reports.Port = DefaultReportsPort
 	}
 	if c.Flow.MaxPar <= 0 {
 		c.Flow.MaxPar = d.Flow.MaxPar

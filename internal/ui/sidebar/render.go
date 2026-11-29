@@ -15,6 +15,7 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/status"
+	"github.com/ChahwanSong/adhoc/internal/usage"
 )
 
 // now and homeDir are variables so tests can pin elapsed times and "~".
@@ -347,6 +348,13 @@ func (p painter) panel(v rpc.SessionView, room int) []string {
 		out = p.agentsPanel(v, room-reserve)
 		msgRoom = min(room-len(out), panelMaxLines)
 	}
+	// v0.9: the session's token usage (2 lines), when it leaves the
+	// message its rule and a line, or there is no message.
+	hasMsg := strings.TrimSpace(v.LastMessage) != ""
+	if u := v.Usage; u != nil && !u.IsZero() && (msgRoom >= 4 || (!hasMsg && msgRoom >= 2)) {
+		out = append(out, p.usageLines(*u)...)
+		msgRoom -= 2
+	}
 	if msgRoom < 2 {
 		return out
 	}
@@ -359,6 +367,25 @@ func (p painter) panel(v rpc.SessionView, room int) []string {
 		out = append(out, p.line(nil, seg{text: " " + l, fg: p.th.Fg}))
 	}
 	return out
+}
+
+// usageLines are the detail panel's token usage: a rule with the total
+// and the split ("in 12k · out 3.4k · cache 1.2M/45k": cache reads, then
+// cache writes).
+func (p painter) usageLines(u rpc.Usage) []string {
+	dot := " " + p.ic.Dot + " "
+	in, out := usage.Format(u.Input), usage.Format(u.Output)
+	cache := usage.Format(u.CacheRead) + "/" + usage.Format(u.CacheWrite)
+	split := "in " + in + dot + "out " + out + dot + "cache " + cache
+	if textWidth(split) > p.w-2 {
+		// The default 34-cell sidebar: the compact form keeps the cache
+		// writes visible instead of cutting them off.
+		split = "in " + in + " out " + out + " c " + cache
+	}
+	return []string{
+		p.rule(" tokens " + usage.Format(u.Total()) + " "),
+		p.line(nil, seg{text: " " + truncate(split, p.w-2, p.ic.Ellipsis), fg: p.th.Muted}),
+	}
 }
 
 // wrap word-wraps s into at most maxLines lines of at most w display

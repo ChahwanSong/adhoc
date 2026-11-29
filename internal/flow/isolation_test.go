@@ -351,11 +351,17 @@ func TestUSDBudgetParallelWorkersReserve(t *testing.T) {
 // flow.
 func TestUSDBudgetShareContinues(t *testing.T) {
 	h := newHarness(t)
+	// The timing is chosen so the order of the four reservations does not
+	// matter (read-task snapshot setup can reorder them under load): b, c
+	// and d (1.5 s) are still in flight whenever a reserves its first cap,
+	// so a's share is about a quarter of the budget, below its $0.30 cost;
+	// a's first call (2.5 s) ends after they finished, so their
+	// reservations are back and a's resumed call gets a larger share.
 	h.fake.setPlan(t, 0, Plan{Tasks: []Task{
-		ptask("a", "explorer", KindRead, "FAKE work sleep 300\nFAKE work cost 0.3", nil),
-		ptask("b", "explorer", KindRead, "FAKE work say b", nil),
-		ptask("c", "explorer", KindRead, "FAKE work say c", nil),
-		ptask("d", "explorer", KindRead, "FAKE work say d", nil),
+		ptask("a", "explorer", KindRead, "FAKE work sleep 2500\nFAKE work cost 0.3", nil),
+		ptask("b", "explorer", KindRead, "FAKE work sleep 1500\nFAKE work say b", nil),
+		ptask("c", "explorer", KindRead, "FAKE work sleep 1500\nFAKE work say c", nil),
+		ptask("d", "explorer", KindRead, "FAKE work sleep 1500\nFAKE work say d", nil),
 	}})
 	h.newFlow("share", Options{MaxPar: 4, BudgetUSD: 1})
 	if err, _ := h.run(context.Background(), "share"); err != nil {

@@ -229,6 +229,72 @@ func TestReadSessionsDirMissing(t *testing.T) {
 	}
 }
 
+// TestSessionsReaderCache: SessionsReader answers like ReadSessionsDir,
+// skips files unchanged since the last Read (size and mtime) once they
+// are older than sessionsFresh, re-reads changed or recent ones and
+// forgets removed ones.
+func TestSessionsReaderCache(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "7.json")
+	old := time.Now().Add(-time.Minute).Truncate(time.Second)
+	write := func(status string, mod time.Time) {
+		t.Helper()
+		writeJSON(t, path, `{"pid":7,"procStart":"1","status":"`+status+`"}`)
+		if err := os.Chtimes(path, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var r SessionsReader
+	read := func() string {
+		t.Helper()
+		got, err := r.Read(dir, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, _ := ReadSessionsDir(dir)
+		if len(got) == 0 {
+			if len(want) != 0 {
+				t.Fatalf("Read = none, ReadSessionsDir = %+v", want)
+			}
+			return ""
+		}
+		return got[0].Status
+	}
+
+	write("busy", old)
+	if s := read(); s != "busy" {
+		t.Fatalf("first read = %q", s)
+	}
+	// Same size and mtime, old: the cached parse stands (this is the
+	// read it saves; a real writer always moves the mtime).
+	write("idle", old)
+	if s := read(); s != "busy" {
+		t.Errorf("unchanged old file re-read: %q", s)
+	}
+	// A new mtime is a change.
+	write("idle", old.Add(time.Second))
+	if s := read(); s != "idle" {
+		t.Errorf("after mtime change = %q, want idle", s)
+	}
+	// A recent file is always re-read, even with the same size and mtime.
+	recent := time.Now().Truncate(time.Second)
+	write("busy", recent)
+	read()
+	write("idle", recent)
+	if s := read(); s != "idle" {
+		t.Errorf("recent same-size rewrite = %q, want idle", s)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if s := read(); s != "" || len(r.files) != 0 {
+		t.Errorf("after remove: %q, cache %v", s, r.files)
+	}
+	if got, err := r.Read(filepath.Join(dir, "nope"), time.Now()); got != nil || err != nil {
+		t.Errorf("missing dir = %v, %v", got, err)
+	}
+}
+
 func TestPaneFromTmux(t *testing.T) {
 	tests := map[string]string{
 		"id:@9.%9": "%9", "spike:@1.%12": "%12", "": "", "x:@1": "", "x:@1.%": "", "x:@1.%a": "", "x:@1.9": "",

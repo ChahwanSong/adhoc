@@ -16,6 +16,7 @@ import (
 	"github.com/ChahwanSong/adhoc/internal/ui/fuzzy"
 	"github.com/ChahwanSong/adhoc/internal/ui/keyhint"
 	"github.com/ChahwanSong/adhoc/internal/ui/theme"
+	"github.com/ChahwanSong/adhoc/internal/usage"
 )
 
 // compactHeight: below this many rows the sidebar switches to its compact
@@ -42,6 +43,9 @@ type renderOpts struct {
 	// when the inventory has hosts); the sessions layout is the Sessions
 	// tab.
 	tabs bool
+	// bg is the "Claude BG" section under the session list (v0.9); nil =
+	// hidden.
+	bg *bgSection
 }
 
 // filterView is the filter line: the text input's rendering, where its
@@ -68,6 +72,7 @@ type hit struct {
 	session   int
 	chip      bool
 	tab       string // a tab label of the tab line (rpc.TabSessions, rpc.TabHosts)
+	bg        int    // a line of the Claude BG section: 1 = its header, i+2 = session i
 }
 
 func (f frame) content() string { return strings.Join(f.lines, "\n") }
@@ -121,6 +126,9 @@ func layout(s rpc.Snapshot, cursor, width, height int, th theme.Theme, icons the
 	}
 	strip, chips := p.strip(s)
 	foot := p.footer(s, o.flash, o.filter != nil && o.filter.cursorX >= 0, len(o.marked))
+	if o.bg != nil && o.bg.cursor >= 0 && o.flash == "" && s.Focus != rpc.FocusSlot {
+		foot = p.footerWith("", bgHints(o.bg))
+	}
 
 	budget := 0 // 0 = unlimited
 	if height > 0 {
@@ -132,6 +140,23 @@ func layout(s rpc.Snapshot, cursor, width, height int, th theme.Theme, icons the
 		if budget < 2 {
 			strip, chips = nil, nil
 			budget = max(height-len(head), 1)
+		}
+	}
+
+	// The Claude BG section sits under the list when it fits.
+	var bgLines []string
+	var bgAt []int
+	if o.bg != nil {
+		bgLines, bgAt = p.bgLines(s, o.bg)
+		if budget > 0 {
+			if budget-len(bgLines)-1 < 4 {
+				bgLines, bgAt = bgLines[:1], bgAt[:1] // just the header
+			}
+			if budget-len(bgLines)-1 < 2 {
+				bgLines, bgAt = nil, nil
+			} else {
+				budget -= len(bgLines) + 1 // and a blank line above
+			}
 		}
 	}
 
@@ -153,7 +178,14 @@ func layout(s rpc.Snapshot, cursor, width, height int, th theme.Theme, icons the
 
 	// The detail panel only takes space the session list can spare.
 	var panel []string
-	if !p.compact && cursor >= 0 && cursor < len(s.Sessions) && containsInt(order, cursor) {
+	if o.bg != nil && o.bg.cursor > 0 && !p.compact {
+		room := panelMaxLines
+		if budget > 0 {
+			room = min(room, budget-min(need, minListLines)-1)
+		}
+		panel = p.bgPanel(o.bg, room)
+		budget = max(budget-len(panel), 0)
+	} else if !p.compact && cursor >= 0 && cursor < len(s.Sessions) && containsInt(order, cursor) {
 		room := panelMaxLines
 		if len(s.Sessions[cursor].Agents) > 0 {
 			room = panelAgentsMaxLines
@@ -188,6 +220,13 @@ func layout(s rpc.Snapshot, cursor, width, height int, th theme.Theme, icons the
 		}
 	}
 	lines = append(lines, list...)
+	if len(bgLines) > 0 {
+		lines = append(lines, p.line(nil))
+		for i, at := range bgAt {
+			f.hits = append(f.hits, hit{y: len(lines) + i, x0: 0, x1: p.w, session: -1, bg: at + 1})
+		}
+		lines = append(lines, bgLines...)
+	}
 	if height > 0 {
 		for len(lines) < height-len(foot)-len(panel) {
 			lines = append(lines, p.line(nil))
@@ -320,6 +359,18 @@ func (p painter) headerChips(s rpc.Snapshot, title seg, inner int) (badge, count
 	}
 	for len(counts) > 0 && 2+lipgloss.Width(title.text)+segsWidth(badge)+1+segsWidth(counts)+1 > inner {
 		counts = counts[:len(counts)-2] // each chip is icon+number
+	}
+	// v0.9: today's token total, where the room allows ("46M today",
+	// else "46M").
+	if u := s.UsageToday; u != nil && u.Total() > 0 {
+		n := usage.Format(u.Total())
+		for _, t := range []string{" " + n + " today", " " + n} {
+			chip := []seg{{text: t, fg: p.th.Muted}}
+			if 2+lipgloss.Width(title.text)+segsWidth(badge)+segsWidth(chip)+1+segsWidth(counts)+1 <= inner {
+				badge = append(badge, chip...)
+				break
+			}
+		}
 	}
 	return badge, counts
 }

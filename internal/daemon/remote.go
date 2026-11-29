@@ -382,6 +382,8 @@ func (d *Daemon) focusTab(ctx context.Context, target string) error {
 		d.tab = rpc.TabHosts
 	case rpc.FocusFlows:
 		d.tab = rpc.TabFlows
+	case rpc.FocusReports:
+		d.tab = rpc.TabReports
 	default:
 		d.tab = rpc.TabSessions
 	}
@@ -419,7 +421,7 @@ func (d *Daemon) hostViews() ([]rpc.HostView, []rpc.HostGroup, string) {
 	for i := range out {
 		known[out[i].Name] = true
 		if st, ok := states[out[i].Name]; ok {
-			out[i].SSH = st
+			out[i].SSH = sshShownState(st, out[i].Reach)
 		}
 	}
 	var extra []string

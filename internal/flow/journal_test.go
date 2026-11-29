@@ -448,13 +448,23 @@ func TestCancelKillsOrphanedWorkers(t *testing.T) {
 	}
 	// A worker left behind by a runner that was SIGKILLed; it ignores
 	// SIGTERM, so only the SIGKILL after the grace ends it.
-	orphan := startGroup(t, `trap "" TERM; while :; do sleep 0.05; done`, EnvFlow+"=cy")
+	scope := EnvFlowScope + "=" + flowScope(h.engine.Dir)
+	orphan := startGroup(t, `trap "" TERM; while :; do sleep 0.05; done`, EnvFlow+"=cy", scope)
 	// Another flow's worker is left alone.
-	other := startGroup(t, `exec sleep 60`, EnvFlow+"=cz")
+	other := startGroup(t, `exec sleep 60`, EnvFlow+"=cz", scope)
+	// So is a worker of a flow with the same id run by another adhoc
+	// instance (another flow data directory, e.g. a second ADHOC_HOME or a
+	// concurrent test run): it must never be stopped from here.
+	foreign := startGroup(t, `exec sleep 60`, EnvFlow+"=cy", EnvFlowScope+"="+flowScope(t.TempDir()))
 	time.Sleep(100 * time.Millisecond)
-	if g := workerGroups("cy"); !slices.Equal(g, []int{orphan.Process.Pid}) {
+	if g := workerGroups(h.engine.Dir, "cy"); !slices.Equal(g, []int{orphan.Process.Pid}) {
 		t.Fatalf("workerGroups = %v, want [%d]", g, orphan.Process.Pid)
 	}
+	t.Cleanup(func() {
+		if syscall.Kill(foreign.Process.Pid, 0) != nil {
+			t.Errorf("another instance's worker with the same flow id was killed")
+		}
+	})
 	start := time.Now()
 	res, err := h.journal().Cancel(context.Background(), "cy", 300*time.Millisecond)
 	if err != nil {

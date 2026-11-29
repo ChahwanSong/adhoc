@@ -111,7 +111,170 @@ const (
 	// MethodFlowUpdate carries one progress update of a flow runner to
 	// the daemon (params: FlowUpdateParams; result null).
 	MethodFlowUpdate = "flow.update"
+
+	// v0.9 methods (reports, usage, Claude background sessions). The
+	// daemon answers them without holding its state lock (they do file
+	// and process I/O), except bg.attach, which creates a session.
+
+	// MethodReportsList scans the report directories now and returns
+	// every report (params: none; result: ReportsResult).
+	MethodReportsList = "reports.list"
+	// MethodReportsOpen opens a report in the browser (wslview /
+	// explorer.exe on WSL, xdg-open elsewhere; params ReportsOpenParams,
+	// result ReportsOpenResult).
+	MethodReportsOpen = "reports.open"
+	// MethodReportsServe starts or stops the local report server on
+	// 127.0.0.1 (params ReportsServeParams; result ReportsServeResult).
+	MethodReportsServe = "reports.serve"
+	// MethodUsageGet returns the token usage of every session (params
+	// UsageParams; result UsageResult).
+	MethodUsageGet = "usage.get"
+	// MethodBGList lists Claude Code's background sessions (`claude
+	// agents --json`, read-only; params BGListParams, result
+	// BGListResult). Without Refresh it answers from the last poll.
+	MethodBGList = "bg.list"
+	// MethodBGAttach creates an adhoc session of kind "bg" running
+	// `claude attach <id>` and shows it (params BGAttachParams, result
+	// NewResult). A background session already attached is shown again.
+	// Background sessions are never stopped or removed by adhoc.
+	MethodBGAttach = "bg.attach"
 )
+
+// Usage is a token count split like the API reports it (v0.9).
+type Usage struct {
+	Input      int64 `json:"input"`
+	Output     int64 `json:"output"`
+	CacheRead  int64 `json:"cacheRead"`
+	CacheWrite int64 `json:"cacheWrite"`
+}
+
+// Total is the sum of all four counts.
+func (u Usage) Total() int64 { return u.Input + u.Output + u.CacheRead + u.CacheWrite }
+
+// IsZero reports whether every count is zero.
+func (u Usage) IsZero() bool { return u == Usage{} }
+
+// ReportView is one HTML report (v0.9). Path and Title are file system
+// and document text: UIs sanitize them before drawing.
+type ReportView struct {
+	Path    string    `json:"path"`
+	Title   string    `json:"title"`
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"modTime"`
+	// Session is the adhoc session that wrote the report (or whose cwd
+	// holds it); "" for reports of the configured directories.
+	Session string `json:"session,omitempty"`
+	// Registered: a session wrote it (PostToolUse of Write/Edit) rather
+	// than a directory scan finding it.
+	Registered bool `json:"registered,omitempty"`
+	// URL serves the report while the report server runs ("" otherwise).
+	URL string `json:"url,omitempty"`
+}
+
+// ReportsResult is the reports.list result.
+type ReportsResult struct {
+	Reports []ReportView `json:"reports"`
+	// URL is the report server's base URL ("" while it is stopped) and
+	// Dirs the configured directories scanned (session reports/ dirs and
+	// registered files come on top).
+	URL  string   `json:"url,omitempty"`
+	Dirs []string `json:"dirs,omitempty"`
+}
+
+// ReportsOpenParams name the report to open: an absolute path of a known
+// report.
+type ReportsOpenParams struct {
+	Path string `json:"path"`
+}
+
+// ReportsOpenResult is what reports.open ran (argv, never a shell line)
+// and the report's server URL ("" while the server is stopped).
+type ReportsOpenResult struct {
+	Command []string `json:"command"`
+	URL     string   `json:"url,omitempty"`
+}
+
+// ReportsServeParams: On true starts the server, false stops it, nil
+// toggles.
+type ReportsServeParams struct {
+	On *bool `json:"on,omitempty"`
+}
+
+// ReportsServeResult is the server state after reports.serve.
+type ReportsServeResult struct {
+	Running bool   `json:"running"`
+	URL     string `json:"url,omitempty"`
+}
+
+// UsageParams: Since (zero = the start of today, local time) is the start
+// of the window UsageResult.Since counts.
+type UsageParams struct {
+	Since time.Time `json:"since,omitzero"`
+}
+
+// UsageResult is the usage.get result.
+type UsageResult struct {
+	Since    time.Time      `json:"since"`
+	Sessions []SessionUsage `json:"sessions"`
+	// Total is every listed session's whole usage. SinceTotal is their
+	// usage since Since and Today since local midnight; both include the
+	// sessions killed meanwhile, whose part of SinceTotal is Killed.
+	Total      Usage `json:"total"`
+	SinceTotal Usage `json:"sinceTotal"`
+	Today      Usage `json:"today"`
+	Killed     Usage `json:"killed,omitzero"`
+}
+
+// SessionUsage is one session's usage (its transcripts, subagents
+// included). Since is at hour granularity and reaches back at most the
+// usage cache's retention (8 days).
+type SessionUsage struct {
+	ID       string           `json:"id"`
+	Name     string           `json:"name"`
+	Total    Usage            `json:"total"`
+	Since    Usage            `json:"since"`
+	Messages int64            `json:"messages"`
+	Models   map[string]Usage `json:"models,omitempty"`
+	Last     time.Time        `json:"last,omitzero"`
+}
+
+// BGView is one Claude Code background session (`claude agents --json`,
+// kind "background"). The text fields come from claude and are already
+// stripped of control characters; UIs still sanitize them.
+type BGView struct {
+	ID         string    `json:"id"`
+	SessionID  string    `json:"sessionId,omitempty"`
+	Name       string    `json:"name"`
+	State      string    `json:"state,omitempty"`
+	Status     string    `json:"status,omitempty"`
+	WaitingFor string    `json:"waitingFor,omitempty"`
+	Cwd        string    `json:"cwd,omitempty"`
+	StartedAt  time.Time `json:"startedAt,omitzero"`
+	// Attachable: the id is safe to pass to `claude attach`.
+	Attachable bool `json:"attachable,omitempty"`
+	// Attached is the adhoc session attached to it ("" = none).
+	Attached string `json:"attached,omitempty"`
+}
+
+// BGListParams: Refresh asks claude now (rate-limited to one call per 2
+// s) instead of answering from the last 30 s poll.
+type BGListParams struct {
+	Refresh bool `json:"refresh,omitempty"`
+}
+
+// BGListResult is the bg.list result. Reason says why the list is empty
+// when `claude agents --json` failed ("claude not found", "not
+// supported", "timed out", ...); At is when claude was asked.
+type BGListResult struct {
+	Sessions []BGView  `json:"sessions"`
+	Reason   string    `json:"reason,omitempty"`
+	At       time.Time `json:"at,omitzero"`
+}
+
+// BGAttachParams name a background session (BGView.ID).
+type BGAttachParams struct {
+	ID string `json:"id"`
+}
 
 // FlowStartParams name a flow of the journal (flows.id).
 type FlowStartParams struct {
@@ -152,7 +315,10 @@ const SSHPrefix = "ssh:"
 
 // SSH window states (HostView.SSH).
 const (
-	SSHConnected    = "connected"    // ssh runs in the window (connecting or logged in)
+	SSHConnected = "connected" // ssh runs in the window and the host answers its probe (or is not probed)
+	// SSHConnecting: ssh runs in the window but the host's last probe
+	// failed (down, timeout), so ssh is still trying to reach it.
+	SSHConnecting   = "connecting"
 	SSHDisconnected = "disconnected" // ssh-loop waits at its reconnect prompt
 )
 
@@ -166,7 +332,8 @@ const GroupOpenWindows = "(open windows)"
 const (
 	TabSessions = "sessions"
 	TabHosts    = "hosts"
-	TabFlows    = "flows" // v0.8
+	TabFlows    = "flows"   // v0.8
+	TabReports  = "reports" // v0.9
 )
 
 // FlowView is one flow of the journal with its live progress (v0.8): the
@@ -245,7 +412,7 @@ type HostView struct {
 	// Reach is the last TCP probe of the ssh port; nil until the first.
 	Reach *HostReach `json:"reach,omitempty"`
 	// SSH is the state of the host's SSH window (SSHConnected,
-	// SSHDisconnected), "" when it has none.
+	// SSHConnecting, SSHDisconnected), "" when it has none.
 	SSH string `json:"ssh,omitempty"`
 }
 
@@ -339,6 +506,7 @@ const (
 	FocusHosts    = "hosts"
 	FocusSessions = "sessions"
 	FocusFlows    = "flows"
+	FocusReports  = "reports" // v0.9: the Reports tab
 )
 
 // Request is a client call.
@@ -409,7 +577,21 @@ type Snapshot struct {
 	// Flows are the flow engine's flows (v0.8), newest first: every
 	// unfinished flow and the most recent finished ones.
 	Flows []FlowView `json:"flows,omitempty"`
+
+	// v0.9. Reports are the newest HTML reports (at most MaxSnapshotReports),
+	// newest first; ReportsURL is the report server's base URL ("" while it
+	// is stopped). UsageToday is the token usage of the sessions since
+	// local midnight (nil before any usage is known). BG are Claude Code's
+	// background sessions, newest first; empty (the sidebar section is
+	// hidden) when there are none or `claude agents --json` failed.
+	Reports    []ReportView `json:"reports,omitempty"`
+	ReportsURL string       `json:"reportsUrl,omitempty"`
+	UsageToday *Usage       `json:"usageToday,omitempty"`
+	BG         []BGView     `json:"bg,omitempty"`
 }
+
+// MaxSnapshotReports caps Snapshot.Reports; reports.list returns all.
+const MaxSnapshotReports = 200
 
 // RestoreStatus is the progress of the restore reconciler: Done of Total
 // planned launches have been handled. Running is false once all are.
@@ -455,7 +637,21 @@ type SessionView struct {
 	// ordinary session) and Branch its adhoc/<slug> branch.
 	Worktree string `json:"worktree,omitempty"`
 	Branch   string `json:"branch,omitempty"`
+
+	// Usage is the session's token usage over all its transcripts (v0.9;
+	// nil before any is known). Kind is "bg" for a session attached to a
+	// Claude Code background session ("" otherwise).
+	Usage *Usage `json:"usage,omitempty"`
+	Kind  string `json:"kind,omitempty"`
+	// PanePID is the pid of the session pane's process (claude, or the
+	// wrapper that runs it) while the pane is alive, 0 otherwise (v0.9:
+	// `adhoc doctor` measures the live RSS of its process tree).
+	PanePID int `json:"panePid,omitempty"`
 }
+
+// KindBG is SessionView.Kind of a session attached to a Claude Code
+// background session (store.KindBG).
+const KindBG = "bg"
 
 // GitView is the git badge of a session (v0.6), polled by the daemon (the
 // shown session every 5 s, the others every 30 s, and about a second after
@@ -557,6 +753,9 @@ type NewResult struct {
 	ID       string `json:"id"`
 	Worktree string `json:"worktree,omitempty"`
 	Branch   string `json:"branch,omitempty"`
+	// Warning is set when the new session takes adhoc past
+	// limits.max_sessions_warn (v0.9); the session is created anyway.
+	Warning string `json:"warning,omitempty"`
 }
 
 // ErrNoWorktree is what a client reports when a session.new with Worktree
@@ -565,7 +764,7 @@ type NewResult struct {
 // stops that session again.
 var ErrNoWorktree = errors.New("the running adhoc daemon is older than this adhoc and cannot create worktree sessions; " +
 	"the session it started in the checkout was stopped. Restart the daemon (sessions keep running): " +
-	"tmux -L <socket, default adhoc> respawn-pane -k -t adhoc:adhocd")
+	"adhoc restart-daemon")
 
 // NewWorktreeTimeout is how long a client waits for a session.new with
 // Worktree: creating the worktree checks out the whole tree, which takes a
