@@ -324,11 +324,19 @@ func (d *Daemon) profileName(name string) string {
 }
 
 // newSession creates the store row and the session's hidden home window
-// running claude, then shows it.
-func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams) (rpc.NewResult, error) {
+// running claude, then shows it. A worktree session (wt != nil, created by
+// newSessionRPC) runs in wt.cwd and records the worktree and its branch.
+func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams, wt *newWorktree) (rpc.NewResult, error) {
 	cwd := strings.TrimSpace(p.Cwd)
 	if cwd == "" {
 		cwd = d.p.Home
+	}
+	if wt != nil {
+		if strings.TrimSpace(p.Name) == "" {
+			// The name the user would have got without a worktree.
+			p.Name = filepath.Base(filepath.Clean(cwd))
+		}
+		cwd = wt.cwd
 	}
 	if !filepath.IsAbs(cwd) {
 		return rpc.NewResult{}, fmt.Errorf("directory %q is not absolute", p.Cwd)
@@ -364,6 +372,9 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams) (rpc.NewResult
 		MaxSubagents: prof.SubagentLimit(), DesiredState: store.DesiredRunning, Status: string(status.Starting),
 		SortOrder: order, LaunchCount: 1, CreatedAt: now, LastActiveAt: now,
 	}
+	if wt != nil {
+		rec.Worktree, rec.Branch = wt.path, wt.branch
+	}
 	if err := d.st.CreateSession(ctx, rec); err != nil {
 		return rpc.NewResult{}, err
 	}
@@ -390,7 +401,7 @@ func (d *Daemon) newSession(ctx context.Context, p rpc.NewParams) (rpc.NewResult
 	if err := d.show(ctx, s); err != nil {
 		d.log.Printf("show new session %s: %v", short(id), err)
 	}
-	return rpc.NewResult{ID: id}, nil
+	return rpc.NewResult{ID: id, Worktree: rec.Worktree, Branch: rec.Branch}, nil
 }
 
 // checkClaude fails early when the claude binary cannot be found on the
@@ -614,12 +625,14 @@ func (d *Daemon) attention(ctx context.Context) error {
 // without a pane (suspended) is started afterwards. While the grid is up
 // the placeholder takes the slot (showing the neighbour would end the
 // grid), and a tiled session goes home before the kill, so its tile shows
-// the tile placeholder.
-func (d *Daemon) kill(ctx context.Context, id string) error {
+// the tile placeholder. A worktree session's worktree is left in place and
+// returned for the caller to remove (see worktree.go).
+func (d *Daemon) kill(ctx context.Context, id string) (rpc.KillResult, error) {
 	s, err := d.resolve(id)
 	if err != nil {
-		return err
+		return rpc.KillResult{}, err
 	}
+	res := rpc.KillResult{Worktree: s.rec.Worktree, Branch: s.rec.Branch}
 	var nb *session
 	if d.isShown(s) && !d.gridActive() {
 		nb = d.neighbour(s)
@@ -646,10 +659,10 @@ func (d *Daemon) kill(ctx context.Context, id string) error {
 		cmds = append(cmds, []string{"kill-pane", "-t", s.rec.PaneID})
 		if _, err := d.tm.Batch(ctx, cmds...); err != nil {
 			if rerr := d.refresh(ctx); rerr != nil {
-				return errors.Join(err, rerr)
+				return rpc.KillResult{}, errors.Join(err, rerr)
 			}
 			if _, alive := paneByID(d.panes, s.rec.PaneID); alive {
-				return err
+				return rpc.KillResult{}, err
 			}
 			nb = nil // the layout was repaired; leave the slot to it
 		} else if shown {
@@ -672,7 +685,7 @@ func (d *Daemon) kill(ctx context.Context, id string) error {
 		d.logOnce("list panes: %v", err)
 	}
 	d.shownAfterKill(ctx, nb)
-	return nil
+	return res, nil
 }
 
 // resumeByID resumes the session id, or the shown session when id is "".

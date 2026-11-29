@@ -299,3 +299,30 @@ max_subagents = -1
 		t.Errorf("absolute protocol_file = %q, %v", c.Orchestration.ProtocolFile, err)
 	}
 }
+
+func TestLoadGitRemote(t *testing.T) {
+	c, err := Load(writeConfig(t, `
+[git]
+remote = "company"
+[git.remotes]
+"/src/api" = "gerrit"
+"/src/api/vendor" = "upstream"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for repo, want := range map[string]string{
+		"/src/web":                        "company",
+		"/src/api":                        "gerrit",
+		"/src/api/.adhoc/worktrees/fix-1": "gerrit",
+		"/src/api/vendor/lib":             "upstream",
+		"/src/apix":                       "company",
+	} {
+		if got := c.Git.RemoteFor(repo); got != want {
+			t.Errorf("RemoteFor(%q) = %q, want %q", repo, got, want)
+		}
+	}
+	if got := Default().Git.RemoteFor("/x"); got != "" {
+		t.Errorf("default RemoteFor = %q, want \"\"", got)
+	}
+}

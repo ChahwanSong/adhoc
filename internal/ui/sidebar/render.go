@@ -156,9 +156,10 @@ func (p painter) icon(v rpc.SessionView) (string, color.Color) {
 	return p.ic.Idle, p.th.Idle
 }
 
-// subline is the dim second row: shortened cwd and the state detail. The
-// detail wins space over the cwd, and the cwd is cut from the left because
-// its tail is the informative part.
+// subline is the dim second row: shortened cwd, the git badge and the
+// state detail ("~/src/api ⎇ main* ↑1 · Bash"). The detail wins space over
+// the cwd and the badge, and the cwd is cut from the left because its tail
+// is the informative part.
 //
 // A suspended row says "suspended" only when the icon cannot (ascii icons)
 // or the row is selected: the narrow sidebar needs the width for the cwd,
@@ -170,10 +171,13 @@ func (p painter) subline(v rpc.SessionView, budget int, selected bool) []seg {
 		detail = ""
 	}
 	detailCol := p.th.Muted
-	// The cwd keeps up to 10 cells, except when the detail is what the
-	// user must read (a prompt or an error): then the detail takes all it
-	// needs.
+	// The cwd (and the badge) keep up to 10 (16) cells, except when the
+	// detail is what the user must read (a prompt or an error): then the
+	// detail takes all it needs.
 	cwdFloor := min(10, budget/2)
+	if v.Git != nil {
+		cwdFloor = min(16, budget*2/3)
+	}
 	switch status.State(v.State) {
 	case status.Working:
 		if detail != "" && detail == v.Tool {
@@ -187,7 +191,7 @@ func (p painter) subline(v rpc.SessionView, budget int, selected bool) []seg {
 		cwdFloor = 0
 	}
 	if detail == "" {
-		return []seg{{text: truncateLeft(cwd, budget, p.ic.Ellipsis), fg: p.th.Muted}}
+		return p.where(cwd, v.Git, budget)
 	}
 	sep := " " + p.ic.Dot + " "
 	sw, dw := lipgloss.Width(sep), lipgloss.Width(detail)
@@ -195,16 +199,117 @@ func (p painter) subline(v rpc.SessionView, budget int, selected bool) []seg {
 	if cw < cwdFloor {
 		cw = cwdFloor
 	}
-	if cwd == "" || cw <= 0 {
+	left := p.where(cwd, v.Git, cw)
+	if len(left) == 0 {
 		return []seg{{text: truncate(detail, budget, p.ic.Ellipsis), fg: detailCol}}
 	}
-	c := truncateLeft(cwd, cw, p.ic.Ellipsis)
-	rest := budget - lipgloss.Width(c) - sw
-	return []seg{
-		{text: c, fg: p.th.Muted},
-		{text: sep, fg: p.th.Muted},
-		{text: truncate(detail, max(rest, 0), p.ic.Ellipsis), fg: detailCol},
+	rest := budget - segsWidth(left) - sw
+	return append(left,
+		seg{text: sep, fg: p.th.Muted},
+		seg{text: truncate(detail, max(rest, 0), p.ic.Ellipsis), fg: detailCol},
+	)
+}
+
+// cwdKeep is how many cells of the cwd's tail the git badge leaves it
+// before the badge shortens its branch name.
+const cwdKeep = 8
+
+// where fits the cwd and the git badge into w cells ("~/src/api ⎇ main*";
+// the cwd alone without a badge). The badge comes first but leaves the cwd
+// its last cwdKeep cells while it can; when the badge does not fit even
+// alone, only the cwd shows. nil when nothing fits.
+func (p painter) where(cwd string, g *rpc.GitView, w int) []seg {
+	if w <= 0 {
+		return nil
 	}
+	cwdSeg := func(w int) []seg {
+		if cwd == "" {
+			return nil
+		}
+		return []seg{{text: truncateLeft(cwd, w, p.ic.Ellipsis), fg: p.th.Muted}}
+	}
+	if g == nil {
+		return cwdSeg(w)
+	}
+	if cwd != "" {
+		if b := p.gitBadge(g, w-1-min(textWidth(cwd), cwdKeep)); b != nil {
+			return append(append(cwdSeg(w-1-segsWidth(b)), seg{text: " "}), b...)
+		}
+	}
+	if b := p.gitBadge(g, w); b != nil {
+		return b
+	}
+	return cwdSeg(w)
+}
+
+// gitBadge renders a session's git state in at most maxW cells:
+//
+//	⎇ main ↑2↓1   clean (done colour), ahead 2 and behind 1 of upstream
+//	⎇ main*       uncommitted changes (needs-input colour)
+//	⎇ main!       unmerged entries: a merge or rebase stopped (error colour)
+//	⎇ (1a2b3c4)   detached HEAD (accent colour)
+//	⎇ main?       stale: the last check failed or timed out (muted)
+//	⎇ feat ↑3     no upstream yet: 3 commits on no remote (needs-input colour)
+//	⎇ feat gone   the upstream branch was deleted on the remote (muted)
+//
+// The branch name is cut first (to 4 cells), then the commit counts go;
+// nil when not even 3 cells of the name fit.
+func (p painter) gitBadge(g *rpc.GitView, maxW int) []seg {
+	name := cleanLine(g.Branch)
+	if g.Detached && name != "" {
+		name = "(" + name + ")"
+	}
+	mark, col, countCol := "", p.th.Done, p.th.Accent
+	switch {
+	case g.Conflicts > 0:
+		mark, col = "!", p.th.Error
+	case g.Dirty:
+		mark, col = "*", p.th.NeedsInput
+	case g.Detached:
+		col = p.th.Accent
+	}
+	if g.Stale {
+		mark += "?"
+		col, countCol = p.th.Muted, p.th.Muted
+	}
+	counts := ""
+	if g.Ahead > 0 {
+		counts += p.ic.Ahead + strconv.Itoa(g.Ahead)
+	}
+	if g.Behind > 0 {
+		counts += p.ic.Behind + strconv.Itoa(g.Behind)
+	}
+	switch {
+	case g.Unpublished > 0 && counts == "":
+		// No upstream yet: these commits are on no remote at all.
+		counts = p.ic.Ahead + strconv.Itoa(g.Unpublished)
+		if !g.Stale {
+			countCol = p.th.NeedsInput
+		}
+	case g.Gone && counts == "":
+		counts = "gone"
+		countCol = p.th.Muted
+	}
+	head := p.ic.Branch + " "
+	fixed, nameW, countW := textWidth(head)+textWidth(mark), textWidth(name), 0
+	if counts != "" {
+		countW = 1 + textWidth(counts)
+	}
+	switch {
+	case fixed+nameW+countW <= maxW:
+	case fixed+min(nameW, 4)+countW <= maxW:
+		name = truncate(name, maxW-fixed-countW, p.ic.Ellipsis)
+	case fixed+min(nameW, 3) <= maxW:
+		counts = ""
+		name = truncate(name, maxW-fixed, p.ic.Ellipsis)
+	default:
+		return nil
+	}
+	out := []seg{{text: head + name + mark, fg: col}}
+	if counts != "" {
+		out = append(out, seg{text: " " + counts, fg: countCol})
+	}
+	return out
 }
 
 const (

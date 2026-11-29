@@ -31,6 +31,7 @@ type fakeDaemon struct {
 	snap   rpc.Snapshot
 	fail   string          // method that returns an error
 	events []rpc.EventView // session.events result
+	kill   rpc.KillResult  // session.kill result
 }
 
 func (f *fakeDaemon) Handle(_ context.Context, method string, params json.RawMessage) (any, error) {
@@ -49,6 +50,8 @@ func (f *fakeDaemon) Handle(_ context.Context, method string, params json.RawMes
 		return rpc.PingResult{Version: "test", PID: 1}, nil
 	case rpc.MethodSessionEvents:
 		return rpc.EventsResult{Events: f.events}, nil
+	case rpc.MethodSessionKill:
+		return f.kill, nil
 	}
 	return nil, nil
 }
@@ -256,7 +259,8 @@ func TestList(t *testing.T) {
 	ta.d.snap = rpc.Snapshot{
 		Version: "x", Shown: "bbbb2222",
 		Sessions: []rpc.SessionView{
-			{ID: "aaaa1111", Short: "aaaa1111", Name: "alpha", State: "working", Cwd: "/w", Index: 1},
+			{ID: "aaaa1111", Short: "aaaa1111", Name: "alpha", State: "working", Cwd: "/w", Index: 1,
+				Git: &rpc.GitView{Branch: "main", Dirty: true, Ahead: 2}},
 			{ID: "bbbb2222", Short: "bbbb2222", Name: "beta", State: "done", Unread: true, Cwd: "/w", Index: 2},
 		},
 		Counts: map[string]int{"working": 1, "done": 1},
@@ -275,7 +279,7 @@ func TestList(t *testing.T) {
 		t.Fatalf("exit %d", code)
 	}
 	lines := strings.Split(strings.TrimSpace(ta.out.String()), "\n")
-	if len(lines) != 3 || !strings.Contains(lines[1], "alpha") || !strings.HasPrefix(lines[2], "*") ||
+	if len(lines) != 3 || !strings.Contains(lines[1], "alpha") || !strings.Contains(lines[1], "main*↑2") || !strings.HasPrefix(lines[2], "*") ||
 		!strings.Contains(lines[2], "done*") {
 		t.Errorf("table:\n%s", ta.out)
 	}

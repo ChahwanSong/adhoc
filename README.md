@@ -18,12 +18,15 @@
 ╰ M-n new  M-s focus ─────────╯└──────────────────────────────────────┘
 ```
 
-현재 버전은 **v0.4 (UX)** 입니다: 세션 생성·표시·전환·종료·재개·이름 변경, 한글 IME에서도 동작하는
+현재 버전은 **v0.6 (Git)** 입니다: 세션 생성·표시·전환·종료·재개·이름 변경, 한글 IME에서도 동작하는
 전역 단축키(v0.1), 내장 claude 플러그인의 hook으로 계산하는 상세 상태·이벤트 기록·알림(v0.2),
 재부팅·WSL 종료·tmux 서버 종료 뒤의 세션 복구와 `adhoc doctor`·`adhoc setup-wsl`(v0.3, 아래
-[지속성과 복구](#지속성과-복구), [진단과 WSL 설정](#진단과-wsl-설정))에 더해, 명령 팔레트(`M-x`)와 도움말
+[지속성과 복구](#지속성과-복구), [진단과 WSL 설정](#진단과-wsl-설정)), 명령 팔레트(`M-x`)와 도움말
 (`M-/`), 사이드바 필터·고정·순서 바꾸기·상태별 묶음, 최대 4개 세션의 그리드 보기(`M-w`), 실행 중 바꿀 수
-있는 테마 네 가지, 마우스, `[keys]`로 바꾸는 전역 키, 최근 폴더·경로 완성을 갖춘 새 세션 폼을 더했습니다.
+있는 테마 네 가지, 마우스, `[keys]`로 바꾸는 전역 키, 최근 폴더·경로 완성을 갖춘 새 세션 폼(v0.4),
+세션 안 오케스트레이션(v0.5)에 더해, 세션마다 실시간 git 배지(브랜치·변경·ahead/behind), diff·로그·커밋·push를
+한 키로 여는 [git 팝업](#git-팝업)(`M-g`), 격리된 [worktree 세션](#worktree-세션)과 그 안전한 정리를
+더했습니다(v0.6; 사내 git 서버용 일반 git만 사용, GitHub 전용 도구 없음).
 
 ## 요구 사항
 
@@ -109,26 +112,28 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
 | `M-w` | `M-ㅈ` | 그리드 보기 토글: 세션 최대 4개를 한 화면에 (아래 [그리드 보기](#그리드-보기)) |
 | `M-r` | `M-ㄱ` | 표시 중인 세션 재개 (종료된 claude를 같은 대화로 다시 시작; 그리드에서는 선택한 칸의 세션) |
 | `M-a` | `M-ㅁ` | 표시 중인 세션의 오케스트레이션 켜기/끄기 (다음 프롬프트부터 적용; 그리드에서는 선택한 칸의 세션; 아래 [오케스트레이션](#오케스트레이션)) |
+| `M-g` | `M-ㅎ` | 표시 중인 세션의 git 팝업: 상태·diff·로그, 커밋, push (그리드에서는 선택한 칸의 세션; 아래 [git 팝업](#git-팝업)) |
 | `M-z` | `M-ㅋ` | 슬롯 줌 토글 (그리드에서는 선택한 칸) |
 | `M-q` | `M-ㅂ` | detach (세션은 계속 실행) |
 
 `M-`는 Alt(Meta) 키입니다. `M-Enter`, `M-[`, `M-]`는 바인딩하지 않습니다(claude 줄바꿈, 이스케이프
 시퀀스와 충돌). claude 입력창의 줄바꿈은 `Alt+Enter`, `Ctrl+J`, 또는 `\` 다음 Enter.
-새 키(`M-x`, `M-/`, `M-?`, `M-w`, `M-a`)는 Claude Code와 Windows Terminal의 기본 단축키와 겹치지 않습니다.
+새 키(`M-x`, `M-/`, `M-?`, `M-w`, `M-a`, `M-g`)는 Claude Code와 Windows Terminal의 기본 단축키와 겹치지 않습니다.
 키는 설정의 `[keys]`로 바꿀 수 있습니다(아래 [설정](#설정)).
 
 사이드바에 포커스가 있을 때(한글 자모도 같은 키로 인식; 단 한글 모드에서 `Shift+j`/`k`/`g`는 `ㅓ`/`ㅏ`/`ㅎ`
-그대로라 `J`/`K`/`G`가 되지 않으니 `Shift+↓`/`Shift+↑`/`End`를 쓰세요):
+그대로라 `J`/`K`/`G`가 되지 않으니 `Shift+↓`/`Shift+↑`/`End`를 쓰세요. 특히 `Shift+g`는 `ㅎ` = `g`, 즉 맨
+아래로 가지 않고 git 팝업을 엽니다):
 
 | 키 | 동작 |
 |---|---|
 | `j` / `k` / `↓` / `↑` | 커서 이동 |
-| `g` / `G` (`Home` / `End`) | 맨 위 / 맨 아래 |
+| `Home` / `G` (`End`) | 맨 위 / 맨 아래 (v0.6부터 `g`는 git 팝업) |
 | `Enter` | 선택한 세션 표시 (종료된 세션은 재개, 일시정지 `⏸` 세션은 시작) |
 | `/` | 필터: 이름이나 폴더로 퍼지 검색 (한글·초성 입력 가능, 일치 글자 강조). `Enter` 유지, `Esc` 지움 |
 | `n` | 새 세션 |
 | `r` | 이름 변경 |
-| `x` | 종료 (확인 후). 표시 중이던 세션이면 다음 세션(없으면 이전 세션)을 표시 |
+| `x` | 종료 (확인 후). 표시 중이던 세션이면 다음 세션(없으면 이전 세션)을 표시. worktree 세션이면 worktree를 남길지·지울지 묻습니다([worktree 세션](#worktree-세션)) |
 | `R` | 재개 |
 | `p` | 고정(pin) / 해제. 고정 세션은 맨 위에 모이고 이름 뒤에 `▪` |
 | `a` (`ㅁ`) | 오케스트레이션 켜기/끄기. 켜진 세션은 이름 뒤에 `⚙`, 사이드바 머리에 `⚙n`(켜진 세션 수) |
@@ -137,6 +142,7 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
 | `Space` | 그리드에 넣을 세션 표시/해제 (최대 4개, 이름 뒤에 `▦`; 표시 후 커서가 다음 줄로) |
 | `w` (`ㅈ`) | 표시한 세션들로 그리드 보기 (표시가 없으면 `M-w`와 같은 토글) |
 | `l` (`ㅣ`) | 선택한 세션의 이벤트 기록 팝업 (`j`/`k` 스크롤, `g`/`G` 처음/끝, `q` 닫기) |
+| `g` (`ㅎ`) | 선택한 세션 폴더의 git 팝업 (`adhoc git <세션>`: 상태 · diff · 로그 · 커밋 · push). git 저장소가 아니면 팝업이 그렇다고 알려 줌 (배지가 아직 없어도 열림) |
 | `?` | 도움말 |
 | `q` / `Esc` | 세션(슬롯)으로 포커스 (`Esc`는 필터, 그다음 그리드 표시를 먼저 지움) |
 
@@ -156,7 +162,7 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
 `grid` 창에 타일로 보여 줍니다(1개 1x1, 2개 좌우 1x2, 3–4개 2x2; 3개면 한 칸은 빈 칸). 사이드바에서
 `Space`로 표시한 세션이 있으면 그 세션들을, 없으면 표시 중인 세션 → 주의가 필요한 세션 → 나머지 순서로
 고릅니다. 슬롯과 같은 swap 방식이라 claude는 다시 시작하지 않고(pane·프로세스 그대로), 상태줄 왼쪽에
-`▦ grid M-w leave`가 보입니다. 칸마다 테두리에 `<이름> · <상태>`가 상태 색으로 표시되고(긴 이름만 잘림),
+`▦ grid M-w leave`가 보입니다. 칸마다 테두리에 `<이름>[ · ⎇ 브랜치] · <상태>`가 상태 색으로 표시되고(긴 이름·브랜치만 잘림),
 선택한 칸의 이름은 강조, 나머지는 흐리게 그려집니다. `M-z`는 선택한 칸을 줌하고(상태줄에 `zoomed`),
 그리드에 보이는 세션의 완료는 본 것으로 처리됩니다.
 
@@ -171,7 +177,7 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
 ### 명령 팔레트, 도움말, 테마
 
 - `M-x` 팔레트는 세션(Enter로 표시), 동작(새 세션, 표시 중인 세션의 재개·이름 변경·종료·고정·순서 이동·
-  오케스트레이션 토글(Toggle orchestration)·이벤트·줌, 그리드, 테마 바꾸기, doctor, 도움말, detach), 최근 폴더(Enter로 그 폴더에서 새 세션)를 한 목록에서
+  오케스트레이션 토글(Toggle orchestration)·이벤트·git(Git: status/diff/commit/push)·줌, 그리드, 테마 바꾸기, doctor, 도움말, detach), 최근 폴더(Enter로 그 폴더에서 새 세션)를 한 목록에서
   찾습니다. `Tab`/`Shift+Tab`은 종류 필터(전체·세션·동작·폴더), 클릭으로 실행, `Esc`로 닫기. 그리드 위에서
   열면 세션 동작은 선택한 칸의 세션에 적용됩니다. 키 표시는 `[keys]`로 바꾼 키를 따릅니다(사이드바 바닥,
   placeholder도 같음).
@@ -182,6 +188,73 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
   ≥ 1.5:1이고 대기 색보다 어둡습니다. 팔레트의 "Theme: …" 또는 `adhoc theme <이름>`으로 실행 중에 바꾸면 tmux 상태줄·테두리·팝업,
   사이드바, placeholder, 폼이 바로 새 테마로 그려지고, 선택은 다시 시작해도 유지됩니다(설정의 `ui.theme`를
   고치면 다시 설정을 따름). `adhoc theme`만 실행하면 목록과 현재 테마를 보여 줍니다.
+
+### git 팝업
+
+`M-g`(한글 `M-ㅎ`), 사이드바의 `g`, 팔레트의 "Git: …", 터미널에서 실행한 `adhoc git [<세션>]`이 그 세션(기본:
+표시 중인 세션)의 폴더로 git 보기를 엽니다.
+
+- 탭: `1` Status(브랜치·upstream·ahead/behind, 스테이징·미스테이징·충돌·추적 안 함 파일) | `2` Diff(스테이징한
+  변경과 아닌 변경; `delta`가 설치되어 있으면 사용, 아니면 내장 색칠) | `3` Log(그래프). `Tab`/`Shift+Tab`, `s`/`d`/`o`로도
+  바꿉니다. `j`/`k`·`PgUp`/`PgDn`·`g`/`G` 스크롤, `←`/`→` 가로 스크롤, `r` 새로 고침, `q`/`Esc` 닫기. 한글 파일
+  이름과 공백이 든 경로도 그대로 보이고, 파일 내용의 제어 문자는 `^[`처럼 보이게 바꿔 터미널을 건드리지 못합니다.
+- `c` 커밋: 메시지 편집기가 열립니다(스테이징한 것이 없으면 추적 중인 파일 전체 `commit -a`, 둘 다 있으면
+  `Ctrl+A`로 전환; 추적 안 하는 파일은 절대 추가하지 않음). `Ctrl+G`는 `claude -p`(세션 프로필의 모델, 세션과
+  같은 허용 목록 환경, 도구 없음, 대화 기록 남기지 않음)에게 diff(최대 60KB)를 주고 메시지를 제안받아 편집기에
+  채웁니다(60초 제한, `Esc`로 취소; 저장소의 최근 커밋 제목 10개를 스타일 참고로 함께 주므로 `feat:` 같은
+  접두어나 티켓 키 규칙을 따릅니다). `Ctrl+S`를 누르면 그 순간의 작업 트리를 다시 읽어 커밋될 파일 목록과
+  메시지를 보여 주고 `y`를 눌러야 커밋합니다(Windows Terminal에서는 `Alt+Enter`가 기본으로 전체 화면 키라
+  `Ctrl+S`를 쓰세요). 추적 안 하는 새 파일은 커밋에 들어가지 않는다고 경고합니다(`git add`로 먼저 추가). 확인한
+  뒤 세션의 claude가 파일을 또 바꿨다면 커밋하지 않고 바뀐 목록으로 다시 묻습니다. 실패하면 git의 메시지를
+  보여 주고 메시지는 남겨 둡니다.
+- `p` push: 현재 브랜치를 같은 이름의 원격 브랜치로 보냅니다(확인 후; 강제 push 없음). 원격은 git이 고르는
+  순서를 따릅니다: `--remote`, `branch.<b>.pushRemote`, `remote.pushDefault`, `branch.<b>.remote`(upstream의
+  원격), 설정 `[git] remote`, 원격이 하나뿐이면 그것, 아니면 `origin`. 확인 창에 원격 이름이 나오고, 그런 원격이
+  없으면 묻기 전에 알려 줍니다. upstream이 없는 브랜치만 `--set-upstream`으로 upstream을 정하고, 이미 있는
+  upstream은 바꾸지 않습니다. upstream보다 뒤처져 있으면(마지막 fetch 기준) push가 거절될 것이라고 미리
+  알립니다. 사내 git 서버의 ssh/https 인증 정보를 묻는 프롬프트는 절대 뜨지 않고(`GIT_TERMINAL_PROMPT=0`,
+  ssh·`ssh.exe` `BatchMode=yes`, 느린 HTTP 전송은 20초 정체 시 중단) 실패 메시지가 그대로 보입니다. 기다리는
+  동안 `Esc`로 멈출 수 있습니다.
+- `t` tig, `l` lazygit: 설치되어 있으면 팝업 안에서 실행하고, 닫으면 팝업이 새로 고쳐집니다.
+- Diff 탭: `n`/`N`은 다음/이전 파일로 이동, 화면 오른쪽을 넘는 줄은 끝에 `›`가 붙습니다. 충돌 중인 파일의
+  combined diff(`diff --cc`)도 색칠하고, merge·rebase 중이면 제목 줄에 `merging`/`rebasing`이 보입니다.
+- 커밋·push·tig/lazygit 뒤와 팝업을 닫을 때 daemon에 알려(`git.refresh`) 사이드바 배지가 바로 바뀝니다.
+- 팔레트의 "Git: …"는 팔레트 팝업(70%×60%) 안에서 열리므로 `M-g`·사이드바 `g`(90%×85%)보다 작습니다.
+- 터미널이 아닐 때나 `--plain`을 주면 `adhoc git status|diff|log [<세션>]`은 출력만 하고, `adhoc git commit -m
+  "메시지" [--all]`은 확인 후 커밋(`--yes`로 생략, 터미널이 아니면 `--yes` 필요; `-m`을 주면 터미널에서도 보기 대신
+  y/N으로 묻고, 답하는 사이 변경이 바뀌면 커밋하지 않습니다), `adhoc git push [--remote R]`는 위 순서로 고른
+  원격에 push합니다. 이름이 status/diff/log/commit/push인 세션은 `adhoc git status <이름>`처럼 동사를 함께
+  써야 합니다(`adhoc git push`만 쓰면 어느 쪽인지 묻는 오류).
+
+### worktree 세션
+
+새 세션 폼에서 폴더가 git 저장소 안이면 **Worktree** 줄이 나타납니다(`Space`로 켜기). 켜면 세션이 그
+저장소의 새 worktree `<저장소>/.adhoc/worktrees/<이름>`에서 새 브랜치 `adhoc/<이름>`으로 시작해, 같은
+저장소의 다른 세션이나 내 작업 사본을 건드리지 않습니다(`<이름>`은 세션 이름의 영문·숫자 부분, 겹치면 `-2`,
+`-3`…). **Base** 칸에 시작할 브랜치나 커밋을 적을 수 있습니다(비우면 HEAD). 하위 폴더를 골랐다면 worktree의
+같은 하위 폴더에서 시작합니다. `.adhoc/`는 저장소의 `.git/info/exclude`에만 추가되고(추적되는 `.gitignore`는
+고치지 않음) 원래 체크아웃은 그대로입니다. CLI: `adhoc new --name fix --cwd ~/src/api --worktree [--base main]`.
+bare 저장소 + worktree 구성이면 세션 폴더의 worktree 아래에 만듭니다.
+
+worktree 세션을 종료하면(사이드바 `x`, 팔레트 "Kill session") 무엇을 할지 묻습니다:
+
+- `k` 세션만 종료하고 worktree는 남김.
+- `r` 세션을 종료한 뒤 **잃을 것이 없을 때만** worktree를 지움. 커밋 안 된 변경(추적 안 하는 파일 포함;
+  `status.showUntrackedFiles` 설정과 무관), `.env`·로컬 DB·메모 같은 gitignore된 파일(단 `node_modules/`,
+  `target/`, `.venv/`, `dist/`, `build/` 같은 다시 만들 수 있는 폴더는 제외), assume-unchanged/skip-worktree
+  파일의 숨은 수정, 초기화된 submodule의 변경이나 로컬 커밋, 이 worktree에만 있는 커밋(원격에도 다른 로컬
+  브랜치에도 없는 것)이 있으면 지우지 않고 그 목록을 보여 줍니다. 그 자리에서 `delete`를 입력하면 그래도
+  지우고, `Esc`면 남깁니다.
+- `f` `delete`를 입력해 확인한 뒤 세션을 종료하고 worktree를 내용째 지움.
+
+어느 경우든 브랜치 `adhoc/<이름>`은 지우지 않으므로 그 브랜치의 커밋은 남습니다(detached HEAD의 커밋은 강제로
+지울 때 `refs/adhoc/removed/<이름>-<id>`로 보존). worktree는 claude가 멈춘 뒤에만 건드립니다. CLI:
+`adhoc kill <세션> [--worktree keep|remove|force]`(기본 keep; remove가 거절되면 터미널에서는 `delete` 입력으로
+강제 가능; force는 터미널에서 `delete` 입력, 스크립트에서는 `--confirm delete` 필요). 남긴 worktree는
+`git worktree remove <경로>`로 직접 지울 수 있습니다.
+
+주의: 원래 체크아웃에서 `git clean -ffdx`(f 두 번)를 실행하면 git이 `.adhoc/` 아래의 worktree까지 지워
+커밋 안 된 작업이 사라집니다(`-fdx`는 건너뜀). 남은 등록은 `git worktree prune`으로 정리하세요.
 
 ## 오케스트레이션
 
@@ -288,14 +361,24 @@ Bash 도구가 실행한 `claude -p`)의 hook은 pid로 걸러내므로 세션 �
 
 | 표시 | 의미 |
 |---|---|
-| 사이드바 둘째 줄 | 디렉터리 · 실행 중인 도구(`Bash`), `permission: <도구>`, `question`, `trust`, `background`(서브에이전트가 백그라운드에서 실행 중), `compacting` |
+| 사이드바 둘째 줄 | 디렉터리 [git 배지] · 실행 중인 도구(`Bash`), `permission: <도구>`, `question`, `trust`, `background`(서브에이전트가 백그라운드에서 실행 중), `compacting` |
+| `⎇ main` | git 배지(v0.6, 세션 폴더가 git 저장소일 때): 브랜치. 초록 = 깨끗함, `*`(주황) = 커밋 안 된 변경, `!`(빨강) = 충돌(merge/rebase 중단), `(1a2b3c4)` = detached HEAD, `↑n↓m` = upstream보다 앞선/뒤처진 커밋 수(마지막 fetch 기준), `↑n`(노랑) = upstream이 아직 없는 브랜치(예: push 전의 `adhoc/<이름>`)에서 어느 원격에도 없는 커밋 수, `gone`(흐림) = upstream 브랜치가 원격에서 지워짐, `?`(흐림) = 마지막 확인 실패·시간 초과(이전 값) |
 | `↯n` | 실행 중인 서브에이전트 수 |
 | `├ ⠹ implementer 2m` / `└ ✓ reviewer` | 세션 행 아래의 에이전트 팀 트리(최대 4줄, 끝난 에이전트는 턴이 끝난 뒤 60초·최근 5개; 위 [오케스트레이션](#오케스트레이션)) |
 | `── agents n ──` | 선택한 세션의 에이전트 전체와 끝난 에이전트의 결과 첫 줄 |
 | `⚙` | 오케스트레이션이 켜진 세션 (사이드바 머리의 `⚙n`은 켜진 세션 수) |
 | `── last message ──` | 선택한 세션의 마지막 답변(최대 6줄). 새 프롬프트를 보내면 지워집니다 |
 | 상태줄 오른쪽 | 색으로 구분한 개수: `⚡` 작업 중, `⚠` 입력 필요, `✓` 안 본 완료, `✗` 오류 |
-| 슬롯 위 테두리 | 표시 중인 세션의 `이름 · 상태[ · ↯n]` |
+| 슬롯 위 테두리 | 표시 중인 세션의 `이름[ · ⎇ 브랜치] · 상태[ · ↯n]` (좁으면 브랜치, 그다음 이름부터 잘림) |
+
+git 배지는 daemon이 `git status --porcelain=v2 --branch`로 확인합니다: 화면에 보이는 세션(슬롯·그리드)은
+5초, 나머지는 30초마다, 그리고 claude가 `Edit`/`Write`/`MultiEdit`/`NotebookEdit`/`Bash`를 실행한 뒤 약 1초
+안에. 같은 폴더의 세션들은 한 번만 확인하고, git은 동시에 최대 4개, 한 번에 최대 10초입니다(넘으면 `?`
+표시 후 1분 뒤 재시도). 한 번 확인에 1초 이상 걸리는 큰 저장소(예: WSL의 `/mnt/c` 아래)는 걸린 시간의 9배가
+지나기 전에는 다시 확인하지 않아(Edit 뒤 확인 포함) git이 그 저장소에 쓰는 시간이 10%를 넘지 않습니다.
+git 저장소가 아닌 폴더는 5분마다만 다시 확인하지만, claude가 `Bash`를 실행하면(`git init`·`git clone`일 수
+있으므로) 약 1초 뒤 다시 확인합니다. git 팝업에서 커밋·push하거나 팝업을 닫으면 바로 다시 확인합니다. git은 잠금 없이(`GIT_OPTIONAL_LOCKS=0`) 실행되어 사용자의 git
+명령과 부딪히지 않습니다.
 
 알림은 다음 경우에 보냅니다: 입력 필요(권한 요청·질문·대화상자), 보이지 않는 세션의 완료, 오류
 (StopFailure), 비정상 종료(0이 아닌 exit 코드나 시그널). 같은 세션·같은 종류는 10초에 한 번만 보내고,
@@ -346,6 +429,12 @@ max_parallel = 6          # 한 메시지에 띄우는 에이전트 수 상한 (
 model = "haiku"
 mcp = "none"              # MCP 서버를 띄우지 않아 메모리 절약 (--strict-mcp-config)
 
+[git]
+remote = ""               # push 원격 기본값: 브랜치의 git 설정(pushRemote/pushDefault/upstream)이 없을 때 사용
+                          # (빈 값 = 원격이 하나면 그것, 아니면 origin)
+[git.remotes]             # 저장소별 push 원격 (경로 = 원격; 그 저장소의 worktree에도 적용)
+# "~/src/api" = "gerrit"
+
 [ui]
 theme = "tokyonight"      # tokyonight | catppuccin | light | contrast (실행 중 변경: 팔레트, adhoc theme)
 sidebar_width = 34        # 20 미만은 20으로 맞춤
@@ -367,7 +456,7 @@ passthrough = ["CORP_*"]  # 세션 환경에 추가로 넘길 변수 (끝에 * �
 ```
 
 `[keys]`의 동작 이름: `next`, `prev`, `jump1`…`jump9`, `attention`, `focus`, `new`, `palette`, `help`,
-`grid`, `orchestrate`, `resume`, `zoom`, `detach`. 키는 `C-`(Ctrl)나 `M-`(Alt)가 있어야 하고(F1–F12 제외), Alt+영문 키에는
+`grid`, `orchestrate`, `resume`, `git`, `zoom`, `detach`. 키는 `C-`(Ctrl)나 `M-`(Alt)가 있어야 하고(F1–F12 제외), Alt+영문 키에는
 2벌식 자모 키가 자동으로 함께 바인딩됩니다. 다음은 거부되어 바인딩하지 않습니다: `M-Enter`·`M-[`·`M-]`(Alt
 조합 포함), `C-c`·`C-d`·`C-m`·`C-i`·`C-[`·`C-h`·`C-j`, 알 수 없는 동작·키, 두 동작에 같은 키. 거부된
 항목만 있으면 그 동작은 기본 키를 유지합니다. Claude Code(`M-p`·`M-o`·`M-t`·`M-v`·`M-b`·`M-f`·`M-d`·`M-y`·`M-m`
@@ -494,9 +583,12 @@ WSL 안에서 실행하면 Windows의 `%UserProfile%\.wslconfig`를 찾아 `[gen
 
 ```
 adhoc [--no-attach]              서버 확인/생성 후 attach (--no-attach: 만들기만 하고 소켓 이름 출력)
-adhoc new --name N --cwd D [--profile P] [--trust]
-adhoc list [--json]
+adhoc new --name N --cwd D [--profile P] [--trust] [--worktree [--base REF]]
+                                 --worktree: <저장소>/.adhoc/worktrees/<이름>, 브랜치 adhoc/<이름>에서 시작
+adhoc list [--json]              GIT 칸: main*↑2 같은 배지
 adhoc show|kill|rename <id|name> ...   (kill --yes 는 확인 생략)
+adhoc kill <id|name> [--worktree keep|remove|force] [--confirm delete]
+                                 worktree 세션: 남김(기본) / 잃을 것이 없을 때만 지움 / delete 확인 후 지움
 adhoc resume [<id|name>]         인자가 없으면 표시 중인 세션
 adhoc nav next|prev|jump <n>|attention
 adhoc focus sidebar|slot|toggle
@@ -506,6 +598,10 @@ adhoc orchestrate [on|off|toggle] [<id|name>]   오케스트레이션 켜기/끄
                                  이름이 on/off/toggle인 세션은 `adhoc orchestrate toggle <이름>`)
 adhoc help [--popup]             사용법 / --popup: 도움말 오버레이
 adhoc events <id|name> [--limit N] [--plain]   세션 이벤트 기록 (터미널에서는 q로 닫는 보기)
+adhoc git [status|diff|log|commit|push] [<id|name>] [--plain]
+                                 세션 폴더의 git (기본: 표시 중인 세션; 터미널에서는 q로 닫는 git 보기,
+                                 아니면/--plain: 출력, commit -m MSG [--all] [--yes], push [--remote R], log -n N;
+                                 이름이 status/diff/log/commit/push인 세션은 `adhoc git status <이름>`)
 adhoc notify test                [notify] 설정으로 테스트 알림 보내기
 adhoc doctor [--json] [--probe]  환경 진단 (실패가 있으면 종료 코드 1)
 adhoc setup-wsl [--dry-run] [--yes] [--force]   WSL이 터미널을 닫아도 꺼지지 않게 .wslconfig 설정
@@ -530,6 +626,10 @@ ADHOC_PERF=1 go test -tags e2e -v -run 'TestPerf$' ./internal/e2e/
 ADHOC_PERF=1 go test -tags e2e -v -run TestPerfOrchestration ./internal/e2e/
                            # v0.5 측정 (선택, 약 70초): UserPromptSubmit hook 지연(오케스트레이션 on/off,
                            # daemon 정상·바쁨·없음·멈춤), 세션 10개 × 서브에이전트 5개일 때 CPU/RSS
+ADHOC_PERF=1 go test -tags e2e -v -run TestPerfGit ./internal/e2e/
+                           # v0.6 측정 (선택, 약 2분): 저장소 20개(그중 하나는 파일 2만 개)에서 git 폴러의
+                           # 분당 CPU, daemon RSS, list 지연, Edit 후 배지 지연, 남은 git 프로세스 확인
+                           # (ADHOC_PERF_GITLOG=1 이면 git 호출 수·소요 시간도 기록)
 go test -run '^$' -bench . ./internal/ui/sidebar/   # 사이드바 한 프레임 렌더 시간 (세션 20개)
 scripts/smoke-real.sh      # 실제 claude(haiku)로 스모크 테스트 (선택; 토큰 소량 사용)
 SMOKE_CWD=~/trusted scripts/smoke-real.sh --orchestrate   # 실제 claude 오케스트레이션 (역할 에이전트 2개 이상)
@@ -577,10 +677,13 @@ resuming and renaming sessions and global Alt-key bindings that also work in Kor
 detailed status from an embedded claude plugin's hooks (running tool, permission prompts, questions,
 subagent count `↯n`, last answer), a per-session event log and notifications. v0.3 (Recovery) restores
 every session to its conversation after a reboot, WSL shutdown or tmux server death (interrupted ones
-continue with a resume prompt), and adds `adhoc doctor` and `adhoc setup-wsl`. The current version, v0.4
-(UX), adds the command palette, the help overlay, sidebar filter/pin/reorder/group-by-status, the grid view
-of up to 4 sessions, four runtime-switchable themes, mouse support, configurable global keys (`[keys]`) and
-a new-session form with recent folders and path completion.
+continue with a resume prompt), and adds `adhoc doctor` and `adhoc setup-wsl`. v0.4 (UX) added the command
+palette, the help overlay, sidebar filter/pin/reorder/group-by-status, the grid view of up to 4 sessions,
+four runtime-switchable themes, mouse support, configurable global keys (`[keys]`) and a new-session form
+with recent folders and path completion. v0.5 added in-session orchestration with role agents. The
+current version, v0.6 (Git), adds live git badges per session, a git popup (`M-g`: status/diff/log,
+commit, push) and isolated worktree sessions with safe cleanup, using plain git only (built for an
+internal git server; no GitHub-specific tooling).
 
 - **Requirements:** Ubuntu 24.04 (native or WSL2), tmux 3.4+ (`sudo apt-get install -y tmux`), the
   `claude` CLI. On WSL2 you need WSL 2.5.4+ (`wsl --update`) and `[general]` / `instanceIdleTimeout=-1`
@@ -601,14 +704,17 @@ a new-session form with recent folders and path completion.
 - **Keys:** `M-j`/`M-k` next/prev, `M-1..9` jump, `M-u` next session needing attention, `M-s` focus
   toggle, `M-n` new (recent folders by frecency with `↑`/`↓` and fuzzy filtering, `Tab` path completion,
   name suggested from the folder with a unique `-2` suffix, a one-line profile summary), `M-x` command palette (fuzzy, Hangul initial-consonant search), `M-/` or `M-?` help
-  overlay, `M-w` grid view, `M-r` resume, `M-a` orchestration on/off, `M-z` zoom (the active tile in the grid), `M-q` detach, each Alt+letter also bound
+  overlay, `M-w` grid view, `M-r` resume, `M-a` orchestration on/off, `M-g` git popup (status/diff/log tabs,
+  commit with an optional `claude -p` message suggestion and a confirmation, push that never prompts for
+  credentials, tig/lazygit when installed; also `adhoc git ...`), `M-z` zoom (the active tile in the grid), `M-q` detach, each Alt+letter also bound
   to its Hangul 2-beolsik jamo; none clashes with Claude Code or Windows Terminal defaults. Sidebar: `j/k`
   move, `Enter` show, `/` fuzzy filter (`Enter` keeps, `Esc` clears), `n` new, `r` rename, `x` kill (a shown
   session is replaced by its neighbour), `R` resume, `p` pin, `a` orchestration on/off (`⚙` on the row, `⚙n`
   in the header), `J`/`K` (or `Shift+↓`/`Shift+↑`, which also
   work in Hangul IME mode where Shift+j/k/g stay ㅓ/ㅏ/ㅎ) move the row past the displayed neighbour within
   the pinned or unpinned group (hidden rows skipped, within a status group when grouped), `o` group by
-  status, `Space` mark for the grid (up to 4), `w` grid of the marked, `l` events popup, `?` help,
+  status, `Space` mark for the grid (up to 4), `w` grid of the marked, `l` events popup, `g` git popup
+  (`adhoc git <id>`; since v0.6 `Home` goes to the top, `G`/`End` to the bottom), `?` help,
   `q`/`Esc` back (`Esc` clears marks first); click selects, a double-click (within 0.4 s) shows, a chip
   click shows that session, the wheel moves. Key hints (sidebar footer, placeholder, palette) follow
   `[keys]`. Keys typed before the first snapshot are queued. Under 20
@@ -617,7 +723,7 @@ a new-session form with recent folders and path completion.
   in a `grid` window (1x1, 1x2 or 2x2) by swapping their panes in, like the slot does: no restart, the
   status line shows `▦ grid`. Without marked sessions it takes the shown session, then those needing
   attention, then the rest. `M-w` again, showing any session (`M-j`, `M-1`, `Enter`, ...) or `M-s` returns
-  every pane to its home window, slot-sized. Tile borders show `<name> · <state>` in the state colour
+  every pane to its home window, slot-sized. Tile borders show `<name>[ · ⎇ branch] · <state>` in the state colour
   (only the name is shortened), the active tile's name highlighted; the status line adds `M-w leave` and
   `zoomed`. A session that exits in the grid leaves a tile naming it with its exit status, where `M-r`
   resumes it; a killed one leaves a free tile; nothing is orphaned. Tiled sessions count as seen.
@@ -645,8 +751,41 @@ a new-session form with recent folders and path completion.
   at most 5; an agent continued with SendMessage shows as running again, and a crash ends the team. The detail
   panel's `── agents n ──` lists the whole team with each finished agent's result, and the events
   view shows SubagentStart/Stop with the role and the result head.
+- **Git badges (v0.6):** the daemon polls `git status --porcelain=v2 --branch` for every session cwd
+  (on-screen sessions every 5 s, others every 30 s, and about 1 s after an `Edit`/`Write`/`MultiEdit`/
+  `NotebookEdit`/`Bash` tool call; one poll per directory, at most 4 git processes, 10 s timeout, never
+  under the daemon lock; non-repos rechecked every 5 min). The sidebar's second line shows
+  `⎇ branch` (green clean, `*` orange dirty, `!` red conflicts, `(sha)` detached, `↑n↓m` ahead/behind,
+  `?` muted when the last check failed or timed out, `↑n` yellow for commits on no remote on a branch without
+  an upstream, `gone` when the upstream branch was deleted) and the slot border adds `· ⎇ branch` after the
+  name. A `Bash` call also rechecks a non-repo (it may have run `git init`/`git clone`); a commit, push or
+  close of the git popup rechecks at once (`git.refresh`). `adhoc list` has a GIT column.
+- **Git popup (v0.6):** `M-g`, sidebar `g` (opens even before the first poll), palette "Git: ..." (inside
+  the smaller palette popup) or `adhoc git [verb] [<session>]`. `Ctrl+S` re-reads the work tree and lists
+  the exact files to commit, warns that untracked files are not included, and refuses to commit if the
+  tree changed after the confirmation (the CLI does the same around its y/N). `Alt+Enter` is not
+  advertised: Windows Terminal takes it for fullscreen. The commit suggestion gets the last 10 commit
+  subjects as a style reference. Push picks the remote like git (`--remote`, `branch.<b>.pushRemote`,
+  `remote.pushDefault`, `branch.<b>.remote`, `[git] remote` / `[git.remotes]` per repository, the only
+  remote, origin), names it in the confirmation, refuses a missing remote, sets the upstream only when
+  there is none, warns when behind, and never prompts (ssh and `ssh.exe` BatchMode, HTTP low-speed abort
+  after 20 s). Diff tab: `n`/`N` next/previous file, `›` marks clipped lines, combined diffs of conflicts
+  coloured, `merging`/`rebasing` in the title. A session named like a verb needs `adhoc git status <name>`.
+- **Worktree sessions (v0.6):** the new-session form shows **Worktree** (`Space`) and **Base** when the
+  folder is in a repository (CLI `adhoc new --worktree [--base REF]`): the session runs in
+  `<repo>/.adhoc/worktrees/<slug>` on a new branch `adhoc/<slug>` (`-2`, `-3` on collisions; `.adhoc/`
+  goes into `.git/info/exclude`; the base checkout is untouched; bare-repo layouts use the session's work
+  tree). Killing one (sidebar `x`, palette, `adhoc kill --worktree keep|remove|force`) asks: keep, remove
+  only if nothing would be lost, or delete after typing `delete` (`--confirm delete` in scripts). "Nothing
+  lost" checks uncommitted and untracked files whatever `status.showUntrackedFiles` says, ignored files
+  (`.env`, local DBs; regenerable dirs like `node_modules/`, `target/`, `.venv/` excepted), edits hidden by
+  assume-unchanged/skip-worktree, initialized submodules' changes and local commits, and commits that
+  exist only in this worktree (not on a remote or another local branch); a refusal lists them. The branch
+  is never deleted; a forced removal of a detached HEAD keeps it as `refs/adhoc/removed/<name>-<id>`. The
+  worktree is touched only after claude stopped. Caution: `git clean -ffdx` in the main checkout deletes
+  `.adhoc/` worktrees too.
 - **Keys config:** `[keys]` maps actions (`next`, `prev`, `jump1..9`, `attention`, `focus`, `new`,
-  `palette`, `help`, `grid`, `orchestrate`, `resume`, `zoom`, `detach`) to tmux keys (a string, space-separated keys or an
+  `palette`, `help`, `grid`, `orchestrate`, `resume`, `git`, `zoom`, `detach`) to tmux keys (a string, space-separated keys or an
   array; `"none"` unbinds). Reserved keys (`M-Enter`, `M-[`, `M-]`, `C-c`, `C-d`, `C-m`, `C-i`, `C-[`,
   `C-h`, `C-j`) and bad entries are skipped with a warning (launcher, daemon log, `adhoc doctor` check
   `keys`); keys shadowing a Claude Code or Windows Terminal shortcut are bound with a warning. Running
@@ -658,7 +797,8 @@ a new-session form with recent folders and path completion.
   restyle at once and the choice persists until `ui.theme` in config.toml is edited.
 - **Config:** `~/.config/adhoc/config.toml` with `[claude]` (binary, default_profile, `restore`,
   `stagger_restore_seconds`, `resume_prompt`), `[profiles.<name>]` (model, permission_mode,
-  mcp, orchestrate, max_subagents), `[orchestration]` (protocol_file, max_parallel), `[ui]` (theme,
+  mcp, orchestrate, max_subagents), `[orchestration]` (protocol_file, max_parallel), `[git]` (remote,
+  `[git.remotes]` per repository), `[ui]` (theme,
   sidebar_width, icons, group_by_status), `[keys]`, `[notify]`, `[env] passthrough`. Session panes get an
   allowlisted environment; `CLAUDECODE`, `CLAUDE_CODE_*` (except the `CLAUDE_CODE_PLUGIN_DIRS` and
   `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` adhoc sets) and `TMUX` are stripped.

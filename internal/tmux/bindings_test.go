@@ -386,6 +386,52 @@ func TestBindingAddsMA(t *testing.T) {
 	}
 }
 
+// TestBindingAddsMG: the v0.6 git view is bound to M-g and its Hangul jamo
+// M-ㅎ, opens `adhoc git --popup` in a popup (the command finds the focused
+// session itself), is conflict-free, and a live tmux server accepts it.
+func TestBindingAddsMG(t *testing.T) {
+	bin, _ := fakeBin(t, "bin")
+	bs, errs := Bindings(nil, bin)
+	if len(errs) != 0 {
+		t.Fatalf("default keys report errors: %v", errs)
+	}
+	m := bindingMap(bs)
+	g, h := m["M-g"], m["M-ㅎ"]
+	if g.Action != "git" || g.Alias || h.Action != "git" || !h.Alias || g.Command != h.Command {
+		t.Fatalf("M-g = %+v, M-ㅎ = %+v", g, h)
+	}
+	want := "display-popup -E -w 90% -h 85% -T ' git ' '" + shellWord(bin) + " git --popup'"
+	if g.Command != want {
+		t.Errorf("M-g command = %q, want %q", g.Command, want)
+	}
+	if c := KeyConflict("M-g"); c != "" {
+		t.Errorf("M-g conflicts: %s", c)
+	}
+	if PrimaryKeys(bs)["git"] != "M-g" {
+		t.Errorf("primary keys = %v", PrimaryKeys(bs))
+	}
+
+	conf, err := RenderConf(ConfData{AdhocBin: bin, Colors: testColors, Bindings: bs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newTestClient(t)
+	startServer(t, c)
+	path := filepath.Join(t.TempDir(), "tmux.conf")
+	if err := os.WriteFile(path, []byte(conf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := c.Run(context.Background(), "source-file", path); err != nil || out != "" {
+		t.Fatalf("source-file: out=%q err=%v", out, err)
+	}
+	for _, k := range []string{"M-g", "M-ㅎ"} {
+		out, err := c.Run(context.Background(), "list-keys", "-T", "root", k)
+		if err != nil || !strings.Contains(out, "git --popup") {
+			t.Errorf("%s not bound: %q %v", k, out, err)
+		}
+	}
+}
+
 // TestConfQuotesKeys sources a conf binding keys that the tmux config
 // parser treats specially when bare.
 func TestConfQuotesKeys(t *testing.T) {

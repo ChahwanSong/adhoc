@@ -505,10 +505,17 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		m.step(1)
 	case "k", "up":
 		m.step(-1)
-	case "g", "home":
+	case "home":
 		m.stepTo(false)
 	case "G", "end":
 		m.stepTo(true)
+	case "g": // also ㅎ: the git popup (status, diff, log, commit, push)
+		// Opened even without a badge (not polled yet, or a folder that
+		// became a repository since the last check): the view itself says
+		// when the directory is not in a git work tree.
+		if v, ok := m.selected(); ok {
+			return m.pop.open(popupGit(v))
+		}
 	case "/":
 		m.editing = true
 		m.filter.CursorEnd()

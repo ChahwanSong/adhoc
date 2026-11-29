@@ -649,7 +649,7 @@ func highlight(text string, pos []int, keep int, base seg, hl color.Color) []seg
 // the selected row), then its agent tree (p.tree, not in compact mode):
 //
 //	▌1 ⠹ api-refactor ▦ ▪ ↯2    12m
-//	▌    ~/src/api · Bash
+//	▌    ~/src/api ⎇ main* ↑1 · Bash
 //	▌  ├ ⠹ implementer        2m
 //	▌  └ ✓ reviewer
 //
@@ -791,7 +791,7 @@ func (p painter) footer(s rpc.Snapshot, flash string, editing bool, marked int) 
 	// every key.
 	hints := []hint{{"enter", "show"}, {"/", "filter"}, {"?", "keys"}, {"n", "new"}, {"x", "kill"}, {"p", "pin"},
 		{"r", "rename"}, {"o", "group"}, {"J/K", "move"}, {"space", "mark"}, {"w", "grid"}, {"R", "resume"},
-		{"l", "events"}, {"q", "back"}}
+		{"g", "git"}, {"l", "events"}, {"q", "back"}}
 	switch {
 	case editing:
 		hints = []hint{{"enter", "keep"}, {"esc", "clear"}, {"↑↓", "move"}}

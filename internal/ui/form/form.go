@@ -23,12 +23,17 @@ const callTimeout = 15 * time.Second
 
 // send performs one RPC on a fresh connection to sock.
 func send(sock, method string, params, result any) error {
+	return sendTimeout(sock, method, params, result, callTimeout)
+}
+
+// sendTimeout is send waiting at most timeout for the answer.
+func sendTimeout(sock, method string, params, result any, timeout time.Duration) error {
 	c, err := rpc.Dial(sock, 2*time.Second)
 	if err != nil {
 		return errors.New("daemon not reachable")
 	}
 	defer c.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	return c.Call(ctx, method, params, result)
 }

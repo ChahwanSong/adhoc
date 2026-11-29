@@ -422,3 +422,45 @@ func TestMigrateAddsMaxSubagents(t *testing.T) {
 		t.Errorf("MaxSubagents after update = %d, want -1", back.MaxSubagents)
 	}
 }
+
+// TestMigrateAddsWorktree opens a v0.5 database (schema version 3): the
+// v0.6 migration adds worktree and branch, empty for existing rows.
+func TestMigrateAddsWorktree(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "adhoc.db")
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := append([]string{`CREATE TABLE schema_version (version INTEGER NOT NULL)`}, migrations[:3]...)
+	stmts = append(stmts,
+		`INSERT INTO schema_version (version) VALUES (3)`,
+		`INSERT INTO sessions (id, name, max_subagents, desired_state) VALUES ('old', 'legacy', 4, 'running')`)
+	for _, q := range stmts {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			db.Close()
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("open v0.5 database: %v", err)
+	}
+	defer s.Close()
+	got, err := s.GetSession(ctx, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "legacy" || got.MaxSubagents != 4 || got.Worktree != "" || got.Branch != "" {
+		t.Errorf("migrated row = %+v", got)
+	}
+	got.Worktree, got.Branch = "/r/.adhoc/worktrees/x", "adhoc/x"
+	if err := s.UpdateSession(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if back, _ := s.GetSession(ctx, "old"); back.Worktree != got.Worktree || back.Branch != got.Branch {
+		t.Errorf("after update = %+v", back)
+	}
+}

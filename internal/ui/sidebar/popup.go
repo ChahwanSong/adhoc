@@ -44,8 +44,13 @@ func popupRename(v rpc.SessionView) popupSpec {
 }
 
 // popupKill asks first; `form confirm` exits non-zero on "no", so the kill
-// only runs after a yes.
+// only runs after a yes. A worktree session gets the kill form instead
+// (`form kill`: keep, remove if safe, or delete the worktree after typing
+// "delete").
 func popupKill(v rpc.SessionView) popupSpec {
+	if v.Worktree != "" {
+		return popupSpec{title: " kill session ", width: 76, height: 22, steps: [][]string{{"form", "kill", v.ID}}}
+	}
 	return popupSpec{title: " kill session ", width: 52, height: 8, steps: [][]string{
 		{"form", "confirm", "Kill " + v.Name + "?"},
 		{"kill", v.ID, "--yes"},
@@ -63,6 +68,20 @@ func popupEvents(v rpc.SessionView) popupSpec {
 		width:  100,
 		height: 30,
 		steps:  [][]string{{"events", v.ID}},
+	}
+}
+
+// popupGit opens the git view of the session's cwd (`adhoc git <id>`:
+// status, diff, log, commit, push) at the size of the key-bound git popup.
+// The view is interactive and exits on q, which closes the popup (-E).
+func popupGit(v rpc.SessionView) popupSpec {
+	title := " git " + truncate(cleanLine(v.Name), 32, "…") + " "
+	return popupSpec{
+		title:  tmux.FormatLiteral(title),
+		width:  90,
+		height: 85,
+		pct:    true,
+		steps:  [][]string{{"git", v.ID}},
 	}
 }
 

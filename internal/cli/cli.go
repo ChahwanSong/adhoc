@@ -9,17 +9,18 @@
 // [--profile P] [--trust], show <id|name>, kill <id|name> [--yes],
 // resume [<id|name>] (no argument = shown session), rename <id|name> <new>,
 // focus sidebar|slot|toggle, list [--json], events <id|name> [--limit N]
-// [--plain], notify test, doctor [--json] [--probe], setup-wsl [--dry-run]
-// [--yes] [--force], hook-tmux died <pane> <status> <signal>, hook <Event>, version,
+// [--plain], git [status|diff|log|commit|push] [<id|name>], notify test,
+// doctor [--json] [--probe], setup-wsl [--dry-run] [--yes] [--force], hook-tmux died <pane> <status> <signal>, hook <Event>, version,
 // help [--popup]; launcher flag --no-attach.
 //
 // Files: cli.go (router and shared helpers), launch.go (launcher),
 // commands.go (RPC subcommands, forms, UI processes), hook.go (tmux and
 // claude hooks, plugin install), events.go (events, notify test),
-// doctor.go (doctor, setup-wsl).
+// doctor.go (doctor, setup-wsl), git.go (git view and git commands).
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -56,6 +57,19 @@ type app struct {
 	interactive bool
 	// doctorExec runs doctor's external commands; nil = doctor.OSExec.
 	doctorExec func(ctx context.Context, name string, args ...string) ([]byte, error)
+	// in buffers stdin for line reads (see readLine), so consecutive
+	// questions do not lose input read ahead.
+	in    *bufio.Reader
+	inSrc io.Reader // the stdin in wraps
+}
+
+// readLine reads one line of stdin (without the newline).
+func (a *app) readLine() string {
+	if a.in == nil || a.inSrc != a.stdin {
+		a.in, a.inSrc = bufio.NewReader(a.stdin), a.stdin
+	}
+	line, _ := a.in.ReadString('\n')
+	return strings.TrimRight(line, "\r\n")
 }
 
 // usageError is a command-line mistake; Main exits 2 for it.
@@ -166,6 +180,8 @@ func (a *app) run(args []string) error {
 		return a.cmdHook(rest)
 	case "events":
 		return a.cmdEvents(rest)
+	case "git":
+		return a.cmdGit(rest)
 	case "notify":
 		return a.cmdNotify(rest)
 	case "doctor":
@@ -183,15 +199,23 @@ const helpText = `adhoc - manage many interactive Claude Code sessions in tmux
 
 Usage:
   adhoc [--no-attach]                 start or attach to the adhoc tmux server
-  adhoc new --name N [--cwd D] [--profile P] [--trust]
-                                      create a session and show it
+  adhoc new --name N [--cwd D] [--profile P] [--trust] [--worktree [--base REF]]
+                                      create a session and show it; --worktree
+                                      runs it in a new git worktree
+                                      (<repo>/.adhoc/worktrees/<name>, branch
+                                      adhoc/<name>)
   adhoc list [--json]                 list sessions
   adhoc show <id|name>                show a session in the slot
   adhoc nav next|prev|jump <n>|attention
                                       switch sessions (key bindings)
   adhoc resume [<id|name>]            start an exited or suspended session (default: shown)
   adhoc rename <id|name> <new name>   rename a session
-  adhoc kill <id|name> [--yes]        stop a session (archived; conversation kept)
+  adhoc kill <id|name> [--yes] [--worktree keep|remove|force]
+                                      stop a session (archived; conversation
+                                      kept); a worktree session's worktree is
+                                      kept, or removed if nothing would be lost
+                                      (remove), or deleted after typing
+                                      "delete" (force); its branch is kept
   adhoc orchestrate [on|off|toggle] [<id|name>]
                                       in-session orchestration: claude splits
                                       work across role subagents (default:
@@ -207,6 +231,14 @@ Usage:
                                       leave the grid
   adhoc events <id|name> [--limit N] [--plain]
                                       recent session events (q quits the view)
+  adhoc git [status|diff|log|commit|push] [<id|name>] [--plain]
+                                      the session's git work tree (default:
+                                      shown session). On a terminal: the git
+                                      view (q quits); else, or with --plain:
+                                      status, staged and unstaged diffs, log
+                                      [-n N], commit -m MSG [--all] [--yes]
+                                      (asks first), push [--remote R] (never
+                                      forced, never prompts)
   adhoc notify test                   send a test notification ([notify] config)
   adhoc doctor [--json] [--probe]     check the environment (WSL, tmux, claude,
                                       gateway env, ...); --probe sends one tiny
@@ -219,14 +251,14 @@ Usage:
   adhoc version                       print the version
 
 Internal (run by tmux and claude): daemon, sidebar, placeholder [--tile], palette,
-form new|rename|confirm, hook-tmux died <pane> <status> <signal>,
+form new|rename|kill|confirm, hook-tmux died <pane> <status> <signal>,
 hook <Event> (claude plugin hooks).
 
 Global keys (no prefix; Hangul 2-beolsik jamo work too; [keys] in
 config.toml rebinds them):
   M-j/M-k next/prev   M-1..M-9 jump   M-u attention   M-s focus toggle
   M-n new   M-x palette   M-/ or M-? help   M-w grid   M-r resume
-  M-a orchestration on/off   M-z zoom   M-q detach
+  M-a orchestration on/off   M-g git   M-z zoom   M-q detach
 `
 
 // parseFlags parses fs over args allowing flags and positionals to be
@@ -282,12 +314,16 @@ func (a *app) call(method string, params, result any) error {
 }
 
 func callAt(p paths.Paths, method string, params, result any) error {
+	return callAtTimeout(p, method, params, result, callTimeout)
+}
+
+func callAtTimeout(p paths.Paths, method string, params, result any, timeout time.Duration) error {
 	c, err := dial(p)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	return c.Call(ctx, method, params, result)
 }

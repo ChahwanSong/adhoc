@@ -231,7 +231,7 @@ func TestFilterAndPin(t *testing.T) {
 		t.Errorf("K crossed into the pinned group: %s", got)
 	}
 	// Unpinning puts three at the top of the unpinned rows.
-	h.Keys("g", "p")
+	h.Keys("Home", "p")
 	h.WaitState(func(s rpc.Snapshot) bool { return !s.Sessions[0].Pinned }, 5*time.Second)
 	if s := h.State(); sessionNames(s) != "three,two,one" || s.Sessions[0].Index != 1 {
 		t.Errorf("after unpin: %s", sessionNames(s))
@@ -302,7 +302,7 @@ func TestGridToggle(t *testing.T) {
 
 	// Sidebar: Space marks ga and gb, w tiles exactly those.
 	focusSidebar(h, "M-s", "ga", "gb", "gc")
-	h.Keys("g", "Space", "Space")
+	h.Keys("Home", "Space", "Space")
 	h.WaitSidebar("the marks", 5*time.Second, func(s string) bool { return strings.Contains(s, "w grid of 2") })
 	h.Keys("w")
 	s = h.WaitState(func(s rpc.Snapshot) bool { return len(s.Grid) == 2 }, 10*time.Second)
@@ -349,7 +349,8 @@ func TestThemeSwitch(t *testing.T) {
 }
 
 // TestHangulSidebarKeys: with the IME in Hangul mode, M-ㄴ focuses the
-// sidebar and ㅎ/ㅓ/ㅏ act as g/j/k.
+// sidebar and ㅓ/ㅏ/ㅎ act as j/k/g (g: the git popup, which outside a
+// repository says so).
 func TestHangulSidebarKeys(t *testing.T) {
 	h := New(t)
 	_ = h.NewSession("ha")
@@ -359,8 +360,12 @@ func TestHangulSidebarKeys(t *testing.T) {
 	names := []string{"ha", "hb", "hc"}
 
 	focusSidebar(h, "M-ㄴ", names...)
-	h.Type("ㅎ") // g: top
+	h.Keys("Home")
 	waitSelected(h, "ha", names...)
+	h.Type("ㅎ") // g: git popup; the work dir is no repository, which it says
+	h.WaitScreen("is not inside a git work tree", 10*time.Second)
+	h.Type("q")
+	h.WaitFor("the git popup to close", 5*time.Second, func() bool { return !strings.Contains(h.Screen(), "is not inside a git work tree") })
 	h.Type("ㅓ") // j
 	waitSelected(h, "hb", names...)
 	h.Type("ㅓ")
@@ -384,7 +389,7 @@ func TestKillShowsNeighbour(t *testing.T) {
 	names := []string{"ka", "kb", "kc"}
 
 	focusSidebar(h, "M-s", names...)
-	h.Keys("g", "j")
+	h.Keys("Home", "j")
 	waitSelected(h, "kb", names...)
 	h.Keys("x")
 	h.WaitScreen("Kill kb?", 10*time.Second)

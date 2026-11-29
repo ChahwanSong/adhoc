@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/ChahwanSong/adhoc/internal/claude"
+	"github.com/ChahwanSong/adhoc/internal/gitx"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/ui/fuzzy"
 )
@@ -53,8 +55,13 @@ func RunNew(sock string, defaults NewDefaults) error {
 	if defaults.ClaudeJSON != "" {
 		m.trusted = func(dir string) (bool, error) { return claude.IsTrusted(defaults.ClaudeJSON, dir) }
 	}
+	m.repoCheck = gitRoot
 	m.create = func(p rpc.NewParams) error {
-		return send(sock, rpc.MethodSessionNew, p, &rpc.NewResult{})
+		timeout := callTimeout
+		if p.Worktree {
+			timeout = rpc.NewWorktreeTimeout // the checkout takes a while in a big repository
+		}
+		return sendTimeout(sock, rpc.MethodSessionNew, p, &rpc.NewResult{}, timeout)
 	}
 	_, err := run(m)
 	return err
@@ -311,6 +318,8 @@ const (
 	fieldName = iota
 	fieldDir
 	fieldProfile
+	fieldWorktree // shown when the directory is in a git work tree
+	fieldBase     // shown while fieldWorktree is on
 )
 
 const (
@@ -370,6 +379,83 @@ type newModel struct {
 
 	trusted func(dir string) (bool, error) // nil = never ask
 	create  func(rpc.NewParams) error
+
+	// The worktree option (v0.6): offered when the directory is inside a
+	// git work tree. repoFor is the directory the last check was for and
+	// repoRoot its work tree top ("" = not a repository, or not known
+	// yet); repoCheck (nil = never offer) runs off the UI goroutine.
+	repoCheck func(dir string) string
+	repoFor   string
+	repoRoot  string
+	worktree  bool
+	baseRef   textinput.Model // the worktree's start ("" = HEAD)
+}
+
+// repoMsg is the result of checking whether dir is in a git work tree.
+type repoMsg struct{ dir, root string }
+
+// gitRoot is the default repoCheck: the work tree top of dir, or "".
+func gitRoot(dir string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	root, err := gitx.Root(ctx, dir)
+	if err != nil {
+		return ""
+	}
+	return root
+}
+
+// inRepo reports whether the directory field names a directory known to
+// be in a git work tree.
+func (m *newModel) inRepo() bool {
+	if m.repoCheck == nil || m.repoRoot == "" {
+		return false
+	}
+	dir, err := resolveDir(m.dir.Value(), m.home, m.base)
+	return err == nil && dir == m.repoFor
+}
+
+// checkRepo starts a repository check when the directory field names a
+// directory not checked yet.
+func (m *newModel) checkRepo() tea.Cmd {
+	if m.repoCheck == nil {
+		return nil
+	}
+	dir, err := resolveDir(m.dir.Value(), m.home, m.base)
+	if err != nil || dir == m.repoFor {
+		return nil
+	}
+	m.repoFor, m.repoRoot = dir, ""
+	check := m.repoCheck
+	return func() tea.Msg { return repoMsg{dir: dir, root: check(dir)} }
+}
+
+// order lists the fields shown, in focus order.
+func (m *newModel) order() []int {
+	f := []int{fieldName, fieldDir}
+	if len(m.profiles) > 0 {
+		f = append(f, fieldProfile)
+	}
+	if m.inRepo() {
+		f = append(f, fieldWorktree)
+		if m.worktree {
+			f = append(f, fieldBase)
+		}
+	}
+	return f
+}
+
+// worktreeSlug is the worktree name the session would get (the daemon
+// makes it unique with a -2, -3... suffix).
+func (m *newModel) worktreeSlug() string {
+	name := strings.TrimSpace(m.name.Value())
+	if name == "" {
+		name = m.suggestion
+	}
+	if s := gitx.Slugify(name); s != "" {
+		return s
+	}
+	return "session"
 }
 
 func newNew(d NewDefaults, home string) *newModel {
@@ -386,6 +472,7 @@ func newNew(d NewDefaults, home string) *newModel {
 		taken:     map[string]bool{},
 		sel:       -1,
 		pristine:  d.Cwd != "",
+		baseRef:   st.input("", "HEAD"),
 	}
 	for _, n := range d.Names {
 		m.taken[n] = true
@@ -403,26 +490,37 @@ func (m *newModel) setSize(w, h int) {
 	iw := max(w-labelWidth-3, 8)
 	m.name.SetWidth(iw)
 	m.dir.SetWidth(iw)
+	m.baseRef.SetWidth(iw)
 }
 
-func (m *newModel) fields() int {
-	if len(m.profiles) > 0 {
-		return 3
-	}
-	return 2
-}
-
+// focus moves the focus to field f (the name field when f is not shown).
 func (m *newModel) focus(f int) {
-	n := m.fields()
-	m.field = ((f % n) + n) % n
+	if !slices.Contains(m.order(), f) {
+		f = fieldName
+	}
+	m.field = f
 	m.name.Blur()
 	m.dir.Blur()
+	m.baseRef.Blur()
 	switch m.field {
 	case fieldName:
 		m.name.Focus()
 	case fieldDir:
 		m.dir.Focus()
+	case fieldBase:
+		m.baseRef.Focus()
 	}
+}
+
+// move moves the focus delta fields along order(), wrapping around.
+func (m *newModel) move(delta int) {
+	o := m.order()
+	i := slices.Index(o, m.field)
+	if i < 0 {
+		i = 0
+	}
+	n := len(o)
+	m.focus(o[((i+delta)%n+n)%n])
 }
 
 // suggest recomputes the suggested name from the directory field; it is
@@ -476,10 +574,10 @@ func (m *newModel) moveList(delta int) {
 	n := len(m.list)
 	switch {
 	case delta > 0 && m.sel+1 >= n:
-		m.focus(m.field + 1)
+		m.move(1)
 		return
 	case delta < 0 && m.sel < 0:
-		m.focus(m.field - 1)
+		m.move(-1)
 		return
 	}
 	m.sel += delta
@@ -523,7 +621,7 @@ func (m *newModel) completed(msg completedMsg) {
 	}
 	c, ok := msg.c, msg.ok
 	if !ok {
-		m.focus(m.field + 1)
+		m.move(1)
 		return
 	}
 	if c.value == m.dir.Value() && len(c.matches) == 0 {
@@ -549,9 +647,28 @@ func (m *newModel) browsing() bool {
 	return m.field == fieldDir && (m.sel >= 0 || m.kind == listMatches)
 }
 
-func (m *newModel) Init() tea.Cmd { return nil }
+func (m *newModel) Init() tea.Cmd { return m.checkRepo() }
 
+// Update handles msg, then checks whether a newly named directory is in a
+// git work tree (for the worktree option).
 func (m *newModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if r, ok := msg.(repoMsg); ok {
+		if r.dir == m.repoFor {
+			m.repoRoot = r.root
+		}
+		if !slices.Contains(m.order(), m.field) {
+			m.focus(fieldDir)
+		}
+		return m, nil
+	}
+	model, cmd := m.update(msg)
+	if c := m.checkRepo(); c != nil {
+		cmd = tea.Batch(cmd, c)
+	}
+	return model, cmd
+}
+
+func (m *newModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.setSize(msg.Width, msg.Height)
@@ -586,17 +703,17 @@ func (m *newModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "enter":
 			return m, m.submit()
 		case "shift+tab":
-			m.focus(m.field - 1)
+			m.move(-1)
 			return m, nil
 		}
 		switch m.field {
 		case fieldName:
 			switch msg.String() {
 			case "tab", "down":
-				m.focus(m.field + 1)
+				m.move(1)
 				return m, nil
 			case "up":
-				m.focus(m.field - 1)
+				m.move(-1)
 				return m, nil
 			case "right":
 				if m.name.Value() == "" && m.suggestion != "" {
@@ -619,21 +736,42 @@ func (m *newModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case fieldProfile:
 			switch msg.String() {
 			case "tab", "down":
-				m.focus(m.field + 1)
+				m.move(1)
 			case "up":
-				m.focus(m.field - 1)
+				m.move(-1)
 			case "left", "h":
 				m.profile = (m.profile + len(m.profiles) - 1) % len(m.profiles)
 			case "right", "l", "space":
 				m.profile = (m.profile + 1) % len(m.profiles)
 			}
 			return m, nil
+		case fieldWorktree:
+			switch msg.String() {
+			case "tab", "down":
+				m.move(1)
+			case "up":
+				m.move(-1)
+			case "left", "right", "h", "l", "space", "x":
+				m.worktree = !m.worktree
+			}
+			return m, nil
+		case fieldBase:
+			switch msg.String() {
+			case "tab", "down":
+				m.move(1)
+				return m, nil
+			case "up":
+				m.move(-1)
+				return m, nil
+			}
 		}
 	}
 	var cmd tea.Cmd
 	switch m.field {
 	case fieldName:
 		m.name, cmd = m.name.Update(msg)
+	case fieldBase:
+		m.baseRef, cmd = m.baseRef.Update(msg)
 	case fieldDir:
 		if m.pristine && m.replacePristine(msg) {
 			return m, nil
@@ -689,6 +827,9 @@ func (m *newModel) submit() tea.Cmd {
 	if len(m.profiles) > 0 {
 		p.Profile = m.profiles[m.profile]
 	}
+	if m.worktree && m.inRepo() {
+		p.Worktree, p.Base = true, strings.TrimSpace(m.baseRef.Value())
+	}
 	if m.trusted != nil {
 		// A claude.json we cannot read counts as untrusted: asking is safe.
 		if ok, err := m.trusted(dir); err != nil || !ok {
@@ -733,6 +874,8 @@ const (
 	rowList
 	rowProfile
 	rowSummary
+	rowWorktree
+	rowBase
 	rowBlank2
 	rowStatus
 	rowHints
@@ -768,8 +911,10 @@ func (m *newModel) View() tea.View {
 	if len(m.profiles) > 0 && m.summaries != nil {
 		summary, hasSummary = m.summaries[m.profiles[m.profile]], true
 	}
+	inRepo := m.inRepo()
 	keep := map[int]bool{rowTitle: true, rowBlank1: true, rowBlank2: true, rowStatus: true, rowHints: true,
-		rowSummary: hasSummary, rowProfile: len(m.profiles) > 0}
+		rowSummary: hasSummary, rowProfile: len(m.profiles) > 0,
+		rowWorktree: inRepo, rowBase: inRepo && m.worktree}
 	listN := min(len(m.list), maxListRows)
 	count := func() int {
 		n := 2 + listN // name and directory rows
@@ -841,6 +986,22 @@ func (m *newModel) View() tea.View {
 		add(rowProfile, label(fieldProfile, "Profile")+val)
 	}
 	add(rowSummary, strings.Repeat(" ", labelWidth)+st.muted.Render(summary))
+	baseY := -1
+	if keep[rowWorktree] {
+		val := st.muted.Render("[ ] off: run in the directory itself")
+		if m.worktree {
+			slug := m.worktreeSlug()
+			val = st.text.Render("[x] .adhoc/worktrees/" + slug + " on adhoc/" + slug)
+		}
+		if m.field == fieldWorktree {
+			val += st.key.Render("  space")
+		}
+		add(rowWorktree, label(fieldWorktree, "Worktree")+val)
+	}
+	if keep[rowBase] {
+		baseY = len(lines)
+		add(rowBase, label(fieldBase, "Base")+m.baseRef.View())
+	}
 	add(rowBlank2, "")
 	add(rowStatus, status)
 	add(rowHints, m.hints(inner))
@@ -857,6 +1018,10 @@ func (m *newModel) View() tea.View {
 			if c = m.dir.Cursor(); c != nil {
 				c.Y = dirY
 			}
+		case fieldBase:
+			if c = m.baseRef.Cursor(); c != nil && baseY >= 0 {
+				c.Y = baseY
+			}
 		}
 		if c != nil {
 			c.X += labelWidth
@@ -868,6 +1033,8 @@ func (m *newModel) View() tea.View {
 
 func (m *newModel) status() string {
 	switch {
+	case m.step == stepBusy && m.worktree && m.inRepo():
+		return m.st.muted.Render("creating the worktree and starting the session…")
 	case m.step == stepBusy:
 		return m.st.muted.Render("starting session…")
 	case m.err != "":
@@ -892,6 +1059,10 @@ func (m *newModel) hints(w int) string {
 		pairs = []string{"enter", "create", "tab", "complete", "ctrl+u", "clear", "esc", "cancel"}
 	case m.field == fieldProfile && len(m.profiles) > 1:
 		pairs = []string{"enter", "create", "← →", "profile", "esc", "cancel"}
+	case m.field == fieldWorktree:
+		pairs = []string{"enter", "create", "space", "isolated worktree on/off", "esc", "cancel"}
+	case m.field == fieldBase:
+		pairs = []string{"enter", "create", "type", "branch or commit (empty = HEAD)", "esc", "cancel"}
 	default:
 		pairs = []string{"enter", "create", "tab", "next", "esc", "cancel"}
 	}

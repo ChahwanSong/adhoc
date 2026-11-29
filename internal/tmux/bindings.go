@@ -30,6 +30,7 @@ func (a Action) Command(adhocBin string) string { return a.command(shellWord(adh
 const (
 	popupPalette = "-w 70% -h 60% -T ' commands '"
 	popupHelp    = "-w 80% -h 80% -T ' help '"
+	popupGit     = "-w 90% -h 85% -T ' git '"
 )
 
 // The new-session form is a fixed popupNewW x popupNewH where the client
@@ -85,6 +86,9 @@ func fixed(cmd string) func(string) string { return func(string) string { return
 //   - v0.5 M-a (orchestration toggle, spec §6.6(a)): Meta+A is in neither
 //     list above (Claude Code's readline set is Alt+B/F/D/Y; Ctrl+A, not
 //     Alt+A, is start of line), and Windows Terminal does not bind alt+a.
+//   - v0.6 M-g (git view, spec §6.11): Meta+G is in neither list above
+//     (Ctrl+G, not Alt+G, is Claude Code's external editor), and Windows
+//     Terminal does not bind alt+g.
 var actions = []Action{
 	{Name: "next", Keys: []string{"M-j"}, Desc: "next session", command: shell("nav next")},
 	{Name: "prev", Keys: []string{"M-k"}, Desc: "previous session", command: shell("nav prev")},
@@ -98,6 +102,11 @@ var actions = []Action{
 	// v0.5: like resume, it acts on the active tile's session in the grid.
 	{Name: "orchestrate", Keys: []string{"M-a"}, Desc: "orchestration on/off for the shown session (from its next prompt)",
 		command: shell(`orchestrate toggle "` + FocusedSessionFormat + `"`)},
+	// v0.6: the git view of the shown session. tmux 3.4 does not
+	// format-expand a popup's command, so `adhoc git --popup` asks tmux for
+	// FocusedSessionFormat itself (the active tile's session in the grid).
+	{Name: "git", Keys: []string{"M-g"}, Desc: "git status, diff, log, commit and push of the shown session",
+		command: popup(popupGit, "git --popup")},
 	// run-shell expands the format: in the grid window it names the
 	// active tile's session (a live pane's @adhoc_sid, or the exited
 	// session a tile stands in for), elsewhere "" (the shown session).
@@ -475,6 +484,7 @@ func actionNames() string {
 //	M-n/M-ㅜ popup form new  M-x/M-ㅌ popup palette  M-/ M-? popup help --popup
 //	M-w/M-ㅈ grid toggle     M-q/M-ㅂ detach-client  M-z/M-ㅋ zoom the shown pane
 //	M-a/M-ㅁ orchestrate toggle (shown session)
+//	M-g/M-ㅎ popup git --popup (shown session)
 //
 // adhocBin is single-quoted inside the commands, e.g.
 // "run-shell -b '<bin> nav next >/dev/null 2>&1 || true'" (the redirect

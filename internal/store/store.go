@@ -63,6 +63,12 @@ type Session struct {
 	// > 0 sets it, < 0 leaves claude's own default, 0 (a row from before
 	// v0.5) means "ask the current profile".
 	MaxSubagents int
+
+	// Worktree is the isolated git worktree adhoc created for the session
+	// (v0.6: <repo>/.adhoc/worktrees/<slug>; Cwd is inside it), and Branch
+	// its adhoc/<slug> branch; both "" for an ordinary session.
+	Worktree string
+	Branch   string
 }
 
 // Store is a handle on the adhoc database. It is safe for concurrent use;
@@ -113,6 +119,9 @@ var migrations = []string{
 	CREATE INDEX events_session_ts ON events (session_id, ts, id);`,
 	// v0.5: per-session concurrent subagent cap (profile max_subagents).
 	`ALTER TABLE sessions ADD COLUMN max_subagents INTEGER NOT NULL DEFAULT 0;`,
+	// v0.6: the session's isolated git worktree and its branch.
+	`ALTER TABLE sessions ADD COLUMN worktree TEXT NOT NULL DEFAULT '';
+	ALTER TABLE sessions ADD COLUMN branch TEXT NOT NULL DEFAULT '';`,
 }
 
 // sessionCols is the column order shared by insert, update and scan.
@@ -121,7 +130,7 @@ var sessionCols = []string{
 	"permission_mode", "orchestrate", "desired_state", "status",
 	"status_detail", "unread", "pinned", "sort_order", "pane_id", "window_id",
 	"claude_pid", "transcript_path", "launch_count", "created_at",
-	"updated_at", "last_active_at", "max_subagents",
+	"updated_at", "last_active_at", "max_subagents", "worktree", "branch",
 }
 
 var (
@@ -393,7 +402,7 @@ func sessionArgs(s *Session) []any {
 		s.PermissionMode, s.Orchestrate, s.DesiredState, s.Status,
 		s.StatusDetail, s.Unread, s.Pinned, s.SortOrder, s.PaneID, s.WindowID,
 		s.ClaudePID, s.TranscriptPath, s.LaunchCount, toMS(s.CreatedAt),
-		toMS(s.UpdatedAt), toMS(s.LastActiveAt), s.MaxSubagents,
+		toMS(s.UpdatedAt), toMS(s.LastActiveAt), s.MaxSubagents, s.Worktree, s.Branch,
 	}
 }
 
@@ -409,7 +418,7 @@ func scanSession(r scanner) (*Session, error) {
 		&s.PermissionMode, &s.Orchestrate, &s.DesiredState, &s.Status,
 		&s.StatusDetail, &s.Unread, &s.Pinned, &s.SortOrder, &s.PaneID, &s.WindowID,
 		&s.ClaudePID, &s.TranscriptPath, &s.LaunchCount, &created,
-		&updated, &lastActive, &s.MaxSubagents,
+		&updated, &lastActive, &s.MaxSubagents, &s.Worktree, &s.Branch,
 	)
 	if err != nil {
 		return nil, err

@@ -35,7 +35,7 @@ const (
 	MethodSessionPrev      = "session.prev"      // no params
 	MethodSessionJump      = "session.jump"      // params: JumpParams
 	MethodSessionAttention = "session.attention" // show next needs_input / unread done session; no-op if none
-	MethodSessionKill      = "session.kill"      // params: IDParams
+	MethodSessionKill      = "session.kill"      // params: IDParams; result: KillResult (v0.6; null before)
 	MethodSessionResume    = "session.resume"    // params: IDParams; empty ID = shown session
 	MethodSessionRename    = "session.rename"    // params: RenameParams
 	MethodUIFocus          = "ui.focus"          // params: FocusParams
@@ -79,7 +79,32 @@ const (
 	// flag (persisted; takes effect from the next prompt); params
 	// OrchestrateParams, result OrchestrateResult.
 	MethodSessionOrchestrate = "session.orchestrate"
+
+	// v0.6 methods.
+
+	// MethodGitRefresh asks the git poller to re-check the badges of a
+	// directory soon (the git popup sends it after a commit, a push or
+	// tig/lazygit, and when it closes); params GitRefreshParams, result
+	// null. The daemon answers without waiting for d.mu.
+	MethodGitRefresh = "git.refresh"
 )
+
+// GitRefreshParams are the git.refresh parameters: the session cwd whose
+// badge to refresh and, when known, the top of its work tree (every
+// session directory inside Repo is refreshed too).
+type GitRefreshParams struct {
+	Cwd  string `json:"cwd"`
+	Repo string `json:"repo,omitempty"`
+}
+
+// KillResult is the session.kill result (v0.6): the session's isolated
+// worktree and branch, which the daemon leaves in place ("" for an
+// ordinary session). The caller removes the worktree (gitx.RemoveWorktree)
+// when the user chose to, after claude has stopped.
+type KillResult struct {
+	Worktree string `json:"worktree,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+}
 
 // ContextTimeout bounds the session.context round trip of a sync hook,
 // dial included: past it the hook adds no context and claude goes on
@@ -211,6 +236,41 @@ type SessionView struct {
 	// running subagents, oldest first, then those finished within the last
 	// minute (at most five), newest first. Omitted when empty.
 	Agents []AgentView `json:"agents,omitempty"`
+	// Git is the git state of the session's cwd (v0.6): nil when the cwd
+	// is not in a git work tree or has not been checked yet.
+	Git *GitView `json:"git,omitempty"`
+	// Worktree is the session's isolated git worktree (v0.6; "" for an
+	// ordinary session) and Branch its adhoc/<slug> branch.
+	Worktree string `json:"worktree,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+}
+
+// GitView is the git badge of a session (v0.6), polled by the daemon (the
+// shown session every 5 s, the others every 30 s, and about a second after
+// a tool call that may change files).
+type GitView struct {
+	// Branch is the checked-out branch, or the abbreviated HEAD commit when
+	// Detached. It may be "" only when Stale (the first check failed).
+	Branch   string `json:"branch,omitempty"`
+	Detached bool   `json:"detached,omitempty"`
+	// Dirty: anything not committed (staged, unstaged, untracked or
+	// conflicted entries).
+	Dirty bool `json:"dirty,omitempty"`
+	// Conflicts counts unmerged entries (a merge or rebase stopped).
+	Conflicts int `json:"conflicts,omitempty"`
+	// Ahead and Behind count commits relative to the upstream branch (0
+	// without one).
+	Ahead  int `json:"ahead,omitempty"`
+	Behind int `json:"behind,omitempty"`
+	// Gone: the branch's upstream no longer exists on the remote (as of
+	// the last fetch).
+	Gone bool `json:"gone,omitempty"`
+	// Unpublished counts, for a branch without an upstream, the commits on
+	// no remote branch (an adhoc/<slug> branch before its first push).
+	Unpublished int `json:"unpublished,omitempty"`
+	// Stale: the last check failed (timed out, or git reported an error),
+	// so the other fields are from an earlier check, if any.
+	Stale bool `json:"stale,omitempty"`
 }
 
 // AgentView states.
@@ -266,12 +326,26 @@ type NewParams struct {
 	Cwd     string `json:"cwd"`
 	Profile string `json:"profile,omitempty"`
 	Trust   bool   `json:"trust,omitempty"`
+	// Worktree (v0.6) starts the session in a new isolated git worktree of
+	// the repository containing Cwd (<repo>/.adhoc/worktrees/<slug> on
+	// branch adhoc/<slug>, slug from Name), created from Base ("" = the
+	// repository's HEAD).
+	Worktree bool   `json:"worktree,omitempty"`
+	Base     string `json:"base,omitempty"`
 }
 
-// NewResult is the session.new result.
+// NewResult is the session.new result; Worktree and Branch are set when
+// the session got a worktree (v0.6).
 type NewResult struct {
-	ID string `json:"id"`
+	ID       string `json:"id"`
+	Worktree string `json:"worktree,omitempty"`
+	Branch   string `json:"branch,omitempty"`
 }
+
+// NewWorktreeTimeout is how long a client waits for a session.new with
+// Worktree: creating the worktree checks out the whole tree, which takes a
+// while in a big repository.
+const NewWorktreeTimeout = 3 * time.Minute
 
 // IDParams select one session. The daemon resolves ID as an exact session
 // id, then an exact name, then an unambiguous id prefix of at least 4

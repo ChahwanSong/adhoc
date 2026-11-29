@@ -1,9 +1,9 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -21,6 +21,7 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/config"
 	"github.com/ChahwanSong/adhoc/internal/daemon"
+	"github.com/ChahwanSong/adhoc/internal/gitx"
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/ui/form"
@@ -113,7 +114,7 @@ func (a *app) cmdPlaceholder(args []string) error {
 // cmdForm runs a popup form inside tmux display-popup.
 func (a *app) cmdForm(args []string) error {
 	if len(args) == 0 {
-		return usagef("form: want new|rename <id>|confirm <title>")
+		return usagef("form: want new|rename <id>|kill <id>|confirm <title>")
 	}
 	p, err := a.paths()
 	if err != nil {
@@ -143,6 +144,20 @@ func (a *app) cmdForm(args []string) error {
 		}
 		useTheme()
 		return form.RunRename(p.CtlSocket, v.ID, v.Name)
+	case "kill":
+		if len(args) != 2 {
+			return usagef("form kill: want <id>")
+		}
+		var snap rpc.Snapshot
+		if err := callAt(p, rpc.MethodStateGet, nil, &snap); err != nil {
+			return err
+		}
+		v, ok := findSession(snap, args[1])
+		if !ok {
+			return fmt.Errorf("no session %q", args[1])
+		}
+		useTheme()
+		return form.RunKill(p.CtlSocket, form.KillTarget{ID: v.ID, Name: v.Name, Worktree: v.Worktree, Branch: v.Branch})
 	case "confirm":
 		if len(args) != 2 {
 			return usagef("form confirm: want <title>")
@@ -322,12 +337,17 @@ func (a *app) cmdNew(args []string) error {
 	cwd := fs.String("cwd", "", "working directory (default: current directory)")
 	profile := fs.String("profile", "", "profile name")
 	trust := fs.Bool("trust", false, "trust the directory")
+	worktree := fs.Bool("worktree", false, "start the session in a new isolated git worktree of the directory's repository")
+	base := fs.String("base", "", "with --worktree: the commit or branch the worktree starts from (default HEAD)")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 0 {
 		return usagef("new: unexpected argument %q", pos[0])
+	}
+	if *base != "" && !*worktree {
+		return usagef("new: --base needs --worktree")
 	}
 	dir := *cwd
 	if dir == "" {
@@ -341,11 +361,23 @@ func (a *app) cmdNew(args []string) error {
 	if *name == "" {
 		*name = filepath.Base(dir)
 	}
+	p, err := a.paths()
+	if err != nil {
+		return err
+	}
+	timeout := callTimeout
+	if *worktree {
+		timeout = rpc.NewWorktreeTimeout
+	}
 	var res rpc.NewResult
-	if err := a.call(rpc.MethodSessionNew, rpc.NewParams{Name: *name, Cwd: dir, Profile: *profile, Trust: *trust}, &res); err != nil {
+	params := rpc.NewParams{Name: *name, Cwd: dir, Profile: *profile, Trust: *trust, Worktree: *worktree, Base: *base}
+	if err := callAtTimeout(p, rpc.MethodSessionNew, params, &res, timeout); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.stdout, res.ID)
+	if res.Worktree != "" {
+		fmt.Fprintf(a.stderr, "worktree %s (branch %s)\n", oneLine(res.Worktree), oneLine(res.Branch))
+	}
 	return nil
 }
 
@@ -356,10 +388,29 @@ func (a *app) cmdIDMethod(cmd, method string, args []string) error {
 	return a.call(method, rpc.IDParams{ID: args[0]}, nil)
 }
 
+// Worktree choices of `adhoc kill --worktree`.
+const (
+	wtKeep   = "keep"   // leave the worktree (default)
+	wtRemove = "remove" // remove it only if nothing would be lost
+	wtForce  = "force"  // remove it whatever it holds (typed confirmation)
+)
+
+// deleteWord is what the user types to confirm deleting a worktree.
+const deleteWord = "delete"
+
+// cmdKill is `kill <id|name> [--yes] [--worktree keep|remove|force]
+// [--confirm delete]`. A worktree session's worktree is kept unless
+// --worktree says otherwise; it is removed only after claude stopped.
+// remove refuses when anything would be lost (and, on a terminal, offers
+// the forced removal after typing "delete"); force asks for "delete" on a
+// terminal and needs --confirm delete elsewhere. The branch is always
+// kept.
 func (a *app) cmdKill(args []string) error {
 	fs := flag.NewFlagSet("kill", flag.ContinueOnError)
 	yes := fs.Bool("yes", false, "do not ask for confirmation")
 	fs.BoolVar(yes, "y", false, "do not ask for confirmation")
+	wtMode := fs.String("worktree", "", "worktree session: keep (default), remove (only if nothing would be lost) or force")
+	confirm := fs.String("confirm", "", `with --worktree force without a terminal: must be "delete"`)
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
@@ -367,17 +418,106 @@ func (a *app) cmdKill(args []string) error {
 	if len(pos) != 1 {
 		return usagef("kill: want <id|name>")
 	}
-	if !*yes {
-		if !a.interactive {
-			return usagef("kill: refusing without --yes (stdin is not a terminal)")
+	switch *wtMode {
+	case "", wtKeep, wtRemove, wtForce:
+	default:
+		return usagef("kill: --worktree wants keep, remove or force")
+	}
+	confirmed := *wtMode == wtForce && *confirm == deleteWord
+	switch {
+	case *confirm != "" && *confirm != deleteWord:
+		return usagef(`kill: --confirm wants "delete"`)
+	case *wtMode == wtForce && !confirmed && !a.interactive:
+		return usagef("kill: --worktree force deletes everything in the worktree; add --confirm delete (stdin is not a terminal)")
+	case !*yes && !confirmed && !a.interactive:
+		return usagef("kill: refusing without --yes (stdin is not a terminal)")
+	}
+	if *wtMode == wtForce && !confirmed {
+		// Ask with the worktree's path; a session without one only gets
+		// the usual question.
+		p, err := a.paths()
+		if err != nil {
+			return err
 		}
+		var snap rpc.Snapshot
+		if err := callAt(p, rpc.MethodStateGet, nil, &snap); err != nil {
+			return err
+		}
+		if v, ok := findSession(snap, pos[0]); ok && v.Worktree != "" {
+			fmt.Fprintf(a.stdout, "This stops %s and deletes its worktree %s with everything in it\n(uncommitted, untracked and ignored files; branch %s is kept).\nType %s to confirm: ",
+				oneLine(v.Name), oneLine(v.Worktree), oneLine(v.Branch), deleteWord)
+			if !a.readWord(deleteWord) {
+				return exitError(1)
+			}
+			confirmed = true
+		}
+	}
+	if !*yes && !confirmed {
 		fmt.Fprintf(a.stdout, "Kill session %s? [y/N] ", pos[0])
-		line, _ := bufio.NewReader(a.stdin).ReadString('\n')
-		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
+		if ans := strings.ToLower(strings.TrimSpace(a.readLine())); ans != "y" && ans != "yes" {
 			return exitError(1)
 		}
 	}
-	return a.call(rpc.MethodSessionKill, rpc.IDParams{ID: pos[0]}, nil)
+	var kr rpc.KillResult
+	if err := a.call(rpc.MethodSessionKill, rpc.IDParams{ID: pos[0]}, &kr); err != nil {
+		return err
+	}
+	if kr.Worktree == "" {
+		return nil
+	}
+	switch *wtMode {
+	case wtRemove:
+		return a.removeWorktree(kr, false, true)
+	case wtForce:
+		return a.removeWorktree(kr, true, false)
+	}
+	fmt.Fprintf(a.stdout, "worktree kept: %s (branch %s); remove it with 'git worktree remove %s'\n",
+		oneLine(kr.Worktree), oneLine(kr.Branch), shellArg(kr.Worktree))
+	return nil
+}
+
+// removeWorktree removes a killed session's worktree. A refused safe
+// removal prints what would be lost and, when offer is set and stdin is a
+// terminal, removes it anyway after the user types "delete".
+func (a *app) removeWorktree(kr rpc.KillResult, force, offer bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), gitx.LongTimeout+30*time.Second)
+	defer cancel()
+	res, err := gitx.RemoveWorktree(ctx, kr.Worktree, force)
+	var ue *gitx.UnsafeRemoveError
+	if errors.As(err, &ue) && offer && a.interactive {
+		a.printClean(ue.Error())
+		fmt.Fprintf(a.stdout, "The session is stopped. Type %s to remove the worktree anyway, anything else keeps it: ", deleteWord)
+		if !a.readWord(deleteWord) {
+			fmt.Fprintf(a.stdout, "worktree kept: %s\n", oneLine(kr.Worktree))
+			return exitError(1)
+		}
+		res, err = gitx.RemoveWorktree(ctx, kr.Worktree, true)
+	}
+	if err != nil {
+		return fmt.Errorf("session stopped, worktree kept: %w", err)
+	}
+	branch := res.Branch
+	if branch == "" {
+		branch = kr.Branch
+	}
+	fmt.Fprintf(a.stdout, "worktree removed: %s (branch %s kept)\n", oneLine(kr.Worktree), oneLine(branch))
+	if res.KeptRef != "" {
+		fmt.Fprintf(a.stdout, "its detached HEAD is kept as %s\n", oneLine(res.KeptRef))
+	}
+	return nil
+}
+
+// readWord reads one line from stdin and reports whether it is word.
+func (a *app) readWord(word string) bool {
+	return strings.TrimSpace(a.readLine()) == word
+}
+
+// shellArg quotes s for a shell command line shown to the user.
+func shellArg(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./=:@%+,") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(oneLine(s), "'", `'\''`) + "'"
 }
 
 func (a *app) cmdResume(args []string) error {
@@ -483,7 +623,7 @@ func writeTable(a *app, snap rpc.Snapshot) {
 		fmt.Fprintln(a.stdout, "no sessions (create one with M-n or 'adhoc new')")
 		return
 	}
-	rows := [][]string{{"", "#", "ID", "NAME", "STATE", "DETAIL", "CWD"}}
+	rows := [][]string{{"", "#", "ID", "NAME", "STATE", "DETAIL", "GIT", "CWD"}}
 	for _, v := range snap.Sessions {
 		mark := ""
 		if v.ID == snap.Shown {
@@ -493,9 +633,39 @@ func writeTable(a *app, snap rpc.Snapshot) {
 		if v.Unread {
 			state += "*"
 		}
-		rows = append(rows, []string{mark, strconv.Itoa(v.Index), v.Short, v.Name, state, v.Detail, v.Cwd})
+		rows = append(rows, []string{mark, strconv.Itoa(v.Index), v.Short, v.Name, state, v.Detail, gitBrief(v.Git), v.Cwd})
 	}
 	writeColumns(a.stdout, rows, 2)
+}
+
+// gitBrief is a session's git badge for the list: "main*↑2↓1",
+// "(1a2b3c4)" detached, "!" for conflicts, "?" when stale, "-" without one.
+func gitBrief(g *rpc.GitView) string {
+	if g == nil {
+		return "-"
+	}
+	b := oneLine(g.Branch)
+	if g.Detached {
+		b = "(" + b + ")"
+	}
+	switch {
+	case g.Conflicts > 0:
+		b += "!"
+	case g.Dirty:
+		b += "*"
+	}
+	if g.Ahead > 0 {
+		b += "↑" + strconv.Itoa(g.Ahead)
+	} else if g.Unpublished > 0 {
+		b += "↑" + strconv.Itoa(g.Unpublished)
+	}
+	if g.Behind > 0 {
+		b += "↓" + strconv.Itoa(g.Behind)
+	}
+	if g.Stale {
+		b += "?"
+	}
+	return b
 }
 
 // writeColumns prints rows as left-aligned columns separated by at least

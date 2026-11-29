@@ -157,6 +157,8 @@ func TestMigrateFromV1(t *testing.T) {
 	// Roll the schema back to v0.1.
 	for _, q := range []string{
 		"ALTER TABLE sessions DROP COLUMN max_subagents",
+		"ALTER TABLE sessions DROP COLUMN worktree",
+		"ALTER TABLE sessions DROP COLUMN branch",
 		"DROP TABLE events",
 		"UPDATE schema_version SET version = 1",
 	} {

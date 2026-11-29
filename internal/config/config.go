@@ -53,6 +53,7 @@ type Config struct {
 	Notify        NotifyConfig        `toml:"notify"`
 	Env           EnvConfig           `toml:"env"`
 	Orchestration OrchestrationConfig `toml:"orchestration"`
+	Git           GitConfig           `toml:"git"`
 	// Keys overrides global key bindings: action name (lower case, e.g.
 	// "next", "palette", "jump1") -> tmux key names separated by spaces
 	// ("M-l", "M-/ M-?"; "" or "none" unbinds). In the file a value may
@@ -109,6 +110,33 @@ type OrchestrationConfig struct {
 	// MaxParallel is the most Agent calls the protocol allows in one
 	// message ({{max_parallel}}); Load turns <= 0 into DefaultMaxParallel.
 	MaxParallel int `toml:"max_parallel"`
+}
+
+// GitConfig configures the git popup (v0.6, spec §6.11).
+type GitConfig struct {
+	// Remote is the push remote used when git's own configuration names
+	// none for the branch (branch.<b>.pushRemote, remote.pushDefault and
+	// branch.<b>.remote come first). "" = the only remote, else origin.
+	Remote string `toml:"remote"`
+	// Remotes overrides Remote per repository: work tree path ("~/"
+	// allowed) -> remote. The longest path containing the session's work
+	// tree wins, so a repository's entry also covers its adhoc worktrees
+	// (under <repo>/.adhoc/worktrees).
+	Remotes map[string]string `toml:"remotes"`
+}
+
+// RemoteFor is the configured push remote for the work tree at repo
+// ("" = none configured).
+func (g GitConfig) RemoteFor(repo string) string {
+	best, bestLen := g.Remote, -1
+	repo = filepath.Clean(repo)
+	for dir, remote := range g.Remotes {
+		dir = resolvePath(dir, "/")
+		if (repo == dir || strings.HasPrefix(repo, dir+"/") || dir == "/") && len(dir) > bestLen {
+			best, bestLen = remote, len(dir)
+		}
+	}
+	return strings.TrimSpace(best)
 }
 
 // ClaudeConfig configures how claude is launched.
@@ -175,6 +203,7 @@ type fileConfig struct {
 	Notify        NotifyConfig              `toml:"notify"`
 	Env           EnvConfig                 `toml:"env"`
 	Orchestration OrchestrationConfig       `toml:"orchestration"`
+	Git           GitConfig                 `toml:"git"`
 	Keys          map[string]any            `toml:"keys"`
 }
 
@@ -198,6 +227,7 @@ func Load(path string) (Config, error) {
 	}
 	cfg.Claude, cfg.UI, cfg.Notify, cfg.Env = fc.Claude, fc.UI, fc.Notify, fc.Env
 	cfg.Orchestration = fc.Orchestration
+	cfg.Git = fc.Git
 	cfg.Orchestration.ProtocolFile = resolvePath(cfg.Orchestration.ProtocolFile, filepath.Dir(path))
 	for name, prim := range fc.Profiles {
 		p := cfg.Profiles[name]

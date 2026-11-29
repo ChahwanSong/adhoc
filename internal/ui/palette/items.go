@@ -94,7 +94,8 @@ func DefaultEnv(sock string) Env {
 //   - Actions: New session, then for the shown session (the active tile's
 //     while the grid is up, env.Focused) Resume (when it is not running),
 //     Rename, Kill (confirmed), Pin/Unpin, Move up/down, Toggle
-//     orchestration, Events and Zoom; Grid (while a session runs or the
+//     orchestration, Events, Git: status/diff/commit/push (the git view)
+//     and Zoom; Grid (while a session runs or the
 //     grid is up), Theme: <each>, Doctor, Help and Detach.
 //   - Directories: distinct session directories, most recently active
 //     first, then env.Dirs; Enter opens the new-session form there.
@@ -156,7 +157,13 @@ func Items(s rpc.Snapshot, env Env) []Item {
 		if env.Rename != nil {
 			action("Rename session", name, "", func() error { return env.Rename(v.ID, v.Name) })
 		}
-		if env.Call != nil && env.Confirm != nil {
+		if v.Worktree != "" && env.Exec != nil {
+			// A worktree session: the kill form asks what to do with the
+			// worktree (keep, remove if safe, delete after typing "delete").
+			action("Kill session", name+sep+"and keep or remove its worktree", "", func() error {
+				return env.Exec(false, "form", "kill", v.ID)
+			})
+		} else if env.Call != nil && env.Confirm != nil {
 			action("Kill session", name, "", func() error {
 				yes, err := env.Confirm("Kill " + name + "?")
 				if err != nil || !yes {
@@ -183,6 +190,17 @@ func Items(s rpc.Snapshot, env Env) []Item {
 		}
 		if env.Events != nil {
 			action("Session events", name, "", func() error { return env.Events(v.ID, v.Name) })
+		}
+		if env.Exec != nil {
+			// The git view (`adhoc git --popup`) on the palette's terminal.
+			for _, g := range []struct{ title, verb, sub, key string }{
+				{"Git: status", "status", "branch and changed files", key("git")},
+				{"Git: diff", "diff", "staged and unstaged changes", ""},
+				{"Git: commit", "commit", "write or suggest a message, confirm, commit", ""},
+				{"Git: push", "push", "push the branch (asks first, never forced)", ""},
+			} {
+				action(g.title, name+sep+g.sub, g.key, func() error { return env.Exec(false, "git", "--popup", g.verb, v.ID) })
+			}
 		}
 		if env.Tmux != nil {
 			// The zoom key's target: the active tile in the grid, else the

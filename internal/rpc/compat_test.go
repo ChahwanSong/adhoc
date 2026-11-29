@@ -16,7 +16,7 @@ func TestSessionViewJSONBackwardCompatible(t *testing.T) {
 	if err := json.Unmarshal([]byte(v01), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Tool != "" || got.Subagents != 0 || got.LastMessage != "" || got.Attention {
+	if got.Tool != "" || got.Subagents != 0 || got.LastMessage != "" || got.Attention || got.Git != nil {
 		t.Errorf("v0.1 JSON decoded with v0.2 fields set: %+v", got)
 	}
 
@@ -24,7 +24,7 @@ func TestSessionViewJSONBackwardCompatible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{`"tool"`, `"subagents"`, `"lastMessage"`, `"attention"`, `"orchestrate"`, `"agents"`} {
+	for _, k := range []string{`"tool"`, `"subagents"`, `"lastMessage"`, `"attention"`, `"orchestrate"`, `"agents"`, `"git"`} {
 		if strings.Contains(string(b), k) {
 			t.Errorf("empty %s not omitted: %s", k, b)
 		}
@@ -34,7 +34,8 @@ func TestSessionViewJSONBackwardCompatible(t *testing.T) {
 		Agents: []AgentView{
 			{ID: "a1", Type: "adhoc:implementer", State: AgentRunning, Since: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)},
 			{ID: "a2", Type: "adhoc:reviewer", State: AgentDone, Since: time.Date(2026, 11, 29, 10, 1, 0, 0, time.UTC), Summary: "통과"},
-		}}
+		},
+		Git: &GitView{Branch: "feat/한글", Dirty: true, Conflicts: 1, Ahead: 2, Behind: 3, Stale: true}}
 	b, err = json.Marshal(full)
 	if err != nil {
 		t.Fatal(err)

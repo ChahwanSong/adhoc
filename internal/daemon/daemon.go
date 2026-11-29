@@ -12,14 +12,16 @@
 // trust auto-answer), notify.go (commit of status changes, notifications,
 // border labels), ux.go (pin, reorder, theme switch), grid.go (grid view),
 // orchestrate.go (session.context for the sync hooks, the orchestrate
-// flag, the subagent cap in the launch environment).
+// flag, the subagent cap in the launch environment), git.go (the git
+// poller behind the branch badges).
 //
 // Concurrency: d.mu serialises every tmux mutation and all in-memory state;
 // RPC handlers, the status loop, the hook ingest worker and the screen
 // poller hold it for the whole operation, so tmux never sees interleaved
 // swap chains. hook.ingest itself only queues the event, and notifications
 // are delivered by their own goroutine outside d.mu. Subscribers are
-// guarded by d.subMu, which is always taken after d.mu.
+// guarded by d.subMu, which is always taken after d.mu. The git poller runs
+// git outside d.mu under its own lock (taken after d.mu, never before).
 package daemon
 
 import (
@@ -149,6 +151,10 @@ type Daemon struct {
 	ctxIx     atomic.Pointer[ctxIndex]
 	ctxMu     sync.Mutex
 	injected  map[string]string
+
+	// git polls the git state of the sessions' cwds (git.go); it never
+	// takes d.mu.
+	git *gitPoller
 }
 
 // session is the in-memory view of one non-archived store row.
@@ -232,6 +238,7 @@ func New(p paths.Paths, cfg config.Config, version string, adhocBin string) (*Da
 		subs:            map[int]chan rpc.Snapshot{},
 		injected:        map[string]string{},
 	}
+	d.git = newGitPoller(d.kickTick, d.log.Printf)
 	d.loadProtocol()
 	return d, nil
 }
@@ -278,6 +285,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	wg.Go(func() { d.ingestLoop(ctx) })
 	wg.Go(func() { d.screenLoop(ctx) })
 	wg.Go(func() { d.notifyLoop(ctx) })
+	wg.Go(func() { d.git.run(ctx) })
 	wg.Go(func() {
 		if _, err := d.restore(ctx); err != nil && ctx.Err() == nil {
 			d.log.Printf("restore: %v", err)
@@ -547,8 +555,28 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 			stop(nil)
 		}
 		return nil, nil
+	case rpc.MethodGitRefresh:
+		p, err := decode[rpc.GitRefreshParams](params)
+		if err != nil {
+			return nil, err
+		}
+		if d.git != nil {
+			d.git.refreshUnder(time.Now(), p.Cwd, p.Repo)
+		}
+		return nil, nil
+	case rpc.MethodSessionNew:
+		p, err := decode[rpc.NewParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.newSessionRPC(ctx, p)
 	}
+	return d.locked(ctx, func() (any, error) { return d.handleLocked(ctx, method, params) })
+}
 
+// locked runs fn as an RPC handler: under d.mu, once the daemon is ready,
+// after refreshing the panes and followed by a publish.
+func (d *Daemon) locked(ctx context.Context, fn func() (any, error)) (any, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.ready {
@@ -558,14 +586,12 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 		return nil, err
 	}
 	defer d.publishLocked(ctx)
+	return fn()
+}
 
+// handleLocked handles the methods that run under d.mu (see locked).
+func (d *Daemon) handleLocked(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	switch method {
-	case rpc.MethodSessionNew:
-		p, err := decode[rpc.NewParams](params)
-		if err != nil {
-			return nil, err
-		}
-		return d.newSession(ctx, p)
 	case rpc.MethodSessionShow:
 		p, err := decode[rpc.IDParams](params)
 		if err != nil {
@@ -593,7 +619,7 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 		if err != nil {
 			return nil, err
 		}
-		return nil, d.kill(ctx, p.ID)
+		return d.kill(ctx, p.ID)
 	case rpc.MethodSessionResume:
 		p, err := decode[rpc.IDParams](params)
 		if err != nil {
@@ -702,6 +728,9 @@ func (d *Daemon) snapshot() rpc.Snapshot {
 // if anything changed, pushes it to every subscriber (latest wins for slow
 // readers). Callers hold d.mu.
 func (d *Daemon) publishLocked(ctx context.Context) {
+	if d.git != nil {
+		d.git.track(time.Now(), d.gitTargets())
+	}
 	snap := d.buildSnapshot()
 	d.publishCtxIndex()
 	d.syncGlobals(ctx, snap)
@@ -760,6 +789,9 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 			Attention:   s.info.Attention(),
 			Orchestrate: s.rec.Orchestrate,
 			Agents:      agentViews(s.info, now),
+			Git:         d.gitView(s),
+			Worktree:    s.rec.Worktree,
+			Branch:      s.rec.Branch,
 		})
 		infos = append(infos, s.info)
 	}

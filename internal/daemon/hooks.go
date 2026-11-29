@@ -380,6 +380,15 @@ func (d *Daemon) ingestLocked(ctx context.Context, ev hook.Event) {
 		}
 		return
 	}
+	if d.git != nil && gitRefreshEvent(ev) {
+		// Also for a claude running inside the session (dropped below):
+		// its edits change the same files.
+		cause := causeEdit
+		if ev.ToolName == "Bash" {
+			cause = causeShell // it may have run git init or git clone
+		}
+		d.git.request(time.Now(), s.rec.Cwd, cause)
+	}
 	if !d.fromOwnClaude(s, ev, how) {
 		d.foreign++
 		if d.foreign == 1 || d.foreign%100 == 0 {

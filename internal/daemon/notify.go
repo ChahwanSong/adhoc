@@ -263,15 +263,22 @@ func orDefault(s, def string) string {
 	return s
 }
 
-// label is the border label of s in two parts, the name and the rest
-// (" · <state>[ · ↯n]"), with '#' doubled (pane-border-format interprets
-// "#[...]" in the expanded value). The border cuts only the name to fit.
+// label is the border label of s in two parts, the name with its git
+// branch ("<name>[ · ⎇ main* ↑1]") and the rest (" · <state>[ · ↯n]"),
+// with '#' doubled (pane-border-format interprets "#[...]" in the expanded
+// value). The border cuts only the first part to fit, branch first. The
+// branch is not in the rest: the border colours the label by matching
+// state words there, which a branch named "fix-error" would match.
 func (d *Daemon) label(s *session) (name, rest string) {
 	rest = " · " + strings.ReplaceAll(string(s.info.State), "_", " ")
 	if n := len(s.info.Subagents); n > 0 {
 		rest += fmt.Sprintf(" · %s%d", d.icons.Subagent, n)
 	}
-	return tmux.FormatLiteral(oneLine(s.rec.Name)), tmux.FormatLiteral(rest)
+	name = oneLine(s.rec.Name)
+	if b := gitLabel(d.icons, d.gitView(s)); b != "" {
+		name += " · " + b
+	}
+	return tmux.FormatLiteral(name), tmux.FormatLiteral(rest)
 }
 
 // syncLabels sets @adhoc_label and @adhoc_label_state on every live
