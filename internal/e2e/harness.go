@@ -81,7 +81,8 @@ type Harness struct {
 	OuterPane   string // the pane running the launcher / tmux client
 
 	launchEnv []string
-	config    string // extra config.toml text (WithConfig)
+	env       []string // WithEnv: launcher and CLI
+	config    string   // extra config.toml text (WithConfig)
 	keepTMUX  bool
 	claudeBin string // ADHOC_CLAUDE (default: the fakeclaude build)
 }
@@ -92,6 +93,28 @@ type Option func(*Harness)
 // WithLaunchEnv adds KEY=VALUE entries to the launcher's environment.
 func WithLaunchEnv(kv ...string) Option {
 	return func(h *Harness) { h.launchEnv = append(h.launchEnv, kv...) }
+}
+
+// WithEnv adds KEY=VALUE entries to the environment of the launcher and of
+// every CLI call (Env), e.g. the inventory overrides ADHOC_SSH_CONFIG and
+// ADHOC_HOSTS, which the launcher copies into the tmux server.
+func WithEnv(kv ...string) Option {
+	return func(h *Harness) { h.env = append(h.env, kv...) }
+}
+
+// ShortRoot puts the harness under a fresh short directory in /tmp
+// (removed at cleanup), so that <ADHOC_HOME>/run is short enough for ssh
+// ControlMaster sockets (remote.ControlDirUsable); t.TempDir() embeds the
+// test name and can be too long.
+func ShortRoot() Option {
+	return func(h *Harness) {
+		dir, err := os.MkdirTemp("/tmp", "ah-")
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		h.t.Cleanup(func() { os.RemoveAll(dir) })
+		h.Root = dir
+	}
 }
 
 // WithConfig appends TOML text (whole tables, e.g. "[claude]\n...") to the
@@ -127,16 +150,9 @@ func New(t *testing.T, opts ...Option) *Harness {
 	if adhocBin == "" {
 		t.Fatal("e2e: Build was not called (TestMain)")
 	}
-	root := testutil.ShortTempDir(t)
 	id := randHex(t)
 	h := &Harness{
 		t:           t,
-		Root:        root,
-		Home:        filepath.Join(root, "home"),
-		AdhocHome:   filepath.Join(root, "ah"),
-		ClaudeHome:  filepath.Join(root, "claude"),
-		Work:        filepath.Join(root, "work"),
-		FakeLog:     filepath.Join(root, "fakeclaude.log"),
 		Socket:      "adhoc-e2e-" + id,
 		OuterSocket: "adhoc-e2e-" + id + "-outer",
 		claudeBin:   fakeBin,
@@ -144,6 +160,16 @@ func New(t *testing.T, opts ...Option) *Harness {
 	for _, o := range opts {
 		o(h)
 	}
+	root := h.Root
+	if root == "" {
+		root = testutil.ShortTempDir(t)
+	}
+	h.Root = root
+	h.Home = filepath.Join(root, "home")
+	h.AdhocHome = filepath.Join(root, "ah")
+	h.ClaudeHome = filepath.Join(root, "claude")
+	h.Work = filepath.Join(root, "work")
+	h.FakeLog = filepath.Join(root, "fakeclaude.log")
 	for _, d := range []string{h.Home, filepath.Join(h.AdhocHome, "config"), h.ClaudeHome, h.Work} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -190,7 +216,7 @@ func (h *Harness) writeFile(path, body string) {
 
 // Env is the environment adhoc runs with (launcher and CLI calls).
 func (h *Harness) Env() []string {
-	return []string{
+	return append([]string{
 		"HOME=" + h.Home,
 		"PATH=" + os.Getenv("PATH"),
 		"LANG=C.UTF-8",
@@ -199,8 +225,11 @@ func (h *Harness) Env() []string {
 		"ADHOC_CLAUDE=" + h.claudeBin,
 		"ADHOC_CLAUDE_HOME=" + h.ClaudeHome,
 		"FAKECLAUDE_LOG=" + h.FakeLog,
-	}
+	}, h.env...)
 }
+
+// AdhocBin is the adhoc binary built by Build.
+func AdhocBin() string { return adhocBin }
 
 // launchCommand is the outer pane's shell command: the launcher with the
 // harness environment.

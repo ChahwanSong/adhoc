@@ -165,7 +165,7 @@ func TestDefaultBindings(t *testing.T) {
 		got[b.Key] = b.Command
 	}
 	pairs := map[string]string{"j": "ㅓ", "k": "ㅏ", "u": "ㅕ", "s": "ㄴ", "n": "ㅜ", "r": "ㄱ", "q": "ㅂ", "z": "ㅋ",
-		"x": "ㅌ", "w": "ㅈ", "a": "ㅁ", "g": "ㅎ"}
+		"x": "ㅌ", "w": "ㅈ", "a": "ㅁ", "g": "ㅎ", "h": "ㅗ"}
 	want := []string{"M-/", "M-?"}
 	for l, h := range pairs {
 		want = append(want, "M-"+l, "M-"+h)

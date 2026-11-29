@@ -863,7 +863,8 @@ func TestLoadHooks(t *testing.T) {
 
 // TestLoadsAdhocPlugin checks that the fake understands adhoc's own
 // embedded plugin: every event runs ${CLAUDE_PLUGIN_ROOT}/bin/adhoc hook
-// <Event>, sync only for SessionStart and UserPromptSubmit.
+// <Event>, sync only for SessionStart and UserPromptSubmit; PreToolUse
+// adds the synchronous Bash guard (`hook PreToolUse guard`, v0.7).
 func TestLoadsAdhocPlugin(t *testing.T) {
 	dir, err := filepath.Abs(filepath.Join("..", "..", "internal", "plugin", "files"))
 	if err != nil {
@@ -880,9 +881,19 @@ func TestLoadsAdhocPlugin(t *testing.T) {
 		t.Errorf("events = %d, want 14", len(hooks))
 	}
 	for ev, defs := range hooks {
-		if len(defs) != 1 {
-			t.Errorf("%s: %d hooks", ev, len(defs))
+		want := 1
+		if ev == evPreToolUse {
+			want = 2
+		}
+		if len(defs) != want {
+			t.Errorf("%s: %d hooks, want %d", ev, len(defs), want)
 			continue
+		}
+		if ev == evPreToolUse {
+			g := defs[1]
+			if g.async || g.matcher != "Bash" || !reflect.DeepEqual(g.args, []string{"hook", ev, "guard"}) {
+				t.Errorf("%s guard: %+v", ev, g)
+			}
 		}
 		d := defs[0]
 		sync := ev == evSessionStart || ev == evUserPromptSubmit

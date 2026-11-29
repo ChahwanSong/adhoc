@@ -45,7 +45,8 @@ func bindingMap(bs []Binding) map[string]Binding {
 //
 // Spec §6.8 re-check of M-h (reserved for v0.7 remote hosts): neither list
 // above contains Meta+H / alt+h, so M-h (and its jamo M-ㅗ) is free too;
-// it is deliberately absent from `conflicts` and stays unbound until v0.7.
+// it is deliberately absent from `conflicts` and bound to the v0.7 Hosts
+// tab (TestBindingsHostsKey).
 func TestBindingsDefaultsClean(t *testing.T) {
 	bs, errs := Bindings(nil, "/opt/adhoc")
 	if len(errs) != 0 {
@@ -139,6 +140,8 @@ func TestBindingsFromConfig(t *testing.T) {
 		"zoom": "reserved", "detach": "reserved", "palette": "reserved", "attention": "already bound to next",
 		"jump1": "unknown key", "jump2": "needs a C- or M- modifier", "nosuch": "unknown action",
 		"focus": "shadows Claude Code model picker",
+		// prev claims M-h, the hosts tab's default (v0.7).
+		"hosts": "default key taken by [keys] prev",
 	}
 	for action, want := range expect {
 		if len(ke[action]) == 0 || !strings.Contains(ke[action][0].Reason, want) {
@@ -459,5 +462,26 @@ func TestConfQuotesKeys(t *testing.T) {
 		if err != nil || !strings.Contains(out, "detach-client") {
 			t.Errorf("%s not bound: %q %v", k, out, err)
 		}
+	}
+}
+
+// TestBindingsHostsKey: M-h (and the Hangul M-ㅗ) focus the sidebar's
+// Hosts tab (v0.7), and M-h is no known Claude Code / Windows Terminal key.
+func TestBindingsHostsKey(t *testing.T) {
+	m := bindingMap(DefaultBindings("/opt/adhoc"))
+	for _, k := range []string{"M-h", "M-ㅗ"} {
+		b := m[k]
+		if b.Action != "hosts" || !strings.Contains(b.Command, "/opt/adhoc focus hosts") {
+			t.Errorf("%s -> %+v", k, b)
+		}
+	}
+	if !m["M-ㅗ"].Alias || m["M-h"].Alias {
+		t.Error("alias flags wrong")
+	}
+	if c := KeyConflict("M-h"); c != "" {
+		t.Errorf("M-h conflicts: %s", c)
+	}
+	if r := ReservedKey("M-h"); r != "" {
+		t.Errorf("M-h reserved: %s", r)
 	}
 }

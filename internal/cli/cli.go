@@ -10,15 +10,21 @@
 // <id|name> [--yes] [--worktree keep|remove|force], worktree remove
 // [--force] <path>,
 // resume [<id|name>] (no argument = shown session), rename <id|name> <new>,
-// focus sidebar|slot|toggle, list [--json], events <id|name> [--limit N]
+// focus sidebar|slot|toggle|hosts|sessions, list [--json], events
+// <id|name> [--limit N]
 // [--plain], git [status|diff|log|commit|push] [<id|name>], notify test,
-// doctor [--json] [--probe], setup-wsl [--dry-run] [--yes] [--force], hook-tmux died <pane> <status> <signal>, hook <Event>, version,
+// doctor [--json] [--probe], setup-wsl [--dry-run] [--yes] [--force],
+// exec [-g group] [-H host,...] [-t tag] [flags] -- <command>,
+// ssh <host>, ssh-loop [--auto-reconnect D] <host>, exec-popup [-g group]
+// [-H host,...] [-t tag],
+// hook-tmux died <pane> <status> <signal>, hook <Event>, version,
 // help [--popup]; launcher flag --no-attach.
 //
 // Files: cli.go (router and shared helpers), launch.go (launcher),
 // commands.go (RPC subcommands, forms, UI processes), hook.go (tmux and
 // claude hooks, plugin install), events.go (events, notify test),
-// doctor.go (doctor, setup-wsl), git.go (git view and git commands).
+// doctor.go (doctor, setup-wsl), git.go (git view and git commands),
+// exec.go (remote exec), sshloop.go (SSH windows, quick-exec popup).
 package cli
 
 import (
@@ -38,6 +44,7 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/config"
 	"github.com/ChahwanSong/adhoc/internal/paths"
+	"github.com/ChahwanSong/adhoc/internal/remote"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/ui/gitview"
 )
@@ -196,6 +203,14 @@ func (a *app) run(args []string) error {
 		return a.cmdDoctor(rest)
 	case "setup-wsl":
 		return a.cmdSetupWSL(rest)
+	case "exec":
+		return a.cmdExec(rest)
+	case "ssh":
+		return a.cmdSSH(rest)
+	case "ssh-loop":
+		return a.cmdSSHLoop(rest)
+	case "exec-popup":
+		return a.cmdExecPopup(rest)
 	default:
 		return usagef("unknown command %q", cmd)
 	}
@@ -237,7 +252,9 @@ Usage:
                                       toggle the shown session; applies from
                                       the next prompt; a session named
                                       on/off/toggle: orchestrate toggle <name>)
-  adhoc focus sidebar|slot|toggle     move keyboard focus
+  adhoc focus sidebar|slot|toggle|hosts|sessions
+                                      move keyboard focus (hosts/sessions:
+                                      the sidebar on that tab)
   adhoc theme [<name>]                list the colour themes, or switch the
                                       running adhoc to one (kept across
                                       restarts until config.toml changes)
@@ -254,6 +271,18 @@ Usage:
                                       [-n N], commit -m MSG [--all] [--yes]
                                       (asks first), push [--remote R] (never
                                       forced, never prompts)
+  adhoc exec [-g GROUP]... [-H HOST,...] [-t TAG] [--timeout 30s]
+             [--parallel 16] [--json] [--max-output 64k]
+             [--connect-timeout 5s] [--yes] -- COMMAND
+                                      run COMMAND on remote hosts over ssh
+                                      (ssh never prompts; reuses the
+                                      connection of an open adhoc SSH
+                                      window; on a terminal a command the
+                                      guard questions asks y/N unless
+                                      --yes); exits 1 if any host failed
+  adhoc ssh [--close] <host>          open (or show) the host's SSH window in
+                                      the slot, or close it; q at its
+                                      reconnect prompt closes it too
   adhoc notify test                   send a test notification ([notify] config)
   adhoc doctor [--json] [--probe]     check the environment (WSL, tmux, claude,
                                       gateway env, ...); --probe sends one tiny
@@ -267,13 +296,14 @@ Usage:
 
 Internal (run by tmux and claude): daemon, sidebar, placeholder [--tile], palette,
 form new|rename|kill|confirm, hook-tmux died <pane> <status> <signal>,
-hook <Event> (claude plugin hooks).
+hook <Event> (claude plugin hooks), ssh-loop <host> (SSH windows),
+exec-popup [-g GROUP] [-H HOST,...] [-t TAG] (quick exec).
 
 Global keys (no prefix; Hangul 2-beolsik jamo work too; [keys] in
 config.toml rebinds them):
   M-j/M-k next/prev   M-1..M-9 jump   M-u attention   M-s focus toggle
   M-n new   M-x palette   M-/ or M-? help   M-w grid   M-r resume
-  M-a orchestration on/off   M-g git   M-z zoom   M-q detach
+  M-a orchestration on/off   M-g git   M-h hosts   M-z zoom   M-q detach
 `
 
 // parseFlags parses fs over args allowing flags and positionals to be
@@ -307,6 +337,7 @@ func (a *app) loadConfig(p paths.Paths) config.Config {
 	if err != nil {
 		fmt.Fprintf(a.stderr, "adhoc: warning: %v (using defaults)\n", err)
 	}
+	remote.ConfigureVendors(cfg.Remote.Vendors)
 	return cfg
 }
 

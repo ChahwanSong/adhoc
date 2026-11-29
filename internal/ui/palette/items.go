@@ -1,10 +1,12 @@
 package palette
 
 import (
+	"fmt"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/ChahwanSong/adhoc/internal/rpc"
@@ -20,6 +22,10 @@ const (
 	KindSession = "session"
 	KindAction  = "action"
 	KindDir     = "dir"
+	// KindHost is an inventory host (v0.7): Enter opens its SSH window.
+	// Host items show under All (no kind filter of their own); State holds
+	// the host type ("linux" | "switch") for the icon.
+	KindHost = "host"
 )
 
 // Item is one palette entry.
@@ -96,7 +102,10 @@ func DefaultEnv(sock string) Env {
 //     Rename, Kill (confirmed), Pin/Unpin, Move up/down, Toggle
 //     orchestration, Events, Git: status/diff/commit/push (the git view)
 //     and Zoom; Grid (while a session runs or the
-//     grid is up), Theme: <each>, Doctor, Help and Detach.
+//     grid is up), Theme: <each>, with an inventory (v0.7) Hosts and
+//     Exec on group <each>, then Doctor, Help and Detach.
+//   - Hosts (v0.7, KindHost): "SSH to <host>" per inventory host; Enter
+//     opens its SSH window.
 //   - Directories: distinct session directories, most recently active
 //     first, then env.Dirs; Enter opens the new-session form there.
 func Items(s rpc.Snapshot, env Env) []Item {
@@ -234,12 +243,46 @@ func Items(s rpc.Snapshot, env Env) []Item {
 			action("Theme: "+name, sub, "", rpcCall(rpc.MethodUITheme, rpc.ThemeParams{Name: name}))
 		}
 	}
+	if env.Call != nil && len(s.Hosts) > 0 {
+		// v0.7: the Hosts tab and per-group quick exec.
+		action("Hosts", "remote nodes: reachability, SSH windows, quick exec", key("hosts"),
+			rpcCall(rpc.MethodUIFocus, rpc.FocusParams{Target: rpc.FocusHosts}))
+	}
+	if env.Exec != nil {
+		for _, g := range hostGroups(s) {
+			action("Exec on group "+g.name, fmt.Sprintf("run a command on %s with adhoc exec", plural(g.count, "host")), "",
+				func() error { return env.Exec(false, "exec-popup", "-g", g.name) })
+		}
+	}
 	if env.Exec != nil {
 		action("Doctor", "check the environment", "", func() error { return env.Exec(true, "doctor") })
 		action("Help", "keys and tips", key("help"), func() error { return env.Exec(false, "help", "--popup") })
 	}
 	if env.Tmux != nil {
 		action("Detach", "leave adhoc; sessions keep running", key("detach"), func() error { return env.Tmux("detach-client") })
+	}
+
+	if env.Call != nil {
+		for _, h := range s.Hosts {
+			sub := []string{"ssh", cleanLine(h.Group)}
+			if a := cleanLine(h.Address); a != "" && a != h.Name {
+				sub = append(sub, a)
+			}
+			sub = append(sub, hostReach(h))
+			if h.Risk == "critical" {
+				sub = append(sub, "critical")
+			}
+			if h.SSH != "" {
+				sub = append(sub, "window "+h.SSH)
+			}
+			items = append(items, Item{
+				Kind:     KindHost,
+				Title:    "SSH to " + cleanLine(h.Name),
+				Subtitle: strings.Join(sub, sep),
+				State:    h.Type,
+				Run:      rpcCall(rpc.MethodSSHOpen, rpc.SSHParams{Host: h.Name}),
+			})
+		}
 	}
 
 	if env.NewSession != nil {
@@ -355,4 +398,57 @@ func cleanLine(s string) string {
 
 func isBidiControl(r rune) bool {
 	return (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) || r == 0x200E || r == 0x200F || r == 0x061C
+}
+
+type hostGroup struct {
+	name  string
+	count int
+}
+
+// hostGroups lists the inventory's groups in snapshot order with their
+// host counts.
+func hostGroups(s rpc.Snapshot) []hostGroup {
+	var out []hostGroup
+	for _, h := range s.Hosts {
+		if n := len(out); n > 0 && out[n-1].name == h.Group {
+			out[n-1].count++
+			continue
+		}
+		out = append(out, hostGroup{name: h.Group, count: 1})
+	}
+	return out
+}
+
+// hostReach is a host's reachability for its subtitle.
+func hostReach(h rpc.HostView) string {
+	switch {
+	case h.Reach == nil:
+		return "not probed"
+	case h.Reach.Skipped:
+		return "via proxy"
+	case h.Reach.OK:
+		return "up " + fmtLatency(h.Reach.Latency)
+	case h.Reach.Err != "":
+		return "down (" + cleanLine(h.Reach.Err) + ")"
+	}
+	return "down"
+}
+
+// fmtLatency formats a connect time like the sidebar: "<1ms", "12ms",
+// "1.2s".
+func fmtLatency(d time.Duration) string {
+	switch {
+	case d < time.Millisecond:
+		return "<1ms"
+	case d < time.Second:
+		return strconv.Itoa(int(d/time.Millisecond)) + "ms"
+	}
+	return strconv.FormatFloat(d.Seconds(), 'f', 1, 64) + "s"
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return strconv.Itoa(n) + " " + word + "s"
 }

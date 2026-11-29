@@ -500,10 +500,10 @@ func (a *app) cmdRename(args []string) error {
 
 func (a *app) cmdFocus(args []string) error {
 	if len(args) != 1 {
-		return usagef("focus: want sidebar|slot|toggle")
+		return usagef("focus: want sidebar|slot|toggle|hosts|sessions")
 	}
 	switch args[0] {
-	case rpc.FocusSidebar, rpc.FocusSlot, rpc.FocusToggle:
+	case rpc.FocusSidebar, rpc.FocusSlot, rpc.FocusToggle, rpc.FocusHosts, rpc.FocusSessions:
 		return a.call(rpc.MethodUIFocus, rpc.FocusParams{Target: args[0]}, nil)
 	default:
 		return usagef("focus: unknown target %q", args[0])

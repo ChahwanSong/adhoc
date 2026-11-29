@@ -218,9 +218,14 @@ func countTasks(entries []json.RawMessage) int {
 // event spooled. An automatic turn (a <task-notification> prompt) never
 // asks for context.
 //
+// `adhoc hook PreToolUse guard` (GuardArg, the synchronous Bash guard) is
+// handled by runGuard instead: it checks the command against the remote
+// host guard and prints a permission decision, without contacting the
+// daemon (the asynchronous `adhoc hook PreToolUse` reports the event).
+//
 // Run always returns 0 and writes nothing to stdout except one valid hook
-// JSON object (only from a sync hook that got context), so a hook can
-// never disturb claude.
+// JSON object (only from a sync hook that got context, or a guard ask or
+// deny), so a hook can never disturb claude.
 func Run(args []string, stdin io.Reader, stdout io.Writer, getenv func(string) string) (code int) {
 	now := time.Now()
 	defer func() {
@@ -237,6 +242,10 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, getenv func(string) s
 		data, _ = io.ReadAll(io.LimitReader(stdin, maxStdin))
 		// Drain the rest so claude never sees EPIPE on a huge payload.
 		_, _ = io.Copy(io.Discard, stdin)
+	}
+	if name == PreToolUse && len(args) > 1 && args[1] == GuardArg {
+		runGuard(data, stdout, getenv, now)
+		return 0
 	}
 	ev, _ := Parse(name, data, getenv, os.Getppid(), now)
 	if ev.Event == "" {

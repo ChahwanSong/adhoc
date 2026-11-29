@@ -38,6 +38,10 @@ type renderOpts struct {
 	groups bool        // group-by-status view: a header before each group
 	filter *filterView // the filter line under the header; nil = none
 	marked []string    // session ids marked for the grid view (Space)
+	// tabs draws the Sessions | Hosts tab line under the header (v0.7:
+	// when the inventory has hosts); the sessions layout is the Sessions
+	// tab.
+	tabs bool
 }
 
 // filterView is the filter line: the text input's rendering, where its
@@ -63,6 +67,7 @@ type hit struct {
 	y, x0, x1 int
 	session   int
 	chip      bool
+	tab       string // a tab label of the tab line (rpc.TabSessions, rpc.TabHosts)
 }
 
 func (f frame) content() string { return strings.Join(f.lines, "\n") }
@@ -96,6 +101,14 @@ func layout(s rpc.Snapshot, cursor, width, height int, th theme.Theme, icons the
 	var f frame
 
 	head := p.header(s)
+	if o.tabs {
+		tl, tabHits := p.tabLine(s, rpc.TabSessions)
+		for _, h := range tabHits {
+			h.y = len(head)
+			f.hits = append(f.hits, h)
+		}
+		head = append(head, tl)
+	}
 	if o.banner != "" {
 		head = append(head, p.line(nil, seg{text: " " + o.banner, fg: th.Error, bold: true}))
 	}
@@ -158,7 +171,7 @@ func layout(s rpc.Snapshot, cursor, width, height int, th theme.Theme, icons the
 	case len(s.Sessions) == 0:
 		list = p.empty(s, budget)
 	case len(entries) == 0:
-		list = p.noMatch(budget)
+		list = p.noMatch(budget, "session")
 	default:
 		list, rowAt = p.window(entries, cursor, budget, func(e entry) []string { return p.draw(s, e, order, cursor, o) })
 	}
@@ -586,10 +599,10 @@ func (p painter) empty(s rpc.Snapshot, budget int) []string {
 }
 
 // noMatch is the list when the filter matches no session.
-func (p painter) noMatch(budget int) []string {
+func (p painter) noMatch(budget int, noun string) []string {
 	out := []string{
 		p.line(nil),
-		p.center(seg{text: "no session matches", fg: p.th.Muted}),
+		p.center(seg{text: "no " + noun + " matches", fg: p.th.Muted}),
 		p.center(seg{text: "esc", fg: p.th.Accent, bold: true}, seg{text: " clears the filter", fg: p.th.Muted}),
 	}
 	if budget > 0 && len(out) > budget {
@@ -780,39 +793,61 @@ func splitHintKey(k string) (prefix, rest string) {
 // or the last action error. editing shows the filter input's keys, marked
 // (sessions marked for the grid) the grid keys.
 func (p painter) footer(s rpc.Snapshot, flash string, editing bool, marked int) []string {
+	// In priority order: what does not fit is left out, and "?" lists
+	// every key.
+	hints := []hint{{"enter", "show"}, {"/", "filter"}, {"?", "keys"}, {"n", "new"}, {"x", "kill"}, {"p", "pin"},
+		{"r", "rename"}, {"o", "group"}, {"J/K", "move"}, {"space", "mark"}, {"w", "grid"}, {"R", "resume"},
+		{"g", "git"}, {"l", "events"}, {"q", "back"}}
+	if len(s.Hosts) > 0 {
+		// v0.7: Tab switches to the Hosts tab.
+		hints = slices.Insert(hints, 3, hint{"tab", "hosts"})
+	}
+	switch {
+	case editing:
+		hints = editingHints
+	case marked > 0:
+		hints = []hint{{"w", fmt.Sprintf("grid of %d", marked)}, {"space", "mark"}, {"esc", "unmark"}}
+	case s.Focus == rpc.FocusSlot:
+		hints = globalHints(s)
+	case len(s.Sessions) == 0:
+		// Nothing to show, filter or kill yet.
+		hints = []hint{{"n", "new"}, {"?", "keys"}, {"q", "back"}}
+		if len(s.Hosts) > 0 {
+			hints = slices.Insert(hints, 1, hint{"tab", "hosts"})
+		}
+	}
+	return p.footerWith(flash, hints)
+}
+
+// editingHints are the keys of the filter input.
+var editingHints = []hint{{"enter", "keep"}, {"esc", "clear"}, {"↑↓", "move"}}
+
+// globalHints are the global keys in effect ([keys]) while the slot has
+// the focus; unbound ones are left out.
+func globalHints(s rpc.Snapshot) []hint {
+	var hints []hint
+	for _, h := range []hint{
+		{keyhint.Global(s.Keys, "focus"), "focus"}, {keyhint.Global(s.Keys, "palette"), "cmds"},
+		{keyhint.Global(s.Keys, "new"), "new"}, {keyhint.Global(s.Keys, "attention"), "next!"},
+		{pairHint(keyhint.Global(s.Keys, "next"), keyhint.Global(s.Keys, "prev")), "switch"},
+		{keyhint.Global(s.Keys, "help"), "help"},
+	} {
+		if h.key != "" {
+			hints = append(hints, h)
+		}
+	}
+	return hints
+}
+
+// footerWith draws the footer: a rule (none in compact mode) and either
+// the flash or the hints that fit, in order.
+func (p painter) footerWith(flash string, hints []hint) []string {
 	var out []string
 	if !p.compact {
 		out = append(out, p.line(nil, seg{text: strings.Repeat(p.ic.Border.Top, p.w), fg: p.th.Muted}))
 	}
 	if flash != "" {
 		return append(out, p.line(nil, seg{text: " " + flash, fg: p.th.Error}))
-	}
-	// In priority order: what does not fit is left out, and "?" lists
-	// every key.
-	hints := []hint{{"enter", "show"}, {"/", "filter"}, {"?", "keys"}, {"n", "new"}, {"x", "kill"}, {"p", "pin"},
-		{"r", "rename"}, {"o", "group"}, {"J/K", "move"}, {"space", "mark"}, {"w", "grid"}, {"R", "resume"},
-		{"g", "git"}, {"l", "events"}, {"q", "back"}}
-	switch {
-	case editing:
-		hints = []hint{{"enter", "keep"}, {"esc", "clear"}, {"↑↓", "move"}}
-	case marked > 0:
-		hints = []hint{{"w", fmt.Sprintf("grid of %d", marked)}, {"space", "mark"}, {"esc", "unmark"}}
-	case s.Focus == rpc.FocusSlot:
-		// The global keys in effect ([keys]); unbound ones are left out.
-		hints = nil
-		for _, h := range []hint{
-			{keyhint.Global(s.Keys, "focus"), "focus"}, {keyhint.Global(s.Keys, "palette"), "cmds"},
-			{keyhint.Global(s.Keys, "new"), "new"}, {keyhint.Global(s.Keys, "attention"), "next!"},
-			{pairHint(keyhint.Global(s.Keys, "next"), keyhint.Global(s.Keys, "prev")), "switch"},
-			{keyhint.Global(s.Keys, "help"), "help"},
-		} {
-			if h.key != "" {
-				hints = append(hints, h)
-			}
-		}
-	case len(s.Sessions) == 0:
-		// Nothing to show, filter or kill yet.
-		hints = []hint{{"n", "new"}, {"?", "keys"}, {"q", "back"}}
 	}
 	segs := []seg{{text: " "}}
 	used := 1

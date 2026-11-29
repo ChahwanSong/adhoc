@@ -376,6 +376,50 @@ func logContext(sessionID, event, prompt, source, context string) {
 	}
 }
 
+// decisionLogPath is $FAKECLAUDE_DECISIONLOG, else $FAKECLAUDE_LOG +
+// ".decisions", else "" (no log).
+func decisionLogPath() string {
+	if p := os.Getenv("FAKECLAUDE_DECISIONLOG"); p != "" {
+		return p
+	}
+	if p := os.Getenv("FAKECLAUDE_LOG"); p != "" {
+		return p + ".decisions"
+	}
+	return ""
+}
+
+// decisionRecord is one line of the decision log: what the sync
+// PreToolUse hooks decided about a "/fake bash" tool call. Decision is
+// "allow", "ask", "deny", or "" when no hook printed one.
+type decisionRecord struct {
+	PID       int    `json:"pid"`
+	AdhocSid  string `json:"adhocSid"`
+	SessionID string `json:"sessionId"`
+	Tool      string `json:"tool"`
+	Command   string `json:"command"`
+	Decision  string `json:"decision"`
+	Reason    string `json:"reason,omitempty"`
+	TS        int64  `json:"ts"`
+}
+
+// logDecision appends a decisionRecord to the decision log.
+func logDecision(sessionID, tool, command string, d permDecision) {
+	path := decisionLogPath()
+	if path == "" {
+		return
+	}
+	line, err := json.Marshal(decisionRecord{
+		PID: os.Getpid(), AdhocSid: os.Getenv("ADHOC_SID"), SessionID: sessionID, Tool: tool,
+		Command: command, Decision: d.Decision, Reason: d.Reason, TS: time.Now().UnixNano(),
+	})
+	if err == nil {
+		err = appendLine(path, line, 0o755)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fakeclaude: decision log:", err)
+	}
+}
+
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil

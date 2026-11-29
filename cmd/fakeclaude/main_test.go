@@ -53,12 +53,15 @@ func cleanEnv() []string {
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		if strings.HasPrefix(k, "CLAUDE") || strings.HasPrefix(k, "ADHOC_") || strings.HasPrefix(k, "TMUX") ||
-			k == "AI_AGENT" || k == "FAKECLAUDE_LOG" {
+			k == "AI_AGENT" || k == "FAKECLAUDE_LOG" || k == "GORACE" {
 			continue
 		}
 		env = append(env, kv)
 	}
-	return env
+	// Hook recorders are this test binary; under -race each would sleep
+	// 1 s at exit (the race runtime's atexit_sleep_ms) and sync hooks
+	// would blow the tests' timeouts.
+	return append(env, "GORACE=atexit_sleep_ms=0")
 }
 
 type syncBuffer struct {

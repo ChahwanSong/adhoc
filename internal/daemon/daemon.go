@@ -13,7 +13,9 @@
 // border labels), ux.go (pin, reorder, theme switch), grid.go (grid view),
 // orchestrate.go (session.context for the sync hooks, the orchestrate
 // flag, the subagent cap in the launch environment), git.go (the git
-// poller behind the branch badges).
+// poller behind the branch badges), remote.go (v0.7: the host inventory,
+// reachability probes and the guard's hosts cache), remote_ssh.go (SSH
+// windows).
 //
 // Concurrency: d.mu serialises every tmux mutation and all in-memory state;
 // RPC handlers, the status loop, the hook ingest worker and the screen
@@ -21,7 +23,8 @@
 // swap chains. hook.ingest itself only queues the event, and notifications
 // are delivered by their own goroutine outside d.mu. Subscribers are
 // guarded by d.subMu, which is always taken after d.mu. The git poller runs
-// git outside d.mu under its own lock (taken after d.mu, never before).
+// git outside d.mu under its own lock (taken after d.mu, never before), and
+// so does the hosts loop (hostsState.mu) with its probes.
 package daemon
 
 import (
@@ -155,6 +158,19 @@ type Daemon struct {
 	// git polls the git state of the sessions' cwds (git.go); it never
 	// takes d.mu.
 	git *gitPoller
+
+	// Remote nodes (remote.go, remote_ssh.go; v0.7): hosts is the
+	// inventory and its reachability, kept by hostsLoop without d.mu.
+	// getenv resolves the inventory overrides (ADHOC_SSH_CONFIG,
+	// ADHOC_HOSTS). tab/tabSeq are the sidebar tab of the last
+	// focus request (Snapshot.Tab/TabSeq), guarded by d.mu.
+	hosts  *hostsState
+	getenv func(string) string
+	tab    string
+	tabSeq uint64
+	// sshSeen is each SSH window's last state, to probe again when one
+	// connects or disconnects (guarded by d.mu).
+	sshSeen map[string]string
 }
 
 // session is the in-memory view of one non-archived store row.
@@ -237,6 +253,8 @@ func New(p paths.Paths, cfg config.Config, version string, adhocBin string) (*Da
 		globals:         map[string]string{},
 		subs:            map[int]chan rpc.Snapshot{},
 		injected:        map[string]string{},
+		hosts:           newHostsState(),
+		getenv:          os.Getenv,
 	}
 	d.git = newGitPoller(d.kickTick, d.log.Printf)
 	d.loadProtocol()
@@ -286,6 +304,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	wg.Go(func() { d.screenLoop(ctx) })
 	wg.Go(func() { d.notifyLoop(ctx) })
 	wg.Go(func() { d.git.run(ctx) })
+	wg.Go(func() { d.hostsLoop(ctx) })
 	wg.Go(func() {
 		if _, err := d.restore(ctx); err != nil && ctx.Err() == nil {
 			d.log.Printf("restore: %v", err)
@@ -448,6 +467,7 @@ func (d *Daemon) tick(ctx context.Context) {
 		return
 	}
 	d.observe(ctx, procs)
+	d.reapSSH(ctx)
 	d.reconcileGrid(ctx)
 	d.syncSizes(ctx)
 	// Events spooled while this daemon was briefly unreachable (startup
@@ -570,6 +590,9 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return d.newSessionRPC(ctx, p)
+	case rpc.MethodHostsRefresh:
+		d.hostsRefresh()
+		return nil, nil
 	}
 	return d.locked(ctx, func() (any, error) { return d.handleLocked(ctx, method, params) })
 }
@@ -637,6 +660,9 @@ func (d *Daemon) handleLocked(ctx context.Context, method string, params json.Ra
 		if err != nil {
 			return nil, err
 		}
+		if p.Target == rpc.FocusHosts || p.Target == rpc.FocusSessions {
+			return nil, d.focusTab(ctx, p.Target)
+		}
 		return nil, d.setFocus(ctx, p.Target)
 	case rpc.MethodSessionPin:
 		p, err := decode[rpc.PinParams](params)
@@ -670,6 +696,18 @@ func (d *Daemon) handleLocked(ctx context.Context, method string, params json.Ra
 		return nil, d.setTheme(ctx, p.Name)
 	case rpc.MethodDaemonReload:
 		return nil, d.reload(ctx)
+	case rpc.MethodSSHOpen:
+		p, err := decode[rpc.SSHParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return nil, d.openSSH(ctx, p.Host)
+	case rpc.MethodSSHClose:
+		p, err := decode[rpc.SSHParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return nil, d.closeSSH(ctx, p.Host)
 	case rpc.MethodTmuxEvent:
 		p, err := decode[rpc.TmuxEventParams](params)
 		if err != nil {
@@ -813,6 +851,10 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 		rst := d.rs.status()
 		snap.Restore = &rst
 	}
+	snap.Hosts, snap.HostGroups, snap.HostsErr = d.hostViews()
+	snap.HostsSources = d.hosts.sourceList()
+	snap.ShownSSH = d.shownSSH()
+	snap.Tab, snap.TabSeq = d.tab, d.tabSeq
 	return snap
 }
 
@@ -845,6 +887,9 @@ func (d *Daemon) syncGlobals(ctx context.Context, snap rpc.Snapshot) {
 			// option; "##" keeps a '#' in a name literal.
 			title = strings.ReplaceAll(v.Name, "#", "##")
 		}
+	}
+	if snap.ShownSSH != "" {
+		title = "ssh " + strings.ReplaceAll(snap.ShownSSH, "#", "##")
 	}
 	want := map[string]string{
 		tmux.OptStatus: d.statusText(snap.Counts),

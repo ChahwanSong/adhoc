@@ -1,5 +1,5 @@
 {
-  "description": "adhoc: forward hook events to the adhoc daemon (adhoc hook <Event>)",
+  "description": "adhoc: forward hook events to the adhoc daemon (adhoc hook <Event>) and guard Bash commands that target remote hosts (adhoc hook PreToolUse guard)",
   "hooks": {
     "SessionStart": [
       {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "SessionStart"], "timeout": 5}]}
@@ -8,7 +8,8 @@
       {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "UserPromptSubmit"], "timeout": 5}]}
     ],
     "PreToolUse": [
-      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PreToolUse"], "async": true, "timeout": 5}]}
+      {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PreToolUse"], "async": true, "timeout": 5}]},
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PreToolUse", "guard"], "timeout": 5}]}
     ],
     "PermissionRequest": [
       {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PermissionRequest"], "async": true, "timeout": 5}]}

@@ -4,8 +4,11 @@
 // and forwards it to the daemon (rpc method hook.ingest), falling back to an
 // append-only spool file when the daemon does not answer.
 //
-// The package must stay cheap to start: it never opens SQLite and never
-// loads the config file.
+// The package must stay cheap to start: it never opens SQLite. The status
+// path never loads the config file; the remote host guard (guard.go, the
+// synchronous `adhoc hook PreToolUse guard`, v0.7) reads the small
+// <StateDir>/hosts-cache.json and parses the inventory sources and the
+// config file only when that cache is stale.
 package hook
 
 import (

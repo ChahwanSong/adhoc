@@ -249,7 +249,8 @@ func TestAgentPromptsRoleRules(t *testing.T) {
 		return string(b)
 	}
 	for role, musts := range map[string][]string{
-		"remote-ops":  {"Read-only first", "rm -rf", "mkfs", "reboot", "shutdown", "write memory", "commit", "explicitly authorizes", "exact command"},
+		"remote-ops": {"Read-only first", "rm -rf", "mkfs", "reboot", "shutdown", "write memory", "commit", "explicitly authorizes", "exact command",
+			"adhoc exec", "--json", "err_class", "guard", "Never try to get around it", "risk = \"critical\"", "hosts.toml", "SSH window"},
 		"reviewer":    {"refute", "evidence", "PASS", "FAIL", "file:line"},
 		"git-steward": {"Never force-push", "--force-with-lease", "plain git", "any git server", "--no-verify"},
 		"reporter":    {"self-contained", "inline CSS", "Markdown", "Never invent"},
@@ -336,5 +337,42 @@ func TestSkillInstalled(t *testing.T) {
 	// max_parallel, protocol_file) wins over the built-in copy.
 	if !strings.Contains(fm.body, "already holds the [adhoc] orchestration protocol") {
 		t.Error("SKILL.md does not defer to the injected protocol")
+	}
+}
+
+// TestRemoteOpsSkill: the remote-ops skill (plan v0.7 Task 4) teaches the
+// adhoc exec --json workflow, host groups, read-only first and the guard,
+// and stays model-invocable so claude picks it up for remote work.
+func TestRemoteOpsSkill(t *testing.T) {
+	dir := installed(t)
+	b, err := os.ReadFile(filepath.Join(dir, "skills", "remote-ops", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fm := parseFrontmatter(t, "remote-ops/SKILL.md", string(b))
+	for _, k := range fm.keys {
+		if !slices.Contains(skillKeys, k) {
+			t.Errorf("remote-ops SKILL.md: frontmatter key %q not allowed (want one of %q)", k, skillKeys)
+		}
+	}
+	if fm.fields["name"] != "remote-ops" {
+		t.Errorf("name %q, want remote-ops (command /adhoc:remote-ops)", fm.fields["name"])
+	}
+	if d := fm.fields["description"]; len(d) < 60 || len(d) > 400 || !strings.Contains(d, "adhoc exec --json") || !strings.Contains(d, "Use when") {
+		t.Errorf("description %q: want 60-400 bytes naming adhoc exec --json and when to use it", d)
+	}
+	if v, ok := fm.fields["disable-model-invocation"]; ok && v != "false" {
+		t.Errorf("disable-model-invocation = %q: the model must be able to load the skill", v)
+	}
+	for _, s := range []string{
+		"adhoc exec", "--json", "-g", "-H", "-t", "err_class", "exit_code", "truncated", // exec
+		"hosts.toml", "group", "vendor", "risk", "critical", // inventory
+		"Read-only first", "explicitly authorized", "rollback", // workflow
+		"guard", "asked to confirm", "denied", "Never work around it", // guard
+		"SSH window", "BatchMode", "$ARGUMENTS",
+	} {
+		if !strings.Contains(fm.body, s) {
+			t.Errorf("remote-ops SKILL.md lacks %q", s)
+		}
 	}
 }

@@ -215,24 +215,54 @@ func (r *hookRunner) env(def hookDef, sessionID string) []string {
 // plugin runs synchronously).
 var contextEvents = map[string]bool{evSessionStart: true, evUserPromptSubmit: true}
 
+// decisionEvents are the events whose sync hooks may decide on the tool
+// call through hookSpecificOutput.permissionDecision.
+var decisionEvents = map[string]bool{evPreToolUse: true}
+
 // maxHookOutput bounds the stdout kept from one sync hook; claude caps
 // additionalContext at 10,000 characters.
 const maxHookOutput = 64 << 10
+
+// Permission decisions of a PreToolUse hook (Claude Code hooks reference,
+// "PreToolUse decision control").
+const (
+	decisionAllow = "allow"
+	decisionAsk   = "ask"
+	decisionDeny  = "deny"
+)
+
+// permDecision is what the sync PreToolUse hooks decided about a tool
+// call; Decision is "" when none printed one (the normal permission flow).
+type permDecision struct {
+	Decision string
+	Reason   string
+}
+
+// decisionRank orders decisions when several hooks print one: deny wins
+// over ask, ask over allow (the most restrictive applies).
+var decisionRank = map[string]int{decisionAllow: 1, decisionAsk: 2, decisionDeny: 3}
+
+// hookResult is what the sync hooks of one event returned.
+type hookResult struct {
+	contexts []string     // additionalContext (SessionStart, UserPromptSubmit)
+	decision permDecision // permissionDecision (PreToolUse)
+}
 
 // emit runs every hook registered for event whose matcher accepts target,
 // with payload as JSON on stdin. Sync hooks are awaited (bounded by their
 // timeout); async ones are started and left running. The stdout of sync
 // SessionStart and UserPromptSubmit hooks is parsed for additionalContext
-// (see hookContext), which emit returns; any other hook output is
-// discarded. The returned errors are hooks that could not be started.
-func (r *hookRunner) emit(event, target, sessionID string, payload map[string]any) (contexts []string, errs []error) {
+// (see hookContext), that of sync PreToolUse hooks for a permission
+// decision (see hookDecision); any other hook output is discarded. The
+// returned errors are hooks that could not be started.
+func (r *hookRunner) emit(event, target, sessionID string, payload map[string]any) (res hookResult, errs []error) {
 	defs := r.hooks[event]
 	if len(defs) == 0 {
-		return nil, nil
+		return res, nil
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
-		return nil, []error{err}
+		return res, []error{err}
 	}
 	for _, def := range defs {
 		if !def.matches(target) {
@@ -254,7 +284,7 @@ func (r *hookRunner) emit(event, target, sessionID string, payload map[string]an
 		cmd.Stdin = bytes.NewReader(data) // stderr (and stdout unless captured) go to /dev/null
 		cmd.WaitDelay = time.Second
 		var out *limitedBuffer
-		if !def.async && contextEvents[event] {
+		if !def.async && (contextEvents[event] || decisionEvents[event]) {
 			out = &limitedBuffer{max: maxHookOutput}
 			cmd.Stdout = out
 		}
@@ -266,11 +296,16 @@ func (r *hookRunner) emit(event, target, sessionID string, payload map[string]an
 		if !def.async {
 			err := cmd.Wait()
 			cancel()
-			// Like claude, only a hook that exits 0 adds context.
-			if out != nil && err == nil {
-				if c := hookContext(event, out.Bytes()); c != "" {
-					contexts = append(contexts, c)
-				}
+			// Like claude, only a hook that exits 0 has its JSON read.
+			if out == nil || err != nil {
+				continue
+			}
+			if c := hookContext(event, out.Bytes()); c != "" && contextEvents[event] {
+				res.contexts = append(res.contexts, c)
+			}
+			if d := hookDecision(event, out.Bytes()); decisionEvents[event] &&
+				decisionRank[d.Decision] > decisionRank[res.decision.Decision] {
+				res.decision = d
 			}
 			continue
 		}
@@ -281,7 +316,7 @@ func (r *hookRunner) emit(event, target, sessionID string, payload map[string]an
 			_ = cmd.Wait()
 		}()
 	}
-	return contexts, errs
+	return res, errs
 }
 
 // hookContext extracts the context a sync hook adds for the model from its
@@ -290,20 +325,46 @@ func (r *hookRunner) emit(event, target, sessionID string, payload map[string]an
 // UserPromptSubmit. Anything else (no output, plain text, invalid JSON,
 // another event name) yields "".
 func hookContext(event string, out []byte) string {
+	o, ok := hookSpecific(event, out)
+	if !ok {
+		return ""
+	}
+	return o.AdditionalContext
+}
+
+// hookDecision extracts a PreToolUse permission decision from a sync
+// hook's stdout: {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+// "permissionDecision": "allow"|"ask"|"deny", "permissionDecisionReason":
+// "..."}}. Anything else yields the zero permDecision.
+func hookDecision(event string, out []byte) permDecision {
+	o, ok := hookSpecific(event, out)
+	if !ok || decisionRank[o.PermissionDecision] == 0 {
+		return permDecision{}
+	}
+	return permDecision{Decision: o.PermissionDecision, Reason: o.PermissionDecisionReason}
+}
+
+// specificOutput is the hookSpecificOutput object of a sync hook's JSON.
+type specificOutput struct {
+	HookEventName            string `json:"hookEventName"`
+	AdditionalContext        string `json:"additionalContext"`
+	PermissionDecision       string `json:"permissionDecision"`
+	PermissionDecisionReason string `json:"permissionDecisionReason"`
+}
+
+// hookSpecific parses out as {"hookSpecificOutput": {...}} for event.
+func hookSpecific(event string, out []byte) (specificOutput, bool) {
 	out = bytes.TrimSpace(out)
 	if len(out) == 0 || out[0] != '{' {
-		return ""
+		return specificOutput{}, false
 	}
 	var o struct {
-		HookSpecificOutput struct {
-			HookEventName     string `json:"hookEventName"`
-			AdditionalContext string `json:"additionalContext"`
-		} `json:"hookSpecificOutput"`
+		HookSpecificOutput specificOutput `json:"hookSpecificOutput"`
 	}
 	if err := json.Unmarshal(out, &o); err != nil || o.HookSpecificOutput.HookEventName != event {
-		return ""
+		return specificOutput{}, false
 	}
-	return o.HookSpecificOutput.AdditionalContext
+	return o.HookSpecificOutput, true
 }
 
 // limitedBuffer keeps the first max bytes written to it and drops the

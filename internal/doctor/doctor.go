@@ -10,6 +10,8 @@
 // its deadline, so a hung wsl.exe, cmd.exe or /mnt/c never hangs doctor.
 // Doctor only reads: ~/.claude/settings.json and ~/.claude.json are opened
 // read-only and environment variables are reported by NAME, never value.
+// The remote checks (remote.go) parse the ssh config and hosts.toml but
+// never contact a host.
 //
 // Files: doctor.go (types, Run), checks.go (the checks), wsl.go (WSL
 // detection, .wslconfig location and patching, wsl.exe output), probe.go
@@ -33,7 +35,11 @@ import (
 	"github.com/ChahwanSong/adhoc/internal/config"
 	"github.com/ChahwanSong/adhoc/internal/envx"
 	"github.com/ChahwanSong/adhoc/internal/paths"
+	"github.com/ChahwanSong/adhoc/internal/remote"
 )
+
+// accessWrite is access(2)'s W_OK.
+const accessWrite = 0x2
 
 // Level is a check outcome.
 type Level string
@@ -91,6 +97,11 @@ type Env struct {
 	Glob      func(pattern string) ([]string, error)
 	Stat      func(string) (fs.FileInfo, error)
 	DiskFree  func(path string) (uint64, error) // bytes available to the user
+	// Access reports whether the user may access path in mode (accessWrite;
+	// access(2), which writes nothing).
+	Access func(path string, mode uint32) error
+	// LoadInventory reads the remote host inventory (remote.Load).
+	LoadInventory func(sshConfig, hostsTOML string) (remote.Inventory, error)
 	// Sessions lists adhoc's sessions; nil skips the trust check and the
 	// session part of the memory check.
 	Sessions func(ctx context.Context) ([]Session, error)
@@ -136,6 +147,12 @@ func (env Env) Fill() Env {
 	}
 	if env.DiskFree == nil {
 		env.DiskFree = diskFree
+	}
+	if env.Access == nil {
+		env.Access = syscall.Access
+	}
+	if env.LoadInventory == nil {
+		env.LoadInventory = remote.Load
 	}
 	if env.Timeout <= 0 {
 		env.Timeout = DefaultTimeout

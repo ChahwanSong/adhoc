@@ -11,6 +11,10 @@
 // doubleClick shows it), a click on an attention chip shows that session,
 // the wheel moves the selection. Below compactHeight rows the layout turns
 // compact (one line per session).
+//
+// Tab switches to the Hosts tab (hosts.go, v0.7): the remote inventory
+// with reachability, SSH windows and quick exec. M-h (a daemon focus
+// request, Snapshot.TabSeq) opens it from anywhere.
 package sidebar
 
 import (
@@ -122,6 +126,13 @@ type model struct {
 	visGroups bool
 	visOrder  []int
 	visMatch  map[int][]int
+
+	// Hosts tab (hosts.go, v0.7): the active tab (rpc.TabSessions or
+	// rpc.TabHosts), the selected row's key ("g:<group>" or "h:<host>")
+	// and the folded groups.
+	tab        string
+	hostCursor string
+	folded     map[string]bool
 }
 
 // Option configures New.
@@ -135,7 +146,7 @@ func GroupByStatus(on bool) Option { return func(m *model) { m.groups = on } }
 // (redialled via client.Path() when the connection drops); width is the
 // configured sidebar width; th is used until a snapshot names the theme.
 func New(client *rpc.Client, th theme.Theme, icons theme.Icons, width int, opts ...Option) tea.Model {
-	m := &model{client: client, th: th, icons: icons, width: width}
+	m := &model{client: client, th: th, icons: icons, width: width, tab: rpc.TabSessions}
 	m.filter = newFilterInput(th, icons)
 	for _, o := range opts {
 		o(m)
@@ -243,10 +254,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case refreshMsg:
 		return m, tea.Tick(refreshInterval, func(time.Time) tea.Msg { return refreshMsg{} })
 	case actionErrMsg:
-		m.flashSeq++
-		m.flash = "! " + msg.err.Error()
-		seq := m.flashSeq
-		return m, tea.Tick(flashDuration, func(time.Time) tea.Msg { return flashDoneMsg{seq} })
+		return m, m.setFlash("! " + msg.err.Error())
 	case flashDoneMsg:
 		if msg.seq == m.flashSeq {
 			m.flash = ""
@@ -274,9 +282,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseWheelMsg:
 		switch msg.Button {
 		case tea.MouseWheelUp:
-			m.step(-1)
+			m.cursorStep(-1)
 		case tea.MouseWheelDown:
-			m.step(1)
+			m.cursorStep(1)
 		}
 	}
 	return m, nil
@@ -328,6 +336,17 @@ func animSteps(s rpc.Snapshot) int {
 // slot displays. The snapshot's theme (ui.theme) restyles the sidebar.
 func (m *model) apply(s rpc.Snapshot) {
 	shownChanged := !m.haveSnap || s.Shown != m.snap.Shown
+	// A focus request for a tab (M-h) switches to it; Tab in the sidebar
+	// switches locally, so only a new request counts. A sidebar that has
+	// no snapshot yet (just started, still dialing the daemon) follows the
+	// last request: M-h pressed before it subscribed must not be lost.
+	if s.Tab != "" && s.TabSeq != 0 && (!m.haveSnap || s.TabSeq != m.snap.TabSeq) {
+		defer m.setTab(s.Tab)
+	}
+	// The host cursor follows the SSH window put in the slot.
+	if s.ShownSSH != "" && (!m.haveSnap || s.ShownSSH != m.snap.ShownSSH) {
+		m.hostCursor = "h:" + s.ShownSSH
+	}
 	// Where the cursor's row is on screen, in case its session goes.
 	pos := -1
 	if m.haveSnap {
@@ -500,7 +519,12 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	if m.editing {
 		return m.filterKey(k)
 	}
+	if m.tab == rpc.TabHosts {
+		return m.hostKey(k)
+	}
 	switch keyName(k) {
+	case "tab", "shift+tab":
+		m.setTab(rpc.TabHosts)
 	case "j", "down":
 		m.step(1)
 	case "k", "up":
@@ -661,13 +685,22 @@ func (m *model) filterKey(k tea.KeyPressMsg) tea.Cmd {
 		m.filter.Blur()
 		return nil
 	case "up", "ctrl+p":
-		m.step(-1)
+		m.cursorStep(-1)
 		return nil
 	case "down", "ctrl+n":
-		m.step(1)
+		m.cursorStep(1)
 		return nil
 	}
 	return m.filterInput(k)
+}
+
+// cursorStep moves the cursor of the active tab delta rows.
+func (m *model) cursorStep(delta int) {
+	if m.tab == rpc.TabHosts {
+		m.hostStep(delta)
+		return
+	}
+	m.step(delta)
 }
 
 // filterInput feeds msg to the filter input; a changed query puts the
@@ -677,7 +710,11 @@ func (m *model) filterInput(msg tea.Msg) tea.Cmd {
 	var cmd tea.Cmd
 	m.filter, cmd = m.filter.Update(msg)
 	if m.filter.Value() != before {
-		m.stepTo(false)
+		if m.tab == rpc.TabHosts {
+			m.firstHostRow()
+		} else {
+			m.stepTo(false)
+		}
 	}
 	return cmd
 }
@@ -696,6 +733,13 @@ func (m *model) clearFilter() {
 // session.
 func (m *model) click(x, y int) tea.Cmd {
 	h, ok := m.compose().hitAt(x, y)
+	if ok && h.tab != "" {
+		m.setTab(h.tab)
+		return nil
+	}
+	if ok && m.tab == rpc.TabHosts {
+		return m.clickHost(h.session)
+	}
 	if !ok || h.session < 0 || h.session >= len(m.snap.Sessions) {
 		return nil
 	}
@@ -747,17 +791,34 @@ func (m *model) run(calls ...rpcCall) tea.Cmd {
 // compose renders the current state (View and mouse hit-testing share it).
 func (m *model) compose() frame {
 	order, match := m.visible()
-	o := renderOpts{flash: m.flash, order: order, match: match, groups: m.groups, marked: m.marked}
+	o := renderOpts{flash: m.flash, order: order, match: match, groups: m.groups, marked: m.marked,
+		tabs: len(m.snap.Hosts) > 0 || m.tab == rpc.TabHosts}
 	if !m.online {
 		o.banner = "daemon reconnecting" + m.icons.Ellipsis
 	}
+	var rows []hostRow
+	shown, total := len(order), len(m.snap.Sessions)
+	if m.tab == rpc.TabHosts {
+		rows = m.hostRows()
+		shown, total = 0, len(m.snap.Hosts)
+		for _, r := range rows {
+			if r.host >= 0 {
+				shown++
+			}
+		}
+	}
 	if m.editing || m.query() != "" {
 		m.filter.SetWidth(max(m.width-12, 4))
-		f := filterView{input: m.filter.View(), cursorX: -1, shown: len(order), total: len(m.snap.Sessions)}
+		f := filterView{input: m.filter.View(), cursorX: -1, shown: shown, total: total}
 		if c := m.filter.Cursor(); c != nil && m.editing {
 			f.cursorX = c.X
 		}
 		o.filter = &f
+	}
+	if m.tab == rpc.TabHosts {
+		p := painter{th: m.th, ic: m.icons, w: max(m.width, 1), frame: m.frame,
+			compact: m.height > 0 && m.height < compactHeight, pulseAlt: m.th.PulseShade()}
+		return hostsLayout(m.snap, rows, m.hostIndex(rows), m.width, m.height, m.folded, o, p)
 	}
 	return layout(m.snap, m.cursor, m.width, m.height, m.th, m.icons, m.frame, o)
 }
@@ -800,4 +861,12 @@ func styleFilterInput(in *textinput.Model, th theme.Theme) {
 	ts.Focused.Text, ts.Blurred.Text = text, text
 	ts.Focused.Placeholder, ts.Blurred.Placeholder = ph, ph
 	in.SetStyles(ts)
+}
+
+// setFlash shows text in the footer for flashDuration.
+func (m *model) setFlash(text string) tea.Cmd {
+	m.flashSeq++
+	m.flash = text
+	seq := m.flashSeq
+	return tea.Tick(flashDuration, func(time.Time) tea.Msg { return flashDoneMsg{seq} })
 }

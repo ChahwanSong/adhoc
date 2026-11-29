@@ -181,7 +181,9 @@ func (d *Daemon) observe(ctx context.Context, procs []claude.ProcStatus) {
 			switch {
 			case awaitingLaunch(s):
 				// Suspended or queued by the restore: no pane on purpose.
-			case s.info.State == status.Exited && s.info.Detail == detailCwdMissing:
+			case s.info.State == status.Exited && (s.info.Detail == detailCwdMissing || s.info.Detail == detailRestoreFailed):
+				// Keep why it is not running (the restore set it); a
+				// later tick must not reduce it to "not running".
 			case s.info.State != status.Exited:
 				s.info = status.Info{State: status.Exited, Detail: detailNotRunning, Unread: s.info.Unread,
 					Since: now, LastMessage: s.info.LastMessage}

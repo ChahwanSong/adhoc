@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ChahwanSong/adhoc/internal/hook"
 )
 
 // hooksFile mirrors the parts of hooks/hooks.json claude reads.
@@ -247,8 +249,12 @@ func TestHooksJSONShape(t *testing.T) {
 			t.Errorf("hooks.json misses %s", ev)
 			continue
 		}
-		if len(groups) != 1 || len(groups[0].Hooks) != 1 {
-			t.Errorf("%s: want exactly one hook, got %+v", ev, groups)
+		wantGroups := 1
+		if ev == hook.PreToolUse {
+			wantGroups = 2 // status (async, all tools) + guard (sync, Bash)
+		}
+		if len(groups) != wantGroups || len(groups[0].Hooks) != 1 {
+			t.Errorf("%s: want %d hook group(s) of one hook, got %+v", ev, wantGroups, groups)
 			continue
 		}
 		if groups[0].Matcher != "" {
@@ -272,6 +278,45 @@ func TestHooksJSONShape(t *testing.T) {
 		}
 		if h.Timeout <= 0 {
 			t.Errorf("%s: timeout %d, want > 0", ev, h.Timeout)
+		}
+	}
+}
+
+// TestHooksJSONGuard: PreToolUse carries a second, synchronous group with
+// matcher Bash that runs the remote host guard (plan v0.7 Task 3); the
+// async status hook for all tools stays first and unchanged.
+func TestHooksJSONGuard(t *testing.T) {
+	var hf hooksFile
+	readJSON(t, filepath.Join("files", "hooks", "hooks.json"), &hf)
+	groups := hf.Hooks[hook.PreToolUse]
+	if len(groups) != 2 {
+		t.Fatalf("PreToolUse groups = %+v, want status + guard", groups)
+	}
+	status, guard := groups[0], groups[1]
+	if status.Matcher != "" || !status.Hooks[0].Async || !slices.Equal(status.Hooks[0].Args, []string{"hook", hook.PreToolUse}) {
+		t.Errorf("status group changed: %+v", status)
+	}
+	if guard.Matcher != GuardMatcher || len(guard.Hooks) != 1 {
+		t.Fatalf("guard group = %+v, want matcher %q with one hook", guard, GuardMatcher)
+	}
+	h := guard.Hooks[0]
+	if h.Async {
+		t.Error("guard hook is async: its decision would be ignored")
+	}
+	if h.Type != "command" || h.Command != "${CLAUDE_PLUGIN_ROOT}/"+BinLink {
+		t.Errorf("guard hook command %q (%s)", h.Command, h.Type)
+	}
+	if !slices.Equal(h.Args, []string{"hook", hook.PreToolUse, hook.GuardArg}) {
+		t.Errorf("guard hook args %q", h.Args)
+	}
+	if h.Timeout <= 0 || h.Timeout > 10 {
+		t.Errorf("guard hook timeout %d s, want 1..10", h.Timeout)
+	}
+	for ev, gs := range hf.Hooks {
+		for _, g := range gs[1:] {
+			if ev != hook.PreToolUse {
+				t.Errorf("%s: unexpected extra group %+v", ev, g)
+			}
 		}
 	}
 }

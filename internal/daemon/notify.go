@@ -298,6 +298,7 @@ func (d *Daemon) syncLabels(ctx context.Context) {
 				setPaneCmd(s.rec.PaneID, tmux.OptLabelState, rest))
 		}
 	}
+	cmds = append(cmds, d.sshLabels(want)...)
 	for pane := range d.labels {
 		if _, ok := want[pane]; !ok {
 			delete(d.labels, pane)

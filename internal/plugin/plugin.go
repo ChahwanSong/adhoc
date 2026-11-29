@@ -46,11 +46,20 @@ var Events = []string{
 	hook.SessionEnd,
 }
 
-// Sync reports whether the hook for event runs synchronously (claude waits
-// for it). Only SessionStart and UserPromptSubmit are sync (hook.IsSync),
-// so they can return additionalContext (v0.5); every other event is
-// "async": true.
+// Sync reports whether the event's status hook runs synchronously (claude
+// waits for it). Only SessionStart and UserPromptSubmit are sync
+// (hook.IsSync), so they can return additionalContext (v0.5); every other
+// event's status hook is "async": true. The PreToolUse guard hook
+// (GuardMatcher) is a separate, synchronous entry.
 func Sync(event string) bool { return hook.IsSync(event) }
+
+// GuardMatcher is the matcher of the one extra hook group: PreToolUse also
+// runs `adhoc hook PreToolUse guard` (hook.GuardArg) synchronously for
+// Bash commands, so the remote host guard can answer ask or deny (v0.7,
+// spec §6.12). A "Bash" matcher also covers commands of the Monitor tool.
+// The asynchronous status hook of PreToolUse stays registered for every
+// tool.
+const GuardMatcher = "Bash"
 
 // files is the plugin tree. plugin.json carries a placeholder version that
 // Install replaces.

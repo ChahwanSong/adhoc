@@ -61,6 +61,12 @@
 // orchestration reports whether the context contains adhoc's protocol
 // marker "[adhoc] Orchestration mode is ON".
 //
+// A sync PreToolUse hook that exits 0 may decide on the tool call by
+// printing {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+// "permissionDecision": "allow"|"ask"|"deny", "permissionDecisionReason":
+// "..."}}; with several, deny wins over ask over allow. "/fake bash" acts
+// on it (below); other tool commands ignore it.
+//
 // # Screen and input
 //
 // The UI uses the alternate screen with a header "fakeclaude <name>
@@ -73,6 +79,18 @@
 //	/fake tool [Name] [N] [fail]
 //	                          PreToolUse(Name, default Bash), N s (default 1),
 //	                          PostToolUse (or PostToolUseFailure with "fail")
+//	/fake bash <command>      PreToolUse(Bash) with tool_input.command = the
+//	                          rest of the line, acting on the permission
+//	                          decision of the sync PreToolUse hooks like
+//	                          claude: "deny" skips the tool (no PostToolUse)
+//	                          and shows the reason, "ask" shows the
+//	                          permission dialog (as "/fake perm") with the
+//	                          reason, "allow" or none runs it. Each decision
+//	                          is appended to $FAKECLAUDE_DECISIONLOG
+//	                          (default $FAKECLAUDE_LOG + ".decisions") as
+//	                          {"pid":N,"adhocSid":"...","sessionId":"...",
+//	                          "tool":"Bash","command":"...","decision":
+//	                          "allow"|"ask"|"deny"|"","reason":"...","ts":N}
 //	/fake perm [Name] [N]     PreToolUse + PermissionRequest, sessions file
 //	                          waiting "permission prompt", the permission
 //	                          dialog on screen, Notification(permission_prompt)

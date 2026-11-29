@@ -54,6 +54,8 @@ type Config struct {
 	Env           EnvConfig           `toml:"env"`
 	Orchestration OrchestrationConfig `toml:"orchestration"`
 	Git           GitConfig           `toml:"git"`
+	Guard         Guard               `toml:"guard"`
+	Remote        Remote              `toml:"remote"`
 	// Keys overrides global key bindings: action name (lower case, e.g.
 	// "next", "palette", "jump1") -> tmux key names separated by spaces
 	// ("M-l", "M-/ M-?"; "" or "none" unbinds). In the file a value may
@@ -204,6 +206,8 @@ type fileConfig struct {
 	Env           EnvConfig                 `toml:"env"`
 	Orchestration OrchestrationConfig       `toml:"orchestration"`
 	Git           GitConfig                 `toml:"git"`
+	Guard         Guard                     `toml:"guard"`
+	Remote        Remote                    `toml:"remote"`
 	Keys          map[string]any            `toml:"keys"`
 }
 
@@ -228,6 +232,8 @@ func Load(path string) (Config, error) {
 	cfg.Claude, cfg.UI, cfg.Notify, cfg.Env = fc.Claude, fc.UI, fc.Notify, fc.Env
 	cfg.Orchestration = fc.Orchestration
 	cfg.Git = fc.Git
+	cfg.Guard = fc.Guard
+	cfg.Remote = fc.Remote
 	cfg.Orchestration.ProtocolFile = resolvePath(cfg.Orchestration.ProtocolFile, filepath.Dir(path))
 	for name, prim := range fc.Profiles {
 		p := cfg.Profiles[name]
@@ -237,6 +243,8 @@ func Load(path string) (Config, error) {
 		cfg.Profiles[name] = p
 	}
 	cfg.Keys, cfg.Warnings = decodeKeys(fc.Keys)
+	cfg.Warnings = append(cfg.Warnings, cfg.Guard.normalize()...)
+	cfg.Warnings = append(cfg.Warnings, cfg.Remote.normalize()...)
 	cfg.normalize()
 	return cfg, nil
 }

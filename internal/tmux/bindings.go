@@ -89,6 +89,11 @@ func fixed(cmd string) func(string) string { return func(string) string { return
 //   - v0.6 M-g (git view, spec §6.11): Meta+G is in neither list above
 //     (Ctrl+G, not Alt+G, is Claude Code's external editor), and Windows
 //     Terminal does not bind alt+g.
+//   - v0.7 M-h (Hosts tab, spec §6.8/§6.12), re-checked 2026-11-29 against
+//     the same sources: Meta+H is not a Claude Code default (Ctrl+H, not
+//     Alt+H, is Backspace; the readline set is Alt+B/F/D/Y), and Windows
+//     Terminal binds no alt+h (its Alt defaults are listed above). The
+//     Hangul duplicate M-ㅗ follows from HangulKey.
 var actions = []Action{
 	{Name: "next", Keys: []string{"M-j"}, Desc: "next session", command: shell("nav next")},
 	{Name: "prev", Keys: []string{"M-k"}, Desc: "previous session", command: shell("nav prev")},
@@ -107,6 +112,9 @@ var actions = []Action{
 	// FocusedSessionFormat itself (the active tile's session in the grid).
 	{Name: "git", Keys: []string{"M-g"}, Desc: "git status, diff, log, commit and push of the shown session",
 		command: popup(popupGit, "git --popup")},
+	// v0.7: the sidebar's Hosts tab (remote nodes, spec §6.12), focused.
+	{Name: "hosts", Keys: []string{"M-h"}, Desc: "hosts tab: remote nodes, SSH windows, quick exec",
+		command: shell("focus hosts")},
 	// run-shell expands the format: in the grid window it names the
 	// active tile's session (a live pane's @adhoc_sid, or the exited
 	// session a tile stands in for), elsewhere "" (the shown session).
@@ -485,6 +493,7 @@ func actionNames() string {
 //	M-w/M-ㅈ grid toggle     M-q/M-ㅂ detach-client  M-z/M-ㅋ zoom the shown pane
 //	M-a/M-ㅁ orchestrate toggle (shown session)
 //	M-g/M-ㅎ popup git --popup (shown session)
+//	M-h/M-ㅗ focus hosts (the sidebar's Hosts tab)
 //
 // adhocBin is single-quoted inside the commands, e.g.
 // "run-shell -b '<bin> nav next >/dev/null 2>&1 || true'" (the redirect

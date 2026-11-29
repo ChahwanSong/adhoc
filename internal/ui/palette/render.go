@@ -349,6 +349,17 @@ func (m *model) kindIcon(it Item) (string, color.Color) {
 			return "/", m.th.Working
 		}
 		return "⌂", m.th.Working
+	case KindHost:
+		// The host type, as in the sidebar's Hosts tab.
+		switch {
+		case it.State == "switch" && m.ic.ASCII:
+			return "S", m.th.Accent
+		case it.State == "switch":
+			return "⇄", m.th.Accent
+		case m.ic.ASCII:
+			return "L", m.th.Accent
+		}
+		return "▣", m.th.Accent
 	}
 	switch status.State(it.State) {
 	case status.Working:

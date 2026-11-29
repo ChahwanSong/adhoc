@@ -59,6 +59,7 @@ func cheats(bound map[string]string, ic theme.Icons) [][2]string {
 	add(keyhint.Jumps(bound, ic.Ellipsis), "jump to session")
 	add(keyhint.Global(bound, "attention"), "next needing attention")
 	add(keyhint.Global(bound, "focus"), "sidebar focus")
+	add(keyhint.Global(bound, "hosts"), "hosts / SSH windows")
 	add(keyhint.Global(bound, "help"), "keys and tips")
 	add(keyhint.Global(bound, "detach"), "detach (sessions keep running)")
 	return rows

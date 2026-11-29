@@ -229,6 +229,8 @@ func (m *renameModel) View() tea.View {
 }
 
 // RunConfirm asks a yes/no question titled title; Esc/n answer false.
+// The title is word-wrapped to the terminal width (a newline in it starts
+// a new paragraph), so a long question is never cut.
 func RunConfirm(title string) (bool, error) {
 	m := &confirmModel{st: newStyles(popupTheme), title: title}
 	if _, err := run(m); err != nil {
@@ -240,13 +242,31 @@ func RunConfirm(title string) (bool, error) {
 type confirmModel struct {
 	st     styles
 	title  string
+	width  int  // terminal width (0 until known)
 	yes    bool // highlighted choice; "No" is the default
 	answer bool
+}
+
+// titleLines is the title wrapped to the width (one-cell margins).
+func (m *confirmModel) titleLines() []string {
+	w := m.width - 2
+	if w < 10 {
+		w = 78
+	}
+	var out []string
+	for _, para := range strings.Split(m.title, "\n") {
+		out = append(out, strings.Split(m.st.warning.Width(w).Render(para), "\n")...)
+	}
+	return out
 }
 
 func (m *confirmModel) Init() tea.Cmd { return nil }
 
 func (m *confirmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if ws, ok := msg.(tea.WindowSizeMsg); ok {
+		m.width = ws.Width
+		return m, nil
+	}
 	k, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
@@ -273,11 +293,10 @@ func (m *confirmModel) View() tea.View {
 	if m.yes {
 		yes, no = st.chosen, st.choice
 	}
-	return screen([]string{
-		st.warning.Render(m.title),
+	lines := append(m.titleLines(),
 		"",
-		yes.Render("Yes") + " " + no.Render("No"),
+		yes.Render("Yes")+" "+no.Render("No"),
 		"",
-		st.hints("y", "yes", "n", "no", "enter", "choose"),
-	}, nil)
+		st.hints("y", "yes", "n", "no", "enter", "choose"))
+	return screen(lines, nil)
 }

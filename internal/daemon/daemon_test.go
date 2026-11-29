@@ -23,6 +23,7 @@ import (
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/plugin"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
+	"github.com/ChahwanSong/adhoc/internal/sshloop"
 	"github.com/ChahwanSong/adhoc/internal/status"
 	"github.com/ChahwanSong/adhoc/internal/store"
 	"github.com/ChahwanSong/adhoc/internal/testutil"
@@ -83,6 +84,9 @@ func stubMain(args []string) int {
 		// The plugin's bin/adhoc points at this binary (the daemon installs
 		// it with adhocBin = stubBin), so hooks reach the daemon as in prod.
 		return hook.Run(args[1:], os.Stdin, os.Stdout, os.Getenv)
+	case "ssh-loop":
+		// SSH windows run the real ssh-loop (v0.7); ssh is a fake on PATH.
+		return sshloop.Main(args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)
 	case "hook-tmux":
 		if len(args) != 5 || args[1] != "died" {
 			return 2
@@ -195,6 +199,9 @@ func newEnv(t *testing.T, opts ...envOpt) *testEnv {
 	e.tm.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8", "TERM=xterm-256color",
 		stubEnv + "=1", "FAKECLAUDE_LOG=" + e.logPath,
+		// The stub (sidebar, hooks) is this test binary; under -race it
+		// would sleep 1 s at every exit (atexit_sleep_ms).
+		"GORACE=atexit_sleep_ms=0",
 	}
 	for k, v := range vars {
 		e.tm.Env = append(e.tm.Env, k+"="+v)
@@ -243,6 +250,11 @@ func (e *testEnv) cleanup() {
 	// tmux 3.4 does not always unlink the socket on kill-server.
 	if strings.HasSuffix(sock, "/"+e.p.Socket) {
 		_ = os.Remove(sock)
+	}
+	// Pane processes (fakeclaude, hooks) exit on SIGHUP a moment after
+	// kill-server; let them finish writing before the temp dir goes.
+	if n := testutil.WaitEnvGone(e.t, "ADHOC_SOCKET="+e.p.Socket, 5*time.Second); n > 0 {
+		e.t.Logf("%d pane processes of %s still running after kill-server", n, e.p.Socket)
 	}
 }
 

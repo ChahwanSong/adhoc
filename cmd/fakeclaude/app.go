@@ -52,10 +52,11 @@ type step struct {
 }
 
 type toolCall struct {
-	name    string
-	id      string
-	input   map[string]any
-	started time.Time
+	name     string
+	id       string
+	input    map[string]any
+	started  time.Time
+	decision permDecision // of the sync PreToolUse hooks
 }
 
 type subagent struct {
@@ -243,7 +244,7 @@ func (a *app) exec(line string) (int, bool) {
 	case line == "/compact":
 		a.compact(time.Second)
 	case len(fields) > 0 && fields[0] == "/fake":
-		return a.fake(fields[1:])
+		return a.fake(fields[1:], line)
 	case strings.HasPrefix(line, "/"):
 		a.ui.echo("  unknown command: " + fields[0])
 	default:
@@ -252,7 +253,9 @@ func (a *app) exec(line string) (int, bool) {
 	return 0, false
 }
 
-func (a *app) fake(args []string) (int, bool) {
+// fake runs a "/fake ..." command; args are its words after "/fake", line
+// the whole input line.
+func (a *app) fake(args []string, line string) (int, bool) {
 	arg := func(i int, def string) string {
 		if len(args) > i {
 			return args[i]
@@ -277,6 +280,17 @@ func (a *app) fake(args []string) (int, bool) {
 		name := arg(1, "Bash")
 		a.startTurn(prompt, a.toolStart(short, name, nil), a.toolEnd(secs(2, 1), arg(3, "") == "fail", nil),
 			a.stopStep(2*short, "fake tool done: "+name))
+	case "bash":
+		// The command is the rest of the line, verbatim.
+		_, rest, _ := strings.Cut(line, "bash")
+		command := strings.TrimSpace(rest)
+		if command == "" {
+			a.ui.echo("  usage: /fake bash <command>")
+			break
+		}
+		input := map[string]any{"command": command, "description": "run " + clipRunes(command, 60)}
+		a.startTurn(prompt, a.toolStart(short, "Bash", input),
+			a.decisionStep(short/2, a.toolEnd(3*short, false, nil), a.stopStep(2*short, "fake bash done")))
 	case "perm":
 		name := arg(1, "Bash")
 		a.startTurn(prompt, a.toolStart(short, name, nil), a.permStep(short/2), a.toolEnd(secs(2, 1), false, nil),
@@ -395,7 +409,32 @@ func (a *app) toolStart(after time.Duration, name string, input map[string]any) 
 		}
 		a.tool = toolCall{name: name, id: newToolUseID(), input: input, started: time.Now()}
 		a.ui.echo("● " + name + "(" + fmt.Sprint(input["description"]) + ")")
-		a.hook(evPreToolUse, name, map[string]any{"tool_name": name, "tool_input": input, "tool_use_id": a.tool.id})
+		a.tool.decision = a.hook(evPreToolUse, name, map[string]any{"tool_name": name, "tool_input": input, "tool_use_id": a.tool.id})
+	}}
+}
+
+// decisionStep acts on the PreToolUse hooks' decision about the tool
+// call toolStart began, the way claude does: "deny" skips the tool (no
+// PostToolUse) and tells the model why, "ask" shows the permission prompt
+// with the hook's reason, "allow" or no decision runs the tool. Every
+// decision is logged (logDecision). rest are the steps that run the tool
+// and end the turn.
+func (a *app) decisionStep(after time.Duration, rest ...step) step {
+	return step{after, func() {
+		d := a.tool.decision
+		cmd, _ := a.tool.input["command"].(string)
+		logDecision(a.s.id, a.tool.name, cmd, d)
+		switch d.Decision {
+		case decisionDeny:
+			a.ui.echo("  ⎿  Error: PreToolUse hook denied this tool call: " + clipRunes(d.Reason, 200))
+			a.tool = toolCall{}
+			a.steps = []step{a.stopStep(100*time.Millisecond, "fake: the tool call was denied")}
+		case decisionAsk:
+			a.ui.echo("  ⎿  PreToolUse hook asks: " + clipRunes(d.Reason, 200))
+			a.steps = append([]step{a.permStep(0)}, rest...)
+		default:
+			a.steps = rest
+		}
 	}}
 }
 
@@ -542,8 +581,9 @@ var turnEvents = map[string]bool{
 
 // hook emits event with claude's common payload fields (session_id,
 // transcript_path, cwd, hook_event_name, prompt_id, permission_mode) plus
-// fields. target is what a hook matcher is tested against.
-func (a *app) hook(event, target string, fields map[string]any) {
+// fields. target is what a hook matcher is tested against. It returns the
+// permission decision of the sync PreToolUse hooks (zero otherwise).
+func (a *app) hook(event, target string, fields map[string]any) permDecision {
 	p := map[string]any{
 		"session_id":      a.s.id,
 		"transcript_path": a.s.transcriptPath(),
@@ -559,17 +599,18 @@ func (a *app) hook(event, target string, fields map[string]any) {
 	for k, v := range fields {
 		p[k] = v
 	}
-	contexts, errs := a.hooks.emit(event, target, a.s.id, p)
+	res, errs := a.hooks.emit(event, target, a.s.id, p)
 	for _, err := range errs {
 		a.ui.echo("  " + err.Error())
 	}
-	for _, c := range contexts {
+	for _, c := range res.contexts {
 		prompt, _ := fields["prompt"].(string)
 		source, _ := fields["source"].(string)
 		logContext(a.s.id, event, prompt, source, c)
 		first, _, _ := strings.Cut(c, "\n")
 		a.ui.echo(fmt.Sprintf("  ⎿  %s hook context (%d chars): %s", event, len([]rune(c)), clipRunes(first, 60)))
 	}
+	return res.decision
 }
 
 // clipRunes cuts s to at most n characters, marking a cut with "…".
@@ -683,14 +724,23 @@ func (a *app) statusLines() []string {
 		}
 		return lines
 	case a.waitOn == "perm":
-		return []string{
+		lines := []string{
 			" " + a.tool.name + " command",
 			" " + fmt.Sprint(a.tool.input["description"]),
+		}
+		if r := a.tool.decision.Reason; a.tool.decision.Decision == decisionAsk && r != "" {
+			// Real claude 2.1: "│ Hook PreToolUse:Bash requires
+			// confirmation for this command:" then "│ <reason> [plugin:adhoc]".
+			lines = append(lines,
+				" │ Hook PreToolUse:"+a.tool.name+" requires confirmation for this command:",
+				" │ "+clipRunes(r, 160))
+		}
+		return append(lines,
 			" Do you want to proceed?",
 			" ❯ 1. Yes",
 			"   2. No  (y/n)",
 			" Esc to cancel · Tab to amend",
-		}
+		)
 	case a.waitOn == "ask":
 		return []string{
 			" ☐ Fake",

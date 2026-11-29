@@ -12,6 +12,7 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/config"
 	"github.com/ChahwanSong/adhoc/internal/paths"
+	"github.com/ChahwanSong/adhoc/internal/remote"
 )
 
 // fakeEnv is an in-memory machine for the checks.
@@ -26,6 +27,12 @@ type fakeEnv struct {
 	calls []string
 	free  uint64
 	sess  []Session
+	// readOnly paths fail Access(write).
+	readOnly map[string]bool
+	// inv/invErr answer LoadInventory; invCalls records its arguments.
+	inv      remote.Inventory
+	invErr   error
+	invCalls []string
 }
 
 const (
@@ -49,10 +56,12 @@ func newFake(wsl bool) *fakeEnv {
 			"/h/data/plugin/.claude-plugin/plugin.json": `{"name":"adhoc","version":"v0.3.0"}`,
 			"/h/data/plugin/bin/adhoc":                  "",
 		},
-		dirs: map[string]bool{"/h/state": true},
+		dirs: map[string]bool{"/h/state": true, "/h/run": true},
 		cmds: map[string]func(context.Context, []string) ([]byte, error){
 			"tmux":   func(context.Context, []string) ([]byte, error) { return []byte("tmux 3.4\n"), nil },
 			"claude": func(context.Context, []string) ([]byte, error) { return []byte("2.1.332 (Claude Code)\n"), nil },
+			// OpenSSH prints its version on stderr: stdout is empty.
+			"ssh": func(context.Context, []string) ([]byte, error) { return nil, nil },
 		},
 		free: 50 << 30,
 	}
@@ -152,6 +161,24 @@ func (f *fakeEnv) env() Env {
 			return nil, &fs.PathError{Op: "stat", Path: name, Err: fs.ErrNotExist}
 		},
 		DiskFree: func(string) (uint64, error) { return f.free, nil },
+		Access: func(name string, mode uint32) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			_, isFile := f.files[name]
+			switch {
+			case !f.dirs[name] && !isFile:
+				return fs.ErrNotExist
+			case mode&accessWrite != 0 && f.readOnly[name]:
+				return fs.ErrPermission
+			}
+			return nil
+		},
+		LoadInventory: func(sshConfig, hostsTOML string) (remote.Inventory, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.invCalls = append(f.invCalls, sshConfig+"|"+hostsTOML)
+			return f.inv, f.invErr
+		},
 		Sessions: func(context.Context) ([]Session, error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()

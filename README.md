@@ -113,6 +113,7 @@ adhoc setup-wsl       # WSL에서: .wslconfig에 instanceIdleTimeout=-1 추가 (
 | `M-r` | `M-ㄱ` | 표시 중인 세션 재개 (종료된 claude를 같은 대화로 다시 시작; 그리드에서는 선택한 칸의 세션) |
 | `M-a` | `M-ㅁ` | 표시 중인 세션의 오케스트레이션 켜기/끄기 (다음 프롬프트부터 적용; 그리드에서는 선택한 칸의 세션; 아래 [오케스트레이션](#오케스트레이션)) |
 | `M-g` | `M-ㅎ` | 표시 중인 세션의 git 팝업: 상태·diff·로그, 커밋, push (그리드에서는 선택한 칸의 세션; 아래 [git 팝업](#git-팝업)) |
+| `M-h` | `M-ㅗ` | Hosts 탭: 원격 호스트, SSH 창, 빠른 실행 (아래 [원격 노드](#원격-노드)) |
 | `M-z` | `M-ㅋ` | 슬롯 줌 토글 (그리드에서는 선택한 칸) |
 | `M-q` | `M-ㅂ` | detach (세션은 계속 실행) |
 
@@ -352,11 +353,247 @@ claude가 오케스트레이터로 일합니다: "이 기능 검토하고 구현
   "add 함수를 검토하고 음수 처리 버그가 있으면 고치고 테스트를 추가해"에서는 `adhoc:implementer`가 고치고
   테스트를 추가한 뒤 `adhoc:reviewer`가 독립 검증(PASS)하고 보고했습니다.
 
+## 원격 노드
+
+v0.7부터 adhoc은 사용자가 관리하는 스토리지 노드·GPU 노드·네트워크 스위치를 다룹니다. 인증은 전부 시스템
+OpenSSH(`ssh`)와 사용자의 ssh 설정·agent에 맡기며, adhoc은 비밀번호나 OTP를 저장하거나 대신 입력하지 않습니다.
+`M-h`(Hosts 탭)에서 그룹별 호스트와 접속 가능 여부를 보고, Enter로 호스트의 SSH 창을 세션처럼 엽니다.
+접속 가능 여부는 30초마다 각 호스트의 ssh 포트에 TCP로 연결해 봅니다(ICMP 없음, 동시 16개, 호스트당 최대
+3초, ProxyJump 호스트는 건너뜀). 응답하지 않는 호스트가 많아도 응답하는 호스트는 몇 초 안에 표시됩니다.
+SSH 창이 연결되거나 끊기면 바로 다시 확인합니다.
+
+### Hosts 탭
+
+그룹별로 묶여 있고(`ssh-config` 그룹은 맨 아래), 한 줄은 `● ▣ gpu1 ! ▸   12ms`처럼 보입니다.
+
+| 표시 | 뜻 |
+|---|---|
+| `●` 초록 / 빨강 / 회색 | ssh 포트 응답 / 응답 없음(오른쪽에 `timeout`, `refused`, `dns` 등) / 아직 확인 전이거나 ProxyJump 뒤(`proxy`) |
+| `▣` / `⇄` | 리눅스 호스트 / 스위치 |
+| `!` | `risk = "critical"` 호스트 |
+| `▸` / `◦` | SSH 창이 연결됨 / 끊겨서 재접속을 기다림 |
+
+| 키 | 동작 |
+|---|---|
+| `j` / `k` / `↓` / `↑`, `Home` / `End` | 커서 이동 |
+| `Enter` | 호스트: SSH 창 열기(이미 있으면 보여 주기) · 그룹: 접기/펴기 |
+| `Space`, `h` / `l` | 그룹 접기·펴기 / 접기 / 펴기 |
+| `x` | 빠른 실행 팝업(호스트 또는 그룹; 필터가 켜져 있으면 그룹에서 보이는 호스트만) |
+| `c` | SSH 창 닫기 (연결된 창은 먼저 확인: 원격 셸은 SIGHUP을 받음) |
+| `r` | 인벤토리 다시 읽고 바로 접속 확인 |
+| `/` | 필터 (이름 외에 그룹·주소·태그·벤더·메모도 검색) |
+| `Tab` | Sessions 탭으로 |
+| `?` / `q`, `Esc` | 도움말 / 세션으로 포커스 |
+
+SSH 창에서 ssh가 끝나면 `── disconnected from gpu1: … ──  Enter reconnect · q close`가 나옵니다. Enter(또는
+`r`)는 다시 접속하고(그 사이 고친 `hosts.toml`·ssh 설정을 다시 읽음), `q`는 창을 닫습니다. `config.toml`의
+`[remote] auto_reconnect = "5s"`를 두면 연결이 끊긴 경우(ssh 종료 코드 255) 그 시간 뒤 자동으로 다시 접속합니다
+(아무 키나 누르면 멈춤). 인벤토리에 없는 호스트의 SSH 창(`adhoc ssh <와일드카드로 맞는 호스트>`)은
+`(open windows)` 그룹에 나타납니다. SSH 창 수는 탭 이름 옆(`Hosts 5/9 · 2 ssh`)에 보입니다.
+
+빠른 실행 팝업은 명령을 받아 가드로 검사하고(위험하거나 critical 호스트의 쓰기 명령이면 전체 사유를 보여 주고
+확인), `adhoc exec`로 실행합니다. 결과가 끝나면 Enter는 다음 명령, `v`는 출력 전체를 `less`로 스크롤해 보기
+(`~/.local/state/adhoc/exec-last.log`에도 저장), `q`/`Esc`는 닫기입니다. 30초가 지나면 기다리기를 멈출 뿐
+명령은 호스트에서 계속 돌 수 있습니다.
+
+### 인벤토리: `~/.ssh/config` + `hosts.toml`
+
+호스트 목록은 두 곳을 합칩니다(둘 다 읽기만 함).
+
+- `~/.ssh/config`(`Include` 포함)의 `Host` 별칭. 와일드카드·부정 패턴(`Host *`, `Host !x`)은 빠지고,
+  `hosts.toml`에 없는 호스트는 그룹 `ssh-config`, 종류 `linux`, 위험도 `normal`이 됩니다.
+- `~/.config/adhoc/hosts.toml`: 그룹·종류·스위치 벤더·태그·위험도를 붙입니다. `name`이 ssh 별칭과 같으면
+  그 호스트에 덧붙고(ProxyJump·IdentityFile·Match 등은 ssh 설정 그대로), 다르면 새 호스트로 추가됩니다.
+  exec와 SSH 창은 `hosts.toml`에 직접 적은 `address`/`user`/`port`만 ssh에 넘기고(`-o HostName`, `-l`, `-p`),
+  나머지는 ssh가 별칭으로 스스로 정합니다. 한 `Host` 줄에 함께 적힌 별칭(`Host stor1 s1`)은 같은 장비로 보고,
+  하나에 붙인 `type`·`vendor`·`risk = "critical"`이 자기 항목이 없는 나머지 별칭에도 적용됩니다.
+
+```toml
+[groups.storage]
+description = "Ceph·ZFS 스토리지"
+[groups.gpu]
+description = "학습용 GPU 노드"
+[groups.switch]
+description = "ToR·spine 스위치"
+
+[[host]]
+name = "stor1"               # ssh 별칭이면 address/user/port 생략 가능
+address = "10.0.1.11"
+user = "ops"
+group = "storage"
+tags = ["ceph", "rack-a"]
+risk = "critical"            # 읽기 전용이 아닌 명령은 모두 확인 (아래 가드)
+notes = "Ceph MON + OSD"
+
+[[host]]
+name = "gpu1"
+address = "10.0.2.21"
+port = 2222
+group = "gpu"
+tags = ["a100"]
+
+[[host]]
+name = "leaf1"
+address = "10.0.9.1"
+group = "switch"
+type = "switch"              # linux(기본) | switch
+vendor = "arista"            # arista | cisco | juniper | sonic | cumulus
+
+[[host]]
+name = "spine1"
+address = "10.0.9.254"
+group = "switch"
+type = "switch"
+vendor = "juniper"
+risk = "critical"
+```
+
+키: `name`(필수), `address`, `user`, `port`(기본 22), `group`, `type`, `vendor`, `tags`, `risk`
+(`normal` | `critical`), `notes`. 그룹·호스트 이름은 ASCII 영문자·숫자·`.`·`_`·`-`만 씁니다(한글 그룹 이름은 쓸 수
+없고 `description`에 적으세요). 모르는 키, 잘못된 `type`/`risk`/`port`, 중복 이름은 오류로 처리합니다
+(예: `risk = "critcal"` 오타가 조용히 `normal`이 되는 일이 없도록). `adhoc doctor`의 `hosts` 항목이 파싱
+오류와 호스트 수를 보여 줍니다. 테스트나 별도 인벤토리에는 `ADHOC_SSH_CONFIG=<경로>`(`none` = ssh 설정
+안 읽음)와 `ADHOC_HOSTS=<경로>`를 쓰세요. `ADHOC_HOME`으로 격리하면 `~/.ssh/config` 대신
+`$ADHOC_HOME/config/ssh_config`를 읽습니다. 이 두 경우 그 파일은 `ssh -F`로 넘어가는데, ssh는 `-F` 파일의
+상대 경로 `Include`를 그 파일 옆이 아니라 실제 `~/.ssh` 기준으로 찾습니다. 그래서 adhoc은 이런 파일의 상대
+`Include`를 오류로 처리합니다(격리된 실행이 실제 호스트를 보지 않도록): 절대 경로나 `~/...`를 쓰세요.
+`~/.ssh/config`의 상대 `Include`는 ssh와 같이 `~/.ssh` 기준입니다.
+
+#### 스위치 벤더 추가
+
+내장 벤더는 arista, cisco, juniper, sonic, cumulus입니다. 다른 벤더(Dell OS10, Mellanox Onyx, Huawei 등)나
+내장 벤더의 보충은 `config.toml`에 적습니다. 모르는 벤더의 스위치는 `adhoc doctor`가 경고합니다.
+
+```toml
+[remote.vendors.dellos10]
+no_paging = "terminal length 0"          # exec가 명령 앞에 입력하는 페이징 끄기 (ssh -tt)
+linux_shell = false                      # true면 리눅스 위험 패턴도 적용
+read_only = ["show", "ping"]             # critical 호스트에서 읽기 전용으로 볼 명령 접두어
+error_markers = ["% Error"]              # 출력에 있으면 exec가 cli-error로 보고
+dangerous = [{ name = "write memory", regexp = '(?i)^\s*wr(ite)?\s+mem' }]
+```
+
+### `adhoc exec`: 여러 호스트에 같은 명령
+
+```sh
+adhoc exec -g gpu -- 'nvidia-smi --query-gpu=name,temperature.gpu,utilization.gpu --format=csv'
+adhoc exec -g storage -t ceph --timeout 60s -- 'ceph -s'
+adhoc exec -H leaf1,spine1 -- 'show interfaces status'
+adhoc exec -g gpu --json -- 'df -h /data' | jq '.results[] | {host, err_class, stdout}'
+```
+
+- `-g 그룹`과 `-H 호스트`(반복 가능, 쉼표 목록)로 고른 호스트를 합치고, `-t 태그`로 좁힙니다(`-t`만 쓰면
+  그 태그를 가진 모든 호스트). 명령은 `--` 뒤에 둡니다. 인벤토리에 없는 이름도 ssh가 아는 호스트면 실행합니다.
+- 최대 `--parallel`(기본 16)개 호스트에서 동시에 실행하고, 끝나는 대로 호스트마다 색깔 상태·걸린 시간과 들여쓴
+  출력을 보여 준 뒤 요약 표를 출력합니다. 종료 코드: 모두 성공 0, 하나라도 실패 1, 사용법 오류 2.
+- ssh는 항상 `BatchMode=yes`(암호를 묻지 않음), `ConnectTimeout`(`--connect-timeout`, 기본 5초)로 실행하고,
+  에이전트·X11·포트 포워딩과 `LocalCommand`는 끕니다(`-a -x -o ClearAllForwardings=yes -o
+  PermitLocalCommand=no`). 호스트별 시간 제한은 `--timeout`(기본 30초)입니다. 시간이 지나거나 Ctrl+C로 멈추면
+  adhoc은 기다리기를 그만둘 뿐이며, pty 없이 실행된 원격 명령은 호스트에서 끝까지 돌 수 있습니다(멱등이 아닌 명령은
+  다시 실행하기 전에 확인하세요). 실패는 `timeout`, `dns`, `auth`, `hostkey`, `exit`, `connect`, `canceled`,
+  `cli-error`로 분류해 해결 방법과 함께 보여 줍니다.
+- 터미널에서 직접 실행할 때 가드가 물을 명령(위험 패턴, critical 호스트의 쓰기)이면 사유를 보여 주고 `y`를
+  기다립니다(`--yes`로 생략). 스크립트·파이프나 `--json`에서는 묻지 않습니다(claude의 Bash는 가드 hook이 검사).
+- 출력은 호스트·스트림마다 `--max-output`(기본 64k)에서 UTF-8 문자를 깨지 않게 자르고 표시를 남기며, 제어
+  문자와 터미널 escape 시퀀스는 지웁니다.
+- 스위치: Arista·Cisco·Juniper는 `ssh -tt`로 CLI를 열어 페이징 끄기(`terminal length 0`,
+  `set cli screen-length 0`)와 명령을 입력하므로 출력에 프롬프트와 입력한 명령이 함께 보입니다. CLI 세션은
+  명령이 틀려도 0으로 끝나므로, 출력에 장비의 오류 표시(`% Invalid input`, `% Incomplete command`,
+  `syntax error` 등)가 있으면 `cli-error`(실패)로 보고합니다. SONiC·Cumulus는 리눅스처럼 실행합니다.
+- `--json`은 에이전트용입니다: `{command, total, ok, failed, results[]}`, 결과마다 `host`, `err_class`,
+  `exit_code`, `stdout`, `stderr`, `truncated`, `duration_ms`, 실패 시 `error`·`hint`, 인벤토리에 없는 호스트는
+  `note: "not in inventory"`.
+
+### OTP·비밀번호 호스트: ControlMaster 재사용
+
+`adhoc exec`과 adhoc의 SSH 창은 같은 ControlMaster 옵션을 씁니다:
+`-o ControlMaster=auto -o ControlPath=<런타임 디렉터리>/ssh-%C -o ControlPersist=10m
+-o ServerAliveInterval=15 -o ServerAliveCountMax=3`
+(런타임 디렉터리는 `$XDG_RUNTIME_DIR/adhoc`, 없으면 `~/.local/state/adhoc/run`; `ControlPersist`는 `config.toml`의
+`[remote] control_persist`로 바꿈). keepalive 덕분에 PC 절전이나 VPN 끊김으로 상대가 조용히 사라진 연결은 약
+45초 안에 스스로 닫히고, 다음 exec나 재접속은 새로 연결합니다. 그래서 OTP나 비밀번호만
+받는 호스트도 다음처럼 쓸 수 있습니다.
+
+1. Hosts 탭(`M-h`)에서 그 호스트를 골라 Enter로 SSH 창을 열고 평소처럼 로그인합니다(OTP 입력).
+2. 이후 `adhoc exec -H 그 호스트 -- ...`는 열린 연결을 재사용하므로 다시 묻지 않습니다. 창을 닫아도 연결은
+   10분 동안 유지됩니다.
+
+연결이 없으면 exec는 기다리지 않고 바로 `auth`로 실패하며 "SSH 창을 한 번 열라"는 힌트를 줍니다. adhoc 밖의
+터미널에서 연결을 만들고 싶다면 같은 옵션으로 접속하세요:
+
+```sh
+ssh -o ControlMaster=auto -o ControlPath="$XDG_RUNTIME_DIR/adhoc/ssh-%C" -o ControlPersist=10m <호스트>
+```
+
+명령줄의 ControlPath가 `~/.ssh/config`의 ControlPath보다 우선하므로 ssh 설정에 따로 둔 ControlMaster 소켓은
+exec가 쓰지 않습니다. 런타임 디렉터리 경로가 너무 길면(유닉스 소켓
+경로 제한) 연결 재사용이 꺼지고 경고가 나옵니다(`adhoc doctor`의 `ssh.control` 항목).
+
+### 원격 명령 가드
+
+adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을 보내려 하면, 내장 플러그인의 동기
+`PreToolUse` hook(`adhoc hook PreToolUse guard`, matcher `Bash`; Monitor 도구의 명령 포함)이 먼저 검사합니다.
+
+- 대상: `ssh`, `scp`, `sftp`, `rsync`, `mosh`, `adhoc exec`, `ansible`·`ansible-playbook`, `pdsh`, `clush`,
+  `ipmitool -H` 등. `sudo`·`bash -c`·`env`·`timeout`·`xargs` 같은 감싸기, 따옴표·공백 장난, `for h in gpu{1..4}`
+  반복, base64·`printf` escape로 만든 명령, 중첩 ssh도 풀어서 봅니다. ssh의 표준 입력으로 들어가는 스크립트
+  (`ssh h sudo -i <<EOF`, `cat x.sh | ssh h bash`, `ssh h 'cd /x && bash -s' < x.sh`)는 원격에서 처음 읽는 명령의
+  입력으로 보고 검사하며, 로컬 스크립트 파일은 hook의 작업 폴더 기준으로 읽습니다(최대 64 KB; 같은 명령줄에서
+  heredoc으로 쓴 파일 포함). 읽을 수 없는 로컬 스크립트를 원격 셸에 넣으면 일반 호스트에서도 확인합니다.
+  `python -c`·`perl -e`·`awk`·heredoc 인터프리터 코드, `tmux new`·`screen`·`expect`, `git -c core.sshCommand`,
+  `GIT_SSH_COMMAND`·`RSYNC_RSH`, ssh의 `-o ProxyCommand`/`LocalCommand`, `rsync -e`, 이름을 알 수 없는 로컬
+  명령(`$x stor1 ...`) 안의 ssh도 보수적으로 검사합니다. `-o HostName=…`으로 바꾼 목적지와 `-F`로 다른 설정을
+  주는 경우도 따집니다.
+- 위험 패턴 — 리눅스: `rm -rf`, `mkfs`, `dd of=/dev/…`, `wipefs`, `parted`, `reboot`, `shutdown`, `poweroff`,
+  `systemctl stop|restart|disable <중요 서비스>`(sshd, network, docker, kubelet, ceph, zfs, lustre, slurmd…),
+  `fast-reboot`·`warm-reboot`, `systemctl isolate|rescue|emergency`, `/proc/sysrq-trigger` 쓰기, 디스크 장치로
+  `cp`·`tee`·`>`, `fdisk`·`sfdisk`, `kill -9 1`(`-s KILL` 포함), `iptables -F`, `zpool destroy`,
+  `ceph osd out|purge|destroy` 등. 스위치(벤더별): `configure`, `write`, `copy running-config startup-config`,
+  `reload`, `erase`, `delete`, `boot system`, `commit`, `request system reboot|halt|power-off`, Junos
+  `start shell command "…"`(안의 명령을 리눅스로 검사), `config save|reload`, `nv config apply`, `net commit`,
+  `vtysh -c "conf t"` 등.
+- `risk = "critical"` 호스트: 읽기 전용으로 알려진 명령(상태 조회, `show …`, `ceph -s`, `zpool status`,
+  `nvidia-smi` 조회 등)이 아니면 모두 확인합니다. 읽을 수 없는(해석 불가) 원격 명령, 입력 없이 여는 셸
+  (`ssh stor1 bash`, `sudo -i`, `su -`), 대화형 `sftp`도 확인합니다. 같은 주소(HostName)를 가리키는 다른 별칭과
+  IP로 접속해도(`ssh s1`, `ssh 10.0.1.11`) critical로 봅니다.
+- 결과: 대화형 세션에서는 Claude Code가 **확인을 묻고**(`permissionDecision: "ask"`, 호스트와 패턴을 사유로
+  표시), 아무도 답할 수 없는 실행(`claude -p`, flow 작업, tmux pane 밖에서 실행된 claude)에서는 **거부**합니다(`deny`;
+  사유는 claude에게 전달). 그 밖의 명령에는 아무것도 출력하지 않으므로 평소 권한 규칙과 확인 창이 그대로
+  적용됩니다. 가드는 확인이나 거부를 더할 뿐 명령을 자동 승인하지 않고, 로컬 명령은 막지 않습니다.
+- 속도: hook은 daemon이 쓰는 `~/.local/state/adhoc/hosts-cache.json`(인벤토리 사본)만 읽으며, `hosts.toml`이나
+  ssh 설정이 더 새롭거나 1분이 지났으면 원본을 다시 읽어 갱신합니다. p95 20 ms 미만. `hosts.toml`이 깨져 있으면
+  마지막으로 읽은 인벤토리를 계속 써서 critical 호스트가 조용히 normal이 되지 않습니다.
+- 사유는 `adhoc guard:`로 시작하고, 다른 발견이 있으면 `Also: …`로 하나 더 보여 줍니다. 입력 JSON을 읽을 수
+  없는데 원격 도구가 보이면 확인합니다(fail closed).
+- 한계: 원격에 이미 있는 스크립트(`ssh gpu1 ./wipe.sh`, `ssh gpu1 'bash < /tmp/x.sh'`), 원격 셸의 함수·alias,
+  문자열을 이어 붙여 숨긴 인터프리터 코드는 일반 호스트에서는 잡지 못합니다(critical 호스트는 읽기 전용이
+  아니므로 확인). 가드 입력(`config.toml`의 `[guard]`, `hosts.toml`)은 Edit/Write 도구로 바뀔 수 있으니 중요한
+  설정 파일은 권한 규칙으로 보호하세요. 가드는 사고를 막는 안전망이지 권한 경계가 아닙니다.
+
+`config.toml`의 `[guard]`로 조정합니다(다음 Bash 명령부터 적용).
+
+```toml
+[guard]
+disable = ["reboot"]                      # 끌 내장 패턴 이름 (사유에 보이는 이름)
+allow = ['systemctl restart myapp']       # 절대 묻지 않을 원격 명령 (RE2, 명령 전체와 일치해야 함)
+read_only = ["mycheck", "kubectl get"]    # critical 호스트에서 읽기 전용으로 볼 명령 접두어
+critical_services = ["myapp", "lustre*"]  # "systemctl stop <중요 서비스>"에 더할 유닛
+
+[[guard.patterns]]
+name = "drop database"
+regexp = '(?i)drop\s+database'
+target = "linux"                          # all(기본) | linux | switch | 벤더 이름
+```
+
+내장 `remote-ops` 에이전트와 `remote-ops` skill(`/adhoc:remote-ops <작업>`; 원격 작업이면 claude가 스스로
+불러오기도 함)은 `adhoc exec --json`, 호스트 그룹, 읽기 전용 먼저 → 근거 → 허가된 변경만, 가드를 우회하지
+않기를 따르도록 쓰여 있습니다.
+
 ## 상태와 알림
 
 adhoc은 세션마다 claude를 `CLAUDE_CODE_PLUGIN_DIRS=<데이터 디렉터리>/plugin`(기본
 `~/.local/share/adhoc/plugin`)으로 띄웁니다. 이 내장 플러그인 `adhoc`은 hook과 역할 에이전트·`orchestrate`
-skill(위 [오케스트레이션](#오케스트레이션))을 등록하며, 각 hook은
+skill(위 [오케스트레이션](#오케스트레이션))·`remote-ops` skill(위 [원격 노드](#원격-노드))을 등록하며, 각 hook은
 `adhoc hook <이벤트>`를 실행해 이벤트를 daemon에 넘깁니다(실패하면 `~/.local/state/adhoc/spool.jsonl`에
 쌓았다가 daemon이 다시 뜰 때 시간 순서대로 반영; 최대 8 MB). 사용자가 설치한 플러그인과 설정의 hook은
 그대로 함께 동작합니다. 셸에서 직접 `CLAUDE_CODE_PLUGIN_DIRS`를 쓰고 있었다면 adhoc 세션에서는 adhoc의
@@ -561,6 +798,7 @@ slash 명령을 대신 입력하지 않으며, 기본 tmux 서버나 Claude 백�
 | `locale`, `terminal` | UTF-8 로케일, truecolor·Windows Terminal 여부 (값 대신 판정만 출력) |
 | `memory`, `disk` | 남은 메모리 대비 세션 수, 상태 디렉터리 여유 공간 |
 | `plugin`, `trust`, `leak` | 내장 플러그인 버전, 세션 폴더 신뢰 여부, Claude Code 세션 안에서 실행했는지 |
+| `ssh`, `ssh.control`, `hosts` | OpenSSH 클라이언트 설치, ControlMaster 소켓 디렉터리(쓰기 가능·권한·경로 길이), 인벤토리(`hosts.toml` 파싱 오류, 호스트·그룹·critical·스위치 수, 벤더 없는 스위치, 512개 초과). 어떤 호스트에도 접속하지 않음 |
 | `keys`, `theme` | `[keys]`의 거부·무시된 항목과 다른 프로그램 단축키와 겹치는 키, 알 수 없는 `ui.theme` |
 | `probe` | `--probe`일 때만: `claude -p`로 아주 짧은 요청 한 번(최대 90초)을 보내 인증·모델·네트워크 오류를 분류 |
 
@@ -601,7 +839,7 @@ adhoc worktree remove [--force [--confirm delete]] <경로>
                                  남긴 worktree를 같은 안전 검사로 지움 (브랜치는 남김)
 adhoc resume [<id|name>]         인자가 없으면 표시 중인 세션
 adhoc nav next|prev|jump <n>|attention
-adhoc focus sidebar|slot|toggle
+adhoc focus sidebar|slot|toggle|hosts|sessions   (hosts: M-h와 같음)
 adhoc theme [<이름>]             테마 목록 / 실행 중인 adhoc의 테마 바꾸기 (유지됨)
 adhoc grid toggle [<id|name>...] 그리드 보기 (세션 최대 4개; 인자 없으면 토글)
 adhoc orchestrate [on|off|toggle] [<id|name>]   오케스트레이션 켜기/끄기 (기본: 표시 중인 세션 토글;
@@ -613,13 +851,18 @@ adhoc git [status|diff|log|commit|push] [<id|name>] [--plain]
                                  아니면/--plain: 출력, commit -m MSG [--all] [--yes], push [--remote R], log -n N;
                                  이름이 status/diff/log/commit/push인 세션은 `adhoc git status <이름>`)
 adhoc notify test                [notify] 설정으로 테스트 알림 보내기
+adhoc exec [-g G]... [-H H,...] [-t T] [--timeout 30s] [--parallel 16] [--json] [--max-output 64k]
+           [--connect-timeout 5s] [--yes] -- CMD
+                                 원격 호스트에서 병렬 실행 (위 "원격 노드"; 실패한 호스트가 있으면 종료 코드 1)
+adhoc ssh [--close] <host>       호스트의 SSH 창 열기(보여 주기) / 닫기
 adhoc doctor [--json] [--probe]  환경 진단 (실패가 있으면 종료 코드 1)
 adhoc setup-wsl [--dry-run] [--yes] [--force]   WSL이 터미널을 닫아도 꺼지지 않게 .wslconfig 설정
 adhoc version | help
 ```
 
-`daemon`, `sidebar`, `placeholder`, `palette`, `form`, `hook`(claude 플러그인 hook), `hook-tmux`는 adhoc
-내부용 서브커맨드입니다.
+`daemon`, `sidebar`, `placeholder`, `palette`, `form`, `hook`(claude 플러그인 hook), `hook-tmux`,
+`ssh-loop [--auto-reconnect D] <host>`(SSH 창의 프로그램), `exec-popup [-g G] [-H H] [-t T]`(빠른 실행 팝업)는
+adhoc 내부용 서브커맨드입니다.
 
 ## 개발
 
@@ -852,7 +1095,8 @@ internal git server; no GitHub-specific tooling).
   otherwise pick "Yes, I trust this folder". A claude that exits while its pane is alive is resumed in
   place with `M-r`.
 - **Development:** `make build`, `make test`, `make lint`, `make e2e` (nested-tmux harness with a fake
-  claude; `ADHOC_STRESS=1 go test -tags e2e -v -run TestRestoreStress ./internal/e2e/` adds the opt-in
+  claude; the remote tests start a private `/usr/sbin/sshd` on 127.0.0.1/127.0.0.2 with temp keys and a
+  temp ssh config, never `~/.ssh`, and are skipped without sshd; `ADHOC_STRESS=1 go test -tags e2e -v -run TestRestoreStress ./internal/e2e/` adds the opt-in
   restore load check: 20 sessions, 8 mid-turn, two reboots, the second with the daemon SIGKILLed
   mid-restore; `ADHOC_PERF=1 ... -run 'TestPerf$'` logs M-j and palette latency and idle CPU/RSS with 10
   sessions; `ADHOC_PERF=1 ... -run TestPerfOrchestration` logs UserPromptSubmit hook latency with

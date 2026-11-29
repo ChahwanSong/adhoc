@@ -87,7 +87,91 @@ const (
 	// tig/lazygit, and when it closes); params GitRefreshParams, result
 	// null. The daemon answers without waiting for d.mu.
 	MethodGitRefresh = "git.refresh"
+
+	// v0.7 methods (remote nodes, spec §6.12).
+
+	// MethodSSHOpen shows the SSH window of a host in the slot, creating
+	// it (`adhoc ssh-loop <host>` in a hidden window, like a session's
+	// home window) when it does not exist; params SSHParams, result null.
+	MethodSSHOpen = "ssh.open"
+	// MethodSSHClose closes a host's SSH window (the slot falls back to
+	// the placeholder when it was shown); params SSHParams, result null.
+	// ssh-loop sends it when the user presses q at its reconnect prompt.
+	MethodSSHClose = "ssh.close"
+	// MethodHostsRefresh re-reads the inventory and probes every host now
+	// instead of at the next 30 s tick (no params, result null). The
+	// daemon answers without waiting for the probe.
+	MethodHostsRefresh = "hosts.refresh"
 )
+
+// SSHParams name a host of the inventory (Snapshot.Hosts[].Name).
+type SSHParams struct {
+	Host string `json:"host"`
+}
+
+// SSHPrefix starts the @adhoc_sid of an SSH window pane ("ssh:<host>"),
+// so the slot machinery treats it like a session pane while nothing
+// mistakes it for a claude session id (a UUID).
+const SSHPrefix = "ssh:"
+
+// SSH window states (HostView.SSH).
+const (
+	SSHConnected    = "connected"    // ssh runs in the window (connecting or logged in)
+	SSHDisconnected = "disconnected" // ssh-loop waits at its reconnect prompt
+)
+
+// GroupOpenWindows is the HostView group of SSH windows whose host is
+// not in the inventory (adhoc ssh <wildcard-matched host>, or a host
+// removed from it), so they stay reachable from the Hosts tab. It cannot
+// clash with a hosts.toml group name.
+const GroupOpenWindows = "(open windows)"
+
+// Sidebar tabs (Snapshot.Tab).
+const (
+	TabSessions = "sessions"
+	TabHosts    = "hosts"
+)
+
+// HostView is one host of the inventory with its reachability (v0.7).
+// The text fields come from the user's ssh config and hosts.toml; UIs
+// still strip control characters before drawing them.
+type HostView struct {
+	Name    string   `json:"name"`
+	Group   string   `json:"group"`
+	Type    string   `json:"type"`             // "linux" | "switch"
+	Vendor  string   `json:"vendor,omitempty"` // switch vendor, lower case
+	Risk    string   `json:"risk"`             // "normal" | "critical"
+	Address string   `json:"address,omitempty"`
+	User    string   `json:"user,omitempty"`
+	Port    int      `json:"port,omitempty"`
+	Tags    []string `json:"tags,omitempty"`
+	Notes   string   `json:"notes,omitempty"`
+	// Proxy is the host's ProxyJump ("command" for a ProxyCommand); such
+	// hosts are not probed (Reach.Skipped).
+	Proxy string `json:"proxy,omitempty"`
+	// Reach is the last TCP probe of the ssh port; nil until the first.
+	Reach *HostReach `json:"reach,omitempty"`
+	// SSH is the state of the host's SSH window (SSHConnected,
+	// SSHDisconnected), "" when it has none.
+	SSH string `json:"ssh,omitempty"`
+}
+
+// HostReach is one reachability probe (remote.Reach).
+type HostReach struct {
+	OK      bool          `json:"ok"`
+	Latency time.Duration `json:"latency"`
+	Err     string        `json:"err,omitempty"` // "timeout", "dns", "refused", ... when !OK
+	At      time.Time     `json:"at"`
+	// Skipped: reached through a proxy, not probed (state unknown).
+	Skipped bool `json:"skipped,omitempty"`
+}
+
+// HostGroup is a group of the inventory with its hosts.toml
+// [groups.<name>] description (v0.7).
+type HostGroup struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
 
 // GitRefreshParams are the git.refresh parameters: the session cwd whose
 // badge to refresh and, when known, the top of its work tree (every
@@ -156,6 +240,10 @@ const (
 	FocusSidebar = "sidebar"
 	FocusSlot    = "slot"
 	FocusToggle  = "toggle" // FocusParams.Target only
+	// FocusHosts and FocusSessions (FocusParams.Target only, v0.7) focus
+	// the sidebar on that tab (Snapshot.Tab, TabSeq).
+	FocusHosts    = "hosts"
+	FocusSessions = "sessions"
 )
 
 // Request is a client call.
@@ -202,6 +290,26 @@ type Snapshot struct {
 	// [keys] (v0.4). An unbound action is absent; nil (an older daemon)
 	// means the default keys.
 	Keys map[string]string `json:"keys,omitempty"`
+
+	// v0.7 (remote nodes). Hosts is the inventory (ssh config +
+	// hosts.toml) sorted by group then name, with reachability and SSH
+	// window state; HostGroups lists the groups it uses. HostsErr is why
+	// the inventory could not be (re)read, e.g. a malformed hosts.toml
+	// (the last good inventory stays).
+	Hosts      []HostView  `json:"hosts,omitempty"`
+	HostGroups []HostGroup `json:"hostGroups,omitempty"`
+	HostsErr   string      `json:"hostsErr,omitempty"`
+	// HostsSources are the inventory files the daemon reads (the ssh
+	// config, hosts.toml), shortened with "~" (for the empty Hosts tab).
+	HostsSources []string `json:"hostsSources,omitempty"`
+	// ShownSSH is the host whose SSH window is in the slot ("" = none;
+	// Shown is then "").
+	ShownSSH string `json:"shownSSH,omitempty"`
+	// Tab is the sidebar tab the last focus request asked for (M-h:
+	// FocusHosts); TabSeq counts those requests, so a sidebar switches
+	// only when it changes (Tab inside the sidebar switches locally).
+	Tab    string `json:"tab,omitempty"`
+	TabSeq uint64 `json:"tabSeq,omitempty"`
 }
 
 // RestoreStatus is the progress of the restore reconciler: Done of Total

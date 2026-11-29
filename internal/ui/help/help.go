@@ -113,6 +113,18 @@ var fixedSections = []Section{
 		row("select / show (double-click) / scroll", "click", "wheel"),
 		row("Hangul jamo act as their Latin key", "ㅓ=j"),
 		row("in Hangul mode Shift+j/k/g give ㅓ/ㅏ/ㅎ (= j/k/g) again: use these", "S-↓", "S-↑", "End"),
+		row("Sessions / Hosts tab", "Tab"),
+	}},
+	{Title: "Hosts tab", Rows: []Row{
+		row("open the host's SSH window (a group: fold / unfold)", "Enter"),
+		row("quick command on the host or group (adhoc exec)", "x"),
+		row("close the host's SSH window (asks first when connected)", "c"),
+		row("fold / unfold the group", "Space", "h", "l"),
+		row("probe reachability now (every 30 s otherwise)", "r"),
+		row("filter by name, group, address, tag or notes", "/"),
+		row("● up · ● down · ● unknown or via proxy; ▣ linux · ⇄ switch · ! critical", "●"),
+		row("SSH window: ▸ connected · ◦ waiting at its reconnect prompt", "▸", "◦"),
+		row("SSH window prompt: reconnect / close the window", "Enter", "q"),
 	}},
 	{Title: "Popups", Rows: []Row{
 		row("close / cancel", "Esc", "C-c"),

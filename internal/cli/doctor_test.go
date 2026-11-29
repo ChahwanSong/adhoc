@@ -85,11 +85,13 @@ func TestDoctorJSON(t *testing.T) {
 func TestDoctorHumanAndExitCode(t *testing.T) {
 	ta := newTestApp(t)
 	var calls []string
+	// One fake for all calls: it holds the lock that guards calls.
+	fake := fakeDoctorExec(&calls)
 	ta.doctorExec = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		if name == "claude" {
 			return nil, &exec.Error{Name: name, Err: exec.ErrNotFound}
 		}
-		return fakeDoctorExec(&calls)(ctx, name, args...)
+		return fake(ctx, name, args...)
 	}
 	if code := ta.exec("doctor"); code != 1 {
 		t.Fatalf("missing claude: exit %d, want 1\n%s", code, ta.out)

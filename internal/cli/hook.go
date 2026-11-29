@@ -103,8 +103,8 @@ func respawnDaemonPane(p paths.Paths, pane string) (bool, error) {
 }
 
 // cmdHook handles `hook <Event>`, run by claude for every hook the
-// embedded plugin registers. It must stay cheap: no config, no SQLite, and
-// it never fails (hook.Run always returns 0). A terminal stdin (someone
+// embedded plugin registers. It must stay cheap: no SQLite, no config
+// (the remote guard reads its hosts cache), and it never fails (hook.Run always returns 0). A terminal stdin (someone
 // typing the command by hand) is treated as an empty payload instead of
 // blocking.
 func (a *app) cmdHook(args []string) error {
