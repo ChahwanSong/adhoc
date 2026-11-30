@@ -58,6 +58,7 @@
 - [리포트](#리포트) · [사용량](#사용량) · [Claude 백그라운드 세션](#claude-백그라운드-세션)
 - [명령 요약](#명령-요약) · [설정 레퍼런스](#설정-레퍼런스) · [문제 해결 FAQ](#문제-해결-faq) · [개발과 테스트](#개발과-테스트)
 - 더 보기: [단축키 치트시트](docs/keybindings.md), [아키텍처](docs/architecture.md), [로드맵과 백로그](docs/roadmap.md),
+  [오케스트레이션 비교와 flow 사용 예시](docs/orchestration-and-flow.md),
   [회사 PC 점검표](docs/verification/wsl-checklist.md), [v0.10 검증 기록](docs/verification/v0.10.md),
   [v0.9 검증 기록](docs/verification/v0.9.md)
 
@@ -549,6 +550,9 @@ claude 프로세스 하나가 수백 MB를 쓰므로 세션 20개를 띄워 두�
 ultracode(Workflow)도 그대로 쓸 수 있습니다. `adhoc doctor --probe`의 `probe` 항목이 `replied via <모델>; Agent yes,
 Workflow yes`처럼 init 이벤트에 보인 도구를 알려 줍니다. `Workflow yes`면 세션에서 ultracode를 시험해 볼 수 있고,
 `no`면 위 두 방법을 쓰세요. 셋을 섞어 써도 됩니다(adhoc은 어느 쪽도 막지 않음).
+
+ultracode·다른 제품과의 자세한 비교, flow 기능 레퍼런스, 실제로 돌려 본 flow 연속 예시(시작 → 지켜보기 → 결과·병합 →
+취소·이어 가기 → 승인)는 [docs/orchestration-and-flow.md](docs/orchestration-and-flow.md)에 있습니다.
 
 ### 오케스트레이션 (`M-a`)
 
@@ -1561,7 +1565,8 @@ scripts/release.sh v0.9.0  # dist/에 릴리스 tarball 2개 + checksums.txt
   신뢰해 두어야 합니다. 시나리오와 결과는 [docs/verification/v0.10.md](docs/verification/v0.10.md)와
   [v0.9.md](docs/verification/v0.9.md). 실제 회사 PC에서 손으로 확인할 항목은
   [docs/verification/wsl-checklist.md](docs/verification/wsl-checklist.md).
-- 문서: [아키텍처](docs/architecture.md), [로드맵](docs/roadmap.md), 설계
+- 문서: [아키텍처](docs/architecture.md), [로드맵](docs/roadmap.md),
+  [오케스트레이션 비교와 flow 사용 예시](docs/orchestration-and-flow.md), 설계
   [`docs/superpowers/specs/2026-11-28-adhoc-design.md`](docs/superpowers/specs/2026-11-28-adhoc-design.md), 버전별 계획
   `docs/superpowers/plans/`, 실측 자료 `docs/research/spikes/`.
 
@@ -1682,5 +1687,7 @@ commands into claude, and never touches the default tmux server.
 resource check), `go test -race ./...`, and the opt-in real-claude smokes `scripts/smoke-real.sh` (`--recovery`,
 `--orchestrate`, `--flow`; haiku, isolated `ADHOC_HOME`, private `adhoc-smoke-*` sockets). Tests use only
 `adhoc-test-*`, `adhoc-e2e-*` and `adhoc-smoke-*` tmux sockets. See [docs/architecture.md](docs/architecture.md) for the
-process model and data flow, [docs/roadmap.md](docs/roadmap.md) for the open backlog, and
+process model and data flow, [docs/orchestration-and-flow.md](docs/orchestration-and-flow.md) (Korean) for a comparison
+with ultracode and other orchestrators plus a step-by-step flow walkthrough, [docs/roadmap.md](docs/roadmap.md) for the
+open backlog, and
 [docs/verification/v0.10.md](docs/verification/v0.10.md) for the latest verification record.

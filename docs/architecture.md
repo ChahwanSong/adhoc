@@ -3,7 +3,8 @@
 이 문서는 adhoc이 어떤 프로세스로 이루어지고, 이벤트와 상태가 어떻게 흐르며, 무엇을 어디에 저장하고, 무엇을
 믿고 무엇을 막는지를 설명합니다. 설계의 근거는
 [`docs/superpowers/specs/2026-11-28-adhoc-design.md`](superpowers/specs/2026-11-28-adhoc-design.md), 사용법은
-[README](../README.md)에 있습니다.
+[README](../README.md)에 있습니다. ultracode 등과의 비교와 flow 사용 예시는
+[orchestration-and-flow.md](orchestration-and-flow.md)에 있습니다.
 
 ## 1. 한눈에 보기
 
