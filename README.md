@@ -551,8 +551,8 @@ ultracode(Workflow)도 그대로 쓸 수 있습니다. `adhoc doctor --probe`의
 Workflow yes`처럼 init 이벤트에 보인 도구를 알려 줍니다. `Workflow yes`면 세션에서 ultracode를 시험해 볼 수 있고,
 `no`면 위 두 방법을 쓰세요. 셋을 섞어 써도 됩니다(adhoc은 어느 쪽도 막지 않음).
 
-ultracode·다른 제품과의 자세한 비교, flow 기능 레퍼런스, 실제로 돌려 본 flow 연속 예시(시작 → 지켜보기 → 결과·병합 →
-취소·이어 가기 → 승인)는 [docs/orchestration-and-flow.md](docs/orchestration-and-flow.md)에 있습니다.
+ultracode·Orca·herdr 등 다른 제품과의 자세한 비교, flow 기능 레퍼런스, 실제로 돌려 본 flow 연속 예시(시작 → 지켜보기 →
+결과·병합 → 취소·이어 가기 → 승인)는 [docs/orchestration-and-flow.md](docs/orchestration-and-flow.md)에 있습니다.
 
 ### 오케스트레이션 (`M-a`)
 

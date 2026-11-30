@@ -1,18 +1,21 @@
 # 오케스트레이션 비교와 adhoc flow 사용법
 
 여러 에이전트에게 일을 나눠 맡기는 방법(오케스트레이션)을 Claude Code의 ultracode(Workflow)와 다른 제품·프레임워크와
-비교하고, adhoc의 두 방식(`M-a` 오케스트레이션, flow 엔진)이 그중 어디에 있는지 정리합니다. 뒤쪽에는 flow의 기능
-레퍼런스와, 실제로 돌려 본 기록을 바탕으로 한 연속 예시가 있습니다.
+비교하고, adhoc의 두 방식(`M-a` 오케스트레이션, flow 엔진)이 그중 어디에 있는지 정리합니다. adhoc과 같은 종류의
+도구(여러 에이전트 세션을 관리하는 도구)인 Orca, herdr와는 세션 관리 기능까지 함께 비교합니다([2.5](#25-에이전트-관리-도구와의-비교-orca-herdr-adhoc)).
+뒤쪽에는 flow의 기능 레퍼런스와, 실제로 돌려 본 기록을 바탕으로 한 연속 예시가 있습니다.
 
 - 기준: adhoc **v0.10.1**(dev 브랜치 코드). 다른 시스템은 2026-11-29에 1차 자료로 확인했고, Claude Code의
-  Workflow·ultracode·게이트웨이·agent teams는 2026-12-01에 다시 확인했습니다. 확인하지 못한 내용은 **(추정)**이라고 적었습니다.
+  Workflow·ultracode·게이트웨이·agent teams와 Orca(v1.4.284), herdr(TUI v0.9.5, app 0.1.18, core 0.1.22)는 2026-12-01에
+  확인했습니다. 확인하지 못한 내용은 **(추정)**, 자료끼리 맞지 않거나 알 수 없는 내용은 **(미확인)**이라고 적었습니다.
 - 사용법 전체는 [README](../README.md#오케스트레이션과-flow-엔진), 내부 구조는 [아키텍처](architecture.md#35-flow-엔진),
   남은 일은 [로드맵](roadmap.md)에 있습니다.
 
 ## 목차
 
 1. [한눈에 보기](#1-한눈에-보기)
-2. [오케스트레이션 방식 비교](#2-오케스트레이션-방식-비교)
+2. [오케스트레이션 방식 비교](#2-오케스트레이션-방식-비교) (Orca, herdr와의 비교는
+   [2.5](#25-에이전트-관리-도구와의-비교-orca-herdr-adhoc))
 3. [adhoc의 두 방식](#3-adhoc의-두-방식)
 4. [flow 기능과 사용법 레퍼런스](#4-flow-기능과-사용법-레퍼런스)
 5. [연속 예시: unitconv 저장소에서 flow 두 번 돌리기](#5-연속-예시-unitconv-저장소에서-flow-두-번-돌리기)
@@ -35,6 +38,9 @@ headless = 화면 없이 `claude -p`로 도는 실행, stream-json = 그 실행�
   브랜치 하나로 받습니다. 커밋이 있는 git 저장소와, 게이트웨이를 통과하는 구조화 출력(`--json-schema`)이 필요합니다.
 - 셋을 섞어 써도 됩니다. adhoc은 어느 쪽도 막지 않습니다. 회사 PC에서는 먼저 `adhoc doctor --probe`로 무엇을 쓸 수
   있는지 확인하세요([3.3](#33-ultracode와의-관계-게이트웨이와-doctor---probe)).
+- **Orca, herdr**는 adhoc 자체의 대안입니다. Orca는 GUI(diff 리뷰, PR, 모바일, 예약 작업, 봇)와 여러 에이전트 CLI가
+  강점이고, herdr는 오케스트레이션 없이 여러 종류의 에이전트를 띄워 두는 터미널 멀티플렉서입니다. 비교와 고르는 기준은
+  [2.5](#25-에이전트-관리-도구와의-비교-orca-herdr-adhoc).
 
 | 이럴 땐 | 이것 | 시작 방법 | 이유 |
 |---|---|---|---|
@@ -43,6 +49,8 @@ headless = 화면 없이 `claude -p`로 도는 실행, stream-json = 그 실행�
 | 처음부터 작업으로 나눌 수 있고 여러 작업이 코드를 바꾸는 일, 맡겨 두고(밤새, 재부팅을 넘어) 브랜치 하나로 받고 싶은 일 | flow | `adhoc flow new "<목표>"` | worktree 격리, 자동 병합·리뷰, 재부팅 뒤 `adhoc` 실행 시 자동 재개, 예산, 승인 대기열 |
 | 수백 개 항목에 같은 일 반복, "테스트가 통과할 때까지 반복", 여러 리뷰어 교차 검증 같은 맞춤 파이프라인 (`Workflow yes`일 때) | ultracode | 프롬프트에 `ultracode` 키워드 | 흐름을 코드로 자유롭게 짬. 병합·무인 재개는 없음 |
 | 여러 호스트의 스토리지·GPU·스위치 점검 | `adhoc exec` + 세션(`M-a`의 remote-ops) | `adhoc exec`, 세션에서 `M-a` | flow의 remote-ops는 셸 허용 프리셋이 없어 명령마다 승인에서 멈춥니다 |
+| GUI에서 diff를 줄 단위로 리뷰하고 PR을 내는 일이 많음, Codex 등 다른 CLI도 씀, 모바일·예약 작업·봇이 필요함 (Windows 앱 설치가 허용될 때) | Orca | Windows 앱 설치 | 리뷰·PR·모바일·자동화는 adhoc에 없습니다. WSLg나 `orca-ide serve`로 쓰는 길은 시험되지 않았습니다([2.5](#25-에이전트-관리-도구와의-비교-orca-herdr-adhoc)) |
+| 오케스트레이션 없이 여러 종류의 에이전트를 띄워 둘 터미널 멀티플렉서만 필요함, 또는 adhoc의 tmux 방식이 회사 PC에서 문제일 때 | herdr TUI | WSL에 바이너리 하나 | Windows 설치 없음, 스크립트 API가 좋음. 대신 flow·가드·Claude 백그라운드 세션이 없고, 한글 IME는 열린 입력 이슈가 있어 직접 확인이 필요합니다 |
 
 **flow 빠르게 시작하기**(자세한 설명은 [5장](#5-연속-예시-unitconv-저장소에서-flow-두-번-돌리기)):
 
@@ -126,6 +134,9 @@ Claude Code의 **Workflow 도구**는 메인 Claude가 작업마다 짧은 JavaS
 | Cursor | 모델 + 사람(best-of-N) | 에이전트별 worktree | 클라우드 에이전트 | 사람이 비교 |
 | GitHub Copilot | 사람(작업 1개 = PR 1개) | 작업별 클라우드 샌드박스 | PR로 남음 | CI와 PR 리뷰 |
 | Gas Town | 코디네이터 모델 + git 기반 작업 장부 | 작업별 worktree | 장부가 영구 보관 | 병합 대기열 |
+| Orca 오케스트레이션 (v1.4.284) | 코디네이터 모델(채팅 에이전트)이 `orca orchestration` CLI로 실행·작업 DAG(`task-create --deps`)를 만들고 작업자를 띄움(한 번에 4개 안팎). 계획 스키마 없음 | 기본은 작업 폴더 공유(`--worktree current`), 요청하거나 충돌할 때만 하위 worktree. 에이전트는 기본으로 전권 플래그(Claude는 `--dangerously-skip-permissions`) | 실행·작업·dispatch·메시지를 SQLite에 보관. 재시작 때 dispatch마다 한 번 다시 열고 턴 중이던 작업자에 continue. 기록을 처음부터 다시 돌리는 명령은 없음 | 검증 단계 없음(리뷰는 선택한 작업자). 결정 게이트(gate), 작업자 질문(ask/reply), 작업자 권한 요청을 사람에게 올림. 병합·예산 없음 |
+| herdr TUI (v0.9.5) | 없음(설계상). spawn·prompt·`agent wait`·read 같은 부품만 주고, 위임·fan-out wait·실행 수 제한 요청은 not planned로 닫음 | 호출하는 쪽이 정함(worktree는 수동) | 실행 단위 없음. 창마다 대화만 `claude --resume` | 없음 |
+| herdr app / core (0.1.x) | 부모·자식 터미널, `hc wait --children`, 역할 템플릿(Markdown). 계획·DAG 없음 | 호출하는 쪽이 정함 | 실행 단위 없음. Claude는 기본으로 다시 이어지지 않음(서드파티 hook 필요) | 없음(reviewer 템플릿은 있지만 게이트 아님) |
 | LangGraph | 코드(그래프) | 논리적 분리 | 단계별 체크포인트 | 직접 구현 |
 | CrewAI | 코드 또는 매니저 모델 | 없음 | Flow 상태 저장 | 가드레일 |
 | MS Agent Framework (AutoGen은 2026-11-20 보관 처리) | 코드 그래프 + 그룹챗 | 논리적 분리 | 단계별 체크포인트 | 작성자-검토자 그룹챗 |
@@ -135,8 +146,12 @@ Claude Code의 **Workflow 도구**는 메인 Claude가 작업마다 짧은 JavaS
 Cursor(클라우드 에이전트), GitHub Copilot(코딩 에이전트, `/fleet`), Codex cloud는 벤더 계정과 벤더 클라우드가 필요하고,
 Codex CLI는 OpenAI 모델을 쓰므로 사내 Anthropic 호환 게이트웨이로는 쓸 수 없습니다. 프레임워크(LangGraph, CrewAI, MS Agent
 Framework, ADK, OpenAI Agents SDK)는 모델 API SDK라서 Claude Code의 도구·worktree·병합을 직접 붙여야 합니다. `claude` CLI를
-감싸는 로컬 도구(adhoc, Gas Town 등)와 Claude Agent SDK는 `ANTHROPIC_BASE_URL` 같은 게이트웨이 설정을 그대로 씁니다(추정,
-adhoc 말고는 시험하지 않음).
+감싸는 로컬 도구(adhoc, Orca의 터미널 모드, herdr, Gas Town 등)와 Claude Agent SDK는 `ANTHROPIC_BASE_URL` 같은 게이트웨이
+설정을 그대로 씁니다(Orca는 문서가 `~/.claude/settings.json`의 `env` 방식을 안내함, 나머지는 추정, adhoc 말고는 시험하지
+않음).
+
+Orca와 herdr는 오케스트레이터라기보다 adhoc과 같은 **에이전트 관리 도구**라서, 세션 관리 기능까지 [2.5](#25-에이전트-관리-도구와의-비교-orca-herdr-adhoc)에서
+따로 비교합니다.
 
 ### 2.4 시스템별 메모
 
@@ -191,6 +206,150 @@ adhoc 말고는 시험하지 않음).
 쪽으로 옮겨 가고 있습니다. Anthropic은 컨텍스트 하나로는 게으름, 자기 결과 편애, 목표 이탈이 생기기 쉽고, 별도 컨텍스트의
 서브에이전트를 코드로 조율하면 이를 줄인다고 설명합니다. 같은 회사 리서치 글은 멀티 에이전트가 채팅보다 토큰을 약
 15배 쓰고, 코딩 작업은 리서치보다 진짜로 병렬인 부분이 적다고 적습니다. adhoc flow도 같은 방향이지만, 모델이 실행 코드를 쓰게 하지 않고 **검증 가능한 데이터(작업 목록)**만 쓰게 합니다.
+
+### 2.5 에이전트 관리 도구와의 비교: Orca, herdr, adhoc
+
+위의 제품·프레임워크는 "일을 어떻게 나누나"를 비교한 것입니다. Orca와 herdr는 adhoc과 같은 종류, 즉 여러 코딩 에이전트
+세션을 띄우고 상태를 보고 다시 붙는 **에이전트 관리 도구**입니다. 그래서 (가) 세션 관리 기능과 (나) 오케스트레이션, 두
+층으로 비교합니다.
+
+- **Orca** (stablyai/orca, v1.4.284, 2026-11-30): Stably AI의 오픈 소스(MIT) Electron "에이전트 IDE"입니다. 30개 넘는
+  에이전트 CLI를 터미널이나 채팅 화면으로 돌리고, 데스크톱 앱, `orca serve`가 띄우는 웹 클라이언트, iOS·Android 앱으로
+  봅니다. TUI와 tmux 백엔드는 없습니다. 안정판을 거의 매일 낼 만큼(2026-11-30까지 8일에 10번, 릴리스마다 PR 100개 넘게)
+  빠르게 바뀌어 문서가 코드보다 늦습니다(GitHub 별 약 147k).
+- **herdr** (herdrdev/herdr, TUI v0.9.5, 2026-10-14): Rust로 만든 터미널 멀티플렉서로, tmux가 아니라 자체 PTY 서버를
+  씁니다. Apache-2.0, 1.0 이전, 23개 에이전트 CLI를 알아봅니다(별 약 54k). 지금 herdr.dev는 herdr-core 위의 **데스크톱
+  앱(GUI)**을 앞세우고, 앱·core와 TUI는 에이전트를 공유하지 않습니다. TUI는 0.9.5 뒤로 버그 수정만 있어 앞으로 기능이 더
+  붙을지는 (미확인)입니다. 아래 표는 TUI 기준이고, 앱·core는 답이 달라지는 곳에만 적었습니다.
+- **adhoc** (v0.10.1): 전용 tmux 서버 위의 Go TUI이고 Claude Code만 다룹니다.
+
+설치하거나 돌려 보지 않고 문서, 코드, 이슈·PR 상태로 확인했습니다.
+
+#### (가) 에이전트 관리 기능
+
+| | Orca | herdr (TUI, 앱·core는 따로 표시) | adhoc |
+|---|---|---|---|
+| 형태 | Electron GUI + 웹 클라이언트 + 모바일 앱. worktree 카드 사이드바, 탭·분할, 팔레트, Activity 받은편지함 | 터미널 TUI(세션 > 워크스페이스 > 탭 > 창, 마우스, `ctrl+b` prefix). 별도로 데스크톱 앱(GUI) | tmux 위 TUI. 사이드바 + 슬롯 하나, 최대 4칸 그리드, 팔레트, 한글 IME에서 쓰도록 prefix 없는 Alt 키 |
+| 에이전트 CLI | 30개 넘음, 터미널 또는 채팅 화면 | 23개 인식, 그 밖에는 스스로 상태를 보고하는 프로그램 | Claude Code만 |
+| 회사 PC(WSL2, Windows 설치 제한)에서 설치·실행 | 공식 WSL 경로는 Windows 앱이 `wsl.exe`를 띄우는 방식이라 설치 프로그램이 정책에 막힐 가능성이 큼(추정). 다만 설치 프로그램은 서명되어 있고 관리자 권한이 필요 없는 사용자 단위 설치로 보여(추정) IT에 허용을 물어볼 만함. Linux .deb·AppImage를 WSLg로 띄우면 아마 동작하지만(추정) 문서에 없고 WSLg 버그가 열려 있음, .deb는 업데이트마다 `sudo apt`. WSL에서 `orca-ide serve` + Windows 브라우저는 가능해 보이지만 **시험된 적 없음**(추정), 웹 클라이언트는 데스크톱보다 기능이 적음(#50081) | TUI는 WSL 안의 정적 바이너리 하나, Windows 설치 없음(WSL은 공식 플랫폼은 아님). 자체 커서 때문에 한글 IME 조합 위치가 어긋날 수 있어 `host_cursor = "native"`로 우회(커서 잔상이 다시 생길 수 있음), 실제로 쓸 만한지는 (미확인). 열린 입력 이슈: WSL2 + Windows Terminal에서 IME가 켜져 있으면 prefix 뒤 키가 창에 글자로 들어감(#5882, 일본어 IME로 보고, 한글도 같을 것(추정)), 클릭으로 창을 옮기면 조합 중인 한글 글자가 다른 창에 들어감(#5917, Windows 네이티브, WSL은 미확인). 설정 폴더가 `/mnt/*`면 실행 실패(#4781). 앱은 WSLg에서 한글 입력이 안 됨(#392) | 정적 바이너리 + apt의 tmux, `adhoc setup-wsl`, `adhoc doctor --probe`. 이 환경을 겨냥해 만들었지만 **실제 회사 PC에서는 아직 검증하지 않음**(E1) |
+| WSL 유휴 종료 | Windows 앱은 유휴 WSL을 멈추게 두고 필요할 때 깨움. WSL 안에서 돌릴 때(WSLg, `serve`) 살아남는지는 (미확인) | `.wslconfig`에 `instanceIdleTimeout=-1`이 없으면 서버가 함께 죽음 | 같음(tmux 서버). `setup-wsl`이 이 설정을 diff·백업과 함께 써 줌 |
+| 상태 감지 | 전역 `~/.claude/settings.json`에 Claude hook을 써 넣음(플러그인은 대비책) + 상태 줄·OSC 제목. 도구·권한·서브에이전트 hook도 받고, 서브에이전트와 Agent Teams 팀원을 펼치는 하위 행 | 창 아래쪽 화면을 herdr.dev에서 갱신되는 규칙으로 읽음(herdr.dev에 못 가면 규칙이 갱신되지 않음, 처음 보는 프롬프트는 blocked가 아니라 idle로 보일 수 있음). Claude hook은 세션 id만 알림. core는 프로그램이 직접 보내는 OSC 7501만 씀 | `CLAUDE_CODE_PLUGIN_DIRS`로 싣는 플러그인 hook + `~/.claude/sessions/<pid>.json` + 화면 패턴. settings.json을 고치지 않음. 실행 중인 도구·권한·질문·신뢰 상태와 서브에이전트 트리 |
+| 앱·터미널을 닫았을 때 | daemon이 PTY를 쥐고 있어 계속 돌고, 다시 열면 붙음 | 서버가 계속 돔 | tmux 서버가 계속 돔(daemon이 죽으면 tmux `pane-died` hook이 다시 띄움) |
+| 재부팅 뒤 | 레이아웃·스크롤백 복원. `claude --resume` 재개 코드와 상태 표시줄의 "Resume / Resume all" 버튼이 있지만 문서는 "탭에서 다시 실행"이라고 해서, 어느 창이 클릭 없이 이어지는지는 (미확인). 일반 창에 continue 프롬프트를 보낸다는 설명은 없음. 오케스트레이션 작업자는 "Resume work on restart" 설정이 켜져 있을 때(기본값은 자료에 없음) 한 번 다시 열고, 턴 중이었으면 continue 프롬프트. SSH 호스트의 작업자는 제외 | 레이아웃 복원 뒤 창마다 `claude --resume <id>`를 기본으로 자동 실행(순서대로 띄움). continue 프롬프트가 없어 중간에 끊긴 턴은 직접 프롬프트해야 함. 앱·core에서는 Claude가 일반 셸로 돌아옴(서드파티 hook 필요) | 다음 `adhoc` 실행 때 자동. 끊긴 턴은 `--resume` + "이어서 하고 확인" 프롬프트, 마지막으로 보던 세션도 바로, 나머지는 처음 볼 때 이어 감(정책 `active`/`all`/`none`, 사용자가 일시정지한 세션은 그대로). 돌던 flow도 이어 감 |
+| 자동 시작 | (미확인) | 없음(추정) | 없음(로드맵 C15) |
+| 유휴 세션 메모리 | 하이버네이션(실험 기능, 기본 꺼짐, 30분) | 찾지 못함(추정) | `z`, `adhoc suspend --idle`, `suspend_idle_after` |
+| Claude 백그라운드 세션(agent view) | 확인하지 못함 | 지원 안 함, won't fix(#4775) | 목록과 attach |
+| worktree | 작업마다 worktree. 기준 브랜치·PR에서 시작, setup 스크립트, 공유 폴더, `.worktreeinclude`, 일괄 정리 | 수동 생성·열기·삭제(브랜치는 지우지 않음) | worktree 세션(`--worktree --base`, 저장소 밖, 지울 때 물어봄). flow는 작업마다 자동 |
+| diff·리뷰·병합·PR | GUI diff, 줄 단위 메모를 에이전트에 보내는 "Annotate AI Diff", 3-way 충돌 화면, AI 커밋 메시지, GitHub·GitLab·Bitbucket·Azure DevOps·Gitea PR과 checks, stacked PR. 작업 브랜치를 로컬에서 자동 병합하지는 않음(추정) | 내장 없음(서드파티 플러그인 `herdr-reviewr`) | 터미널 diff(delta), AI 커밋 메시지, push. PR 기능은 없음(사내 git을 위해 의도적). flow는 `adhoc/flow-<id>`에 자동 병합하고 리뷰 |
+| 원격·SSH | SSH worktree 대상(호스트에 Orca relay와 native `node-pty`, git 필요), 원격 Orca 서버, 포트 탭. 그래서 스위치는 대상이 될 수 없음(추정). 터미널에서 평범한 ssh는 됨(Orca는 모름) | 저장한 SSH machine을 한 창에서. 원격마다 herdr 서버가 필요해 스위치는 machine이 될 수 없음(추정). 로컬 창에서 평범한 ssh는 됨 | 평범한 ssh 창(원격에 설치 없음, 자동 재접속), `adhoc exec`로 여러 호스트에 한 명령, `hosts.toml` 인벤토리. 스위치에도 씀 |
+| 파괴적 명령 방지 | 문서에 없음. 모든 에이전트를 기본으로 전권 플래그(Claude는 `--dangerously-skip-permissions`)로 띄움, 설정에서 Manual로 바꿀 수 있음 | 없음. 플러그인은 샌드박스 없음 | 원격 명령 가드(PreToolUse): ssh·`exec` 등으로 원격에 가는 위험 명령을 Linux와 스위치 벤더 5종 패턴으로 검사해 확인을 물음(무인 실행은 거부), `critical` 호스트는 읽기 전용이 아닌 명령을 모두 확인, 가드 설정 파일 보호, fail closed. 파괴적인 **로컬** 명령은 flow 작업자에서만 거부(대화형 세션은 Claude Code 권한 모드에 맡김, `--yolo`에서 작업 폴더 밖 쓰기는 아직 못 막음, A12). 안전망이지 권한 경계는 아님 |
+| 사내 게이트웨이 | 터미널 모드는 됨(문서가 settings.json `env` 방식을 안내). 사용량 미터는 `api.anthropic.com` OAuth를 불러 게이트웨이 뒤에서는 쓸모없음(추정). 관리형 사용자 지정 엔드포인트 계정은 열린 요청(#9239), 채팅·봇의 환경 변수 상속 버그가 열려 있음 | `claude`를 그대로 실행하므로 영향 없음(추정) | README 설치 안내 + `doctor --probe`(모델, `--json-schema` 전달, 비용 보고). 비용이 $0이면 토큰 예산 |
+| 알림 | 시스템·소리·벨 받은편지함·모바일 푸시·PR check 실패 | 토스트, OSC 9, 시스템, 사용자 소리 | tmux 메시지, BEL(작업 표시줄 깜박임), OSC 777/9, `powershell.exe`로 Windows 토스트 |
+| 스크립트·API | JSON을 내는 `orca` CLI(worktree, terminal, agent, orchestration, automations, browser 등) | 전체 JSON CLI, 스키마가 공개된 Unix 소켓 API와 이벤트 구독, headless 서버, 플러그인 마켓 | CLI(`list --json`, `exec --json`, `flow …`, `usage --json`, `report`, `bg`). 이벤트 스트림 API와 플러그인은 없음 |
+| 모바일·웹·예약 작업·봇 | 모바일 앱, 웹 클라이언트, cron·RRULE 예약 작업, Slack·GitHub·Linear 봇(Orca Cloud 로그인 필요), 내장 브라우저 | 없음(플러그인·서드파티) | 없음 |
+| 텔레메트리·클라우드 | PostHog, 기본 켜짐(끌 수 있음). 봇·모바일 중계는 Orca Cloud | TUI는 문서에 없음(규칙·버전 확인으로 herdr.dev 호출). 앱은 기본 켜짐 | 없음(자체 업데이트만 GitHub) |
+| 성숙도·무게 | 사용자가 많고 버그가 빨리 드러남. 대신 변화가 아주 잦음. Electron + Chromium이라 무겁고, 최근 릴리스 여럿이 메모리 개선에 쓰임 | TUI는 커뮤니티와 서드파티 생태계가 큼(개발은 느려짐), 앱·core는 신생 | 1인 개발 v0.x, 외부 사용자와 현장 보고 없음 |
+
+셋 다 재부팅하면 프로세스는 죽고, 턴 도중이던 작업은 잃고, `claude --resume`으로 대화만 잇습니다. 차이는 누가 언제
+다시 띄우고(Orca는 버튼 또는 자동(미확인), herdr TUI는 자동, adhoc은 다음 실행 때 자동), 끊긴 턴에 continue 프롬프트를
+보내느냐입니다. 일반 세션에 보내는 것은 adhoc뿐이고, Orca는 "Resume work on restart"가 켜져 있을 때 오케스트레이션
+작업자에만 보내며(기본값은 자료에 없음), herdr TUI는 보내지 않습니다.
+
+**회사 Claude 정책 주의**: 관리 설정에서 `allowManagedHooksOnly`를 강제하면 사용자 hook과 다른 플러그인의 hook이 모두
+막혀 **세 도구가 똑같이** 영향을 받습니다. Orca는 상태 hook과 상태 줄 신호를, herdr는 세션 id hook(그래서 재부팅 뒤 재개)을
+잃고(상태는 화면을 읽으니 남음), adhoc은 플러그인 hook을 잃어 상태는 세션 파일과 화면으로만 보고 원격 가드, `M-a` 규약
+주입, Reports 등록, flow 작업자의 가드가 멈춥니다(추정, IT가 플러그인을 강제로 켜 주면 예외). flow는 플러그인이 실렸는지만
+확인하므로 hook이 막혀도 멈추지 않고 가드 없이 진행할 것입니다(추정). 이런 정책이 있으면 flow를 쓰기 전에 작은 시험
+flow에서 위험한 명령이 실제로 거부되는지 먼저 확인하세요.
+
+#### (나) 오케스트레이션
+
+| | Orca 오케스트레이션 | herdr (TUI / 앱·core) | adhoc `M-a` | adhoc flow |
+|---|---|---|---|---|
+| 누가 계획하나 | 채팅의 코디네이터 모델이 CLI 호출로. 계획 스키마 없음 | 없음. herdr를 부리는 에이전트나 스크립트가 정함 | 세션의 Claude가 주입된 규약대로(`Goal:`, `Done when:`) | headless planner(`--json-schema`)가 한 번, 구조 검사(30개 이하, 역할, 파일, 순환 없음)와 한 번의 수정 |
+| 작업 나누기 | `task-create --spec --deps`로 DAG(pending, ready, dispatched, completed, failed, blocked) | `pane split` + `agent start` + `agent prompt` | Agent 도구 서브에이전트, 파일·관심사·호스트마다 하나 | 읽기/쓰기, 역할, 브리프, 완료 기준, 파일, 의존을 가진 작업. 같은 파일을 쓰는 작업은 서로 의존하라고 planner에 지시(검사하지는 않음, 겹치면 resolver) |
+| 병렬 | "한 번에 4개 안팎", 끝나는 대로 더. 중첩 깊이 제한. `--on`으로 다른 머신의 작업자 | 제한 없음, 실행 수 조절 없음(#5449 not planned) | 한 메시지 `max_parallel`(6), 동시 `max_subagents`(10) | ready queue, flow당 `--max-par`(4), 모든 flow 합쳐 CPU/2 |
+| 격리 | 기본은 같은 폴더(`--worktree current`), 요청하거나 충돌할 때만 하위 worktree. 전권 플래그 기본 | 호출하는 쪽이 정함 | 같은 폴더, 같은 권한 모드. "한 파일에 두 에이전트 금지"는 프롬프트 규칙일 뿐 | 쓰기 작업마다 worktree, 읽기 작업은 편집 도구 없이 원래 checkout에서(쓰기 작업에 의존하면 스냅샷에서), 역할별 권한, 가드, `.claude/`·`.mcp.json` 커밋 거절. 거부된 호출은 `needs_approval` |
+| 병합 | 자동 아님. 코디네이터나 사람이 git이나 Orca PR 화면으로 | 없음 | 없음(한 폴더) | `adhoc/flow-<id>`에 하나씩 `--no-ff`, 충돌은 resolver. 사용자 브랜치는 건드리지 않음 |
+| 검증·리뷰 | 단계 없음. 코디네이터가 `worker_done`을 읽고 빈 곳만 다시 확인, 리뷰는 선택한 작업자 | 없음("현재 diff 리뷰" 예시 레시피만) | reviewer·tester를 규약이 요구, 고치기 2회까지(모델이 따르는 정도에 달림) | 병합 대기열이 빌 때마다 `--verify`, 쓰기 작업마다 병합 뒤 reviewer JSON 판정, 1회 재시도. 읽기 작업은 리뷰 없음 |
+| 실행 중 사람 개입 | 결정 게이트, 작업자 질문(ask/reply), 작업자 권한 요청을 코디네이터·사람에게 올림, 실행 중 작업자와 대화 | 전부 사람 손 | 평소 대화 그대로 | 도구 호출 승인과 promote만. 계획 승인 없음(A3), 작업자는 질문할 수 없음 |
+| 실행 재개 | SQLite 기록 유지. 재시작 때 dispatch마다 한 번 다시 열고 턴 중이면 continue. 기록에서 다시 돌리는 명령은 없고, SSH 호스트의 작업자는 자동 재개 안 됨 | 실행 단위 없음, 창마다 대화만 | 세션 재개만(저널 없음) | 저널: 끝난 작업은 유지, 돌던 작업은 자기 세션을 `--resume`, 중단된 병합 복구. daemon이 뜨면 `running`·`planning` flow 자동 재개 |
+| 예산 | 실행 단위 예산 없음(스펙에 플래그 없음). 간접적으로 실패 차단기, 중첩 깊이, 사용량 미터 | 없음 | 동시 수 제한뿐 | `--budget-usd`·`--budget-tokens`(게이트웨이 $0에서도 토큰 상한), `--budget-hard`, 작업자별 상한, 멈춤·시간 초과 감시 |
+| 실패 처리 | 같은 작업이 3번 시작에 실패하면 실패, 생존 판단 규칙이 엄격 | – | 모델 판단 | 429/5xx는 3번 재시도, 인증·모델 오류는 치명적, 실패는 그 뒤 작업만 막음. 재계획 없음(A3) |
+| 관찰 | 채팅 위 crew strip, 사이드바의 중첩 worktree, 누르면 이동하는 작업 id, CLI 보기. DAG 화면 없음(추정) | 사이드바 상태, 이벤트 스트림 | 세션 아래 서브에이전트 트리(4줄까지) | Flows 탭(진행, 비용, 승인 표시), `flow show --follow`, `flow logs`, 알림 |
+| 결과물 | 코디네이터가 채팅에 작업별 보고 | – | 채팅의 최종 보고 | git 명령이 그대로 든 요약, 선택하면 HTML 보고서 |
+| 에이전트·모델 섞기 | 됨: 작업자마다 `--agent claude/codex/…`, `--model`, `--effort` | 창마다 아무 에이전트 | 역할 에이전트는 모두 `model: inherit` | flow 전체에 모델 하나(A2) |
+| 자동화 | cron·RRULE 예약 작업(사전 점검, 실행 기록), Slack·GitHub·Linear·webhook 봇(Orca Cloud 필요) | 내장 없음(플러그인, 서드파티 "distro" `firstmate`) | – | 없음(스케줄러·트리거 없음, 로드맵에도 없음) |
+
+- **Orca의 오케스트레이션**은 모델이 조율하는 방식이라 adhoc의 `M-a`와 같은 종류입니다. 다만 `M-a`에 없는 영구 기록,
+  메일박스, 결정 게이트, 여러 에이전트 종류와 여러 머신에 작업자를 두는 기능이 있습니다. CLI 문서는 아직 Settings →
+  Experimental에서 켜야 한다고 하고, 다른 자료는 skill만 있으면 된다고 해서 지금 켜는 방법은 (미확인)입니다.
+- **adhoc flow**는 셋 가운데 유일하게 엔진이 끌고 가는 파이프라인이고, 자동 병합, 필수 리뷰, 저널, 예산은 flow에만
+  있습니다. 리뷰는 병합 뒤에 하므로 두 번 거절된 작업의 변경도 flow 브랜치에 남습니다([6장](#6-한계와-앞으로)).
+  대신 덜 유연합니다. 계획 승인과 재계획이 없고, 모델이 하나이며, 작업자가 질문할 수 없습니다.
+- **herdr**는 일부러 오케스트레이터가 되지 않습니다. 함께 배포되는 skill도 "백그라운드 터미널, 위임, 병렬 작업에 도움이
+  될 것 같다는 이유만으로 쓰지 말라"고 에이전트에게 지시합니다.
+
+#### adhoc이 Orca에서 가져온 것과 아직 없는 것
+
+Orca는 adhoc을 만들 때 기능의 기준으로 삼은 제품입니다. 로드맵 열의 ID는 [로드맵](roadmap.md)의 항목이고, 로드맵은
+Orca를 직접 언급하지 않습니다(어느 항목이 어느 기능에 해당하는지는 이 비교의 판단입니다).
+
+| Orca 기능 | adhoc | 로드맵 |
+|---|---|---|
+| UI를 닫아도 살아 있는 PTY daemon | 있음(tmux 서버, daemon 재시작) | – |
+| 재부팅 뒤 복원과 에이전트 재개 | 있음, 문서상으로는 더 자동: 모든 세션에서 끊긴 턴 구분과 continue 프롬프트, 복원 정책, 순서대로 띄우기(Orca가 클릭 없이 잇는 범위는 (미확인)) | C18 재개 프롬프트에 중단된 도구 호출 명시 |
+| 유휴 에이전트 하이버네이션 | 있음(suspend, v0.10) | – |
+| hook 기반 상태(나를 기다림, 끝남) | 있음(실행 중인 도구·권한·질문·신뢰 상태 표시, Orca와 자세한 정도는 직접 비교하지 않음). settings.json을 고치지 않음 | – |
+| 팔레트, 여러 창 보기 | 있음(팔레트, 4칸 그리드) | – |
+| 알림 | 일부: 데스크톱(BEL, OSC 777, Windows 토스트). 모바일 푸시와 받은편지함 없음 | 없음 |
+| 작업마다 worktree | 일부: worktree 세션과 flow worktree. setup 스크립트, 공유 폴더, `.env` 복사(`.worktreeinclude`), PR에서 시작하기 없음 | 없음 |
+| diff에 줄 단위 메모를 달아 에이전트에 보내기 | 일부: 터미널 diff만 | 없음 |
+| AI 커밋 메시지, push | 있음(Ctrl+G, 안전한 push) | – |
+| PR 만들기, checks, 병합 대기열, stacked PR | 의도적으로 없음(사내 git, forge API 안 씀) | 없음 |
+| 충돌을 AI로 풀기 | flow 안에서만(resolver 작업자) | – |
+| `~/.claude`의 세션 기록 다시 열기 | 없음(살아 있는 Claude 백그라운드 세션 attach만 있고, 지난 대화나 kill한 세션은 adhoc 안에서 다시 열 수 없음) | core-N1 |
+| 계정 전환, rate limit 미터 | 일부: 세션·날짜별 토큰 사용량. rate limit 미터 없음(게이트웨이 뒤에서는 어차피 쓸모없음) | D3 USD 어림값 |
+| 30개 넘는 에이전트 CLI, 채팅 화면 | 없음(Claude만, 터미널만) | 없음 |
+| 내장 브라우저(worktree마다), computer use, 에뮬레이터 | 없음 | 없음 |
+| SSH worktree 대상, 원격 서버, 웹·모바일 클라이언트 | 다른 방식: ssh 창, `exec`, 가드. 원격에 에이전트를 두지 않고 웹·모바일 화면도 없음 | remote-N2(bastion 뒤 호스트 확인)만 |
+| 코디네이터 + DAG + 영구 기록 | 두 가지로 있음: `M-a`(모델이 조율, 기록 없음), flow(엔진, 저널) | – |
+| 결정 게이트, 작업자 질문, 실행 중 작업자 조종 | flow에 없음(도구 승인과 promote만) | A3 계획 승인 게이트. 작업자 질문은 없음 |
+| 작업자마다 다른 에이전트·모델 | 없음(flow당 모델 하나) | A2 역할·작업별 모델과 effort |
+| 다른 머신의 작업자(`--on`) | 없음 | 없음 |
+| 예약 작업, 봇(Slack·GitHub·Linear) | 없음 | 없음 |
+| 작업자 권한 요청을 사람에게 | 다른 방식: flow는 거부한 뒤 규칙 제안과 함께 `needs_approval`, `M-a`는 평소 권한 요청 | flow-N2 remote-ops 허용 프리셋 |
+| 진행 중인 대화의 목표를 오케스트레이션으로 넘기기 | flow로는 없음 | A5 `/adhoc:flow` skill |
+
+**Orca가 분명히 나은 점**: GUI 리뷰(diff, 줄 메모, 충돌, PR·checks), 폭넓음(에이전트 종류, 플랫폼, 모바일·웹),
+worktree 준비 자동화, 예약 작업과 봇, 여러 머신에 작업자 배치, 게이트·질문·메일박스 같은 대화형 조율, 많은 사용자.
+
+**herdr가 분명히 나은 점**: 23개 에이전트 CLI, 스키마와 이벤트 스트림이 있는 소켓 API와 플러그인 마켓, 여러 SSH
+머신을 한 창에, 시스템 종료 전 저장(systemd-logind가 있는 Linux, WSL에서는 아마 안 됨)과 업데이트 때 실행 중인
+창 넘기기(실험), tmux 설정과 부딪치지 않음, 큰 커뮤니티와 서드파티 생태계.
+
+**adhoc이 나은 점**(이 사용자 환경에서, 문서상으로만): 회사 WSL 설정과 게이트웨이 진단, Windows 설치가
+필요 없음(herdr TUI와 같음), settings.json을 고치지 않음(두 도구와 다름), 한글 우선 키, 스위치까지 덮는 원격
+가드와 `exec`, 일반 세션의 끊긴 턴까지 이어 주는 재부팅 복구, flow의 격리·병합·리뷰·저널·예산, Claude 백그라운드
+세션 attach, Reports 탭. 모두 현장에서 확인되지 않았습니다.
+
+#### 이 사용자에게는
+
+회사 WSL2 PC(Windows 설치 제한, 사내 게이트웨이의 Claude Code, 세션 20개 안팎, 사내 git, 스토리지·GPU 노드와 스위치로 SSH,
+HTML 보고서) 기준입니다.
+
+1. **adhoc을 먼저 측정하세요.** 이 환경을 겨냥해 만들었지만 회사 PC에서 돌려 본 적이 없습니다. [회사 PC 점검표](verification/wsl-checklist.md)
+   (30분 안팎)와 `adhoc doctor --probe`를 돌려 보고, 한글 IME, Alt 키, 게이트웨이 점검이 실패하면 그때가 다른 도구를 고를
+   시점입니다.
+2. **PR 리뷰가 일의 중심이고 Windows 앱 설치가 허용되면 Orca**를 쓰세요. 사내 git이 Orca가 지원하는 forge(GitHub, GitLab,
+   Bitbucket, Azure DevOps, Gitea)라면 리뷰·PR 흐름은 TUI보다 훨씬 앞섭니다. WSLg나 `orca-ide serve`로 쓸 계획은 직접 시험해
+   보기 전에는 세우지 마세요. 쓴다면 Agent Permissions를 Manual로 바꾸고(기본이 전권), 사용량 폴링과 텔레메트리를 끄고,
+   회사 정책이 settings.json의 사용자 hook을 허용하는지 확인하세요. Orca와 adhoc은 같은 `claude`와 게이트웨이 설정을 쓰므로
+   함께 쓸 수 있지만, 같은 대화를 양쪽에서 돌리지는 마세요.
+3. **herdr TUI는 대안**입니다. adhoc의 tmux 방식이 회사 PC에서 말썽이고 터미널 멀티플렉서만 필요할 때 씁니다. flow, 가드,
+   백그라운드 세션 attach, 한글 우선 키는 잃고, 한글 IME는 `host_cursor = "native"`와 prefix 키 + IME 문제(#5882)를 직접
+   확인해야 합니다. 스위치는 herdr machine이 될 수 없어 로컬 창에서 평범한 ssh로 쓰게 되고, 가드와 인벤토리·`exec` 같은 것은
+   없습니다. herdr 앱은 WSLg에서 한글 입력이 안 되므로 맞지 않습니다.
 
 ## 3. adhoc의 두 방식
 
@@ -1042,6 +1201,21 @@ ultracode나 다른 시스템과 비교했을 때 flow(v0.10.1)에 없는 것들
 `M-a` 오케스트레이션의 한계: 파일 격리와 강제 장치가 없어 규약을 따르는 정도가 모델에 달려 있습니다(로드맵의 "규약과 flow
 템플릿 공유").
 
+**에이전트 관리 도구로서의 한계**(Orca, herdr와 비교했을 때, [2.5](#25-에이전트-관리-도구와의-비교-orca-herdr-adhoc))
+
+- **Claude Code만** 다룹니다. Codex 같은 다른 CLI를 함께 쓰거나 작업자마다 다른 에이전트를 둘 수 없습니다(Orca 30개 넘음,
+  herdr 23개). 로드맵에도 없습니다.
+- **GUI 리뷰가 없습니다.** diff는 터미널(delta)로만 보고, 줄 단위 메모를 세션에 보내는 기능, 충돌 화면, PR·checks가
+  없습니다(PR은 사내 git을 위해 의도적).
+- **모바일·웹 화면, 예약 작업, 봇이 없습니다.** 자리를 비운 사이 휴대폰으로 보거나, 정해진 시간에 flow를 돌리거나,
+  채팅·이슈에서 일을 시킬 수 없습니다.
+- **worktree 준비 자동화가 없습니다.** setup 스크립트, 공유 폴더, `.env` 복사(`.worktreeinclude`), PR에서 시작하기.
+- **flow에 대화형 조율이 없습니다.** 결정 게이트, 작업자 질문, 다른 머신의 작업자가 없습니다(계획 승인은 A3).
+- **이벤트 스트림 API와 플러그인 시스템이 없습니다.** 다른 도구가 adhoc의 상태 변화를 구독할 수 없습니다.
+- **사용자와 현장 검증이 없습니다.** 1인 개발 v0.x이고 외부 사용자가 없어 버그가 늦게 드러납니다. Orca와 herdr는 사용자가
+  많습니다. 회사 PC 점검(E1)이 가장 먼저입니다.
+- **회사 정책 위험은 같습니다.** `allowManagedHooksOnly`가 강제되면 가드, `M-a` 규약 주입, 정확한 상태를 잃습니다(추정).
+
 **다른 시스템에서 가져온 것과 가져올 것**
 
 | 아이디어 | 참고한 곳 | 상태 |
@@ -1055,6 +1229,9 @@ ultracode나 다른 시스템과 비교했을 때 flow(v0.10.1)에 없는 것들
 | 계획 승인 게이트(`--approve-plan`), 한도 있는 재계획 | MS Magentic, LangGraph `interrupt()`, ADK `RequestInput` | 열림 1.3 (A3) |
 | 세션에서 flow로 넘기는 `/adhoc:flow` skill | Workflow를 대화에서 바로 부르는 편의 | 열림 A5 |
 | 작업·모델별 비용 집계 | Workflow의 에이전트별 토큰 보기 | 열림 flow-N1/A8 |
+| 작업마다 worktree, 사이드바 상태, 알림, 재부팅 복원, 유휴 세션 정리 | Orca | v0.10까지 완료 |
+| worktree setup 스크립트·`.worktreeinclude`, 줄 단위 diff 메모를 세션에 보내기, flow의 결정 게이트·작업자 질문, 예약 flow | Orca | 로드맵에 없음(검토 대상) |
+| 이벤트 스트림 소켓 API | herdr | 로드맵에 없음(검토 대상) |
 
 모델이 실행 가능한 오케스트레이션 코드를 쓰게 하는 것은 일부러 계획하지 않았습니다. 계획을 데이터로 두어 검증과 감사를
 쉽게 하고, Gas Town처럼 에이전트가 오케스트레이터를 고치는 일을 피하기 위해서입니다.
@@ -1094,6 +1271,69 @@ Claude Code (2026-12-01 다시 확인)
   https://openai.github.io/openai-agents-python/human_in_the_loop/ ,
   https://docs.temporal.io/develop/python/integrations/openai-agents
 - Google ADK 2.0: https://adk.dev/2.0/index.md , https://adk.dev/graphs/dynamic/index.md
+
+Orca (2026-12-01 확인, v1.4.284, `main` 56c117f3. 문서 경로 앞부분 `D` = https://github.com/stablyai/orca/blob/main/docs/site/content/docs)
+
+- 저장소·릴리스: https://github.com/stablyai/orca , https://github.com/stablyai/orca/releases (릴리스 간격),
+  https://github.com/stablyai/orca/releases/tag/v1.4.284 , https://github.com/stablyai/orca/releases/tag/v1.4.283
+  (SignPath 서명 #52210·#52341, 백신 우회 #52282, 메모리 개선), 별 수 https://api.github.com/repos/stablyai/orca
+- 모바일 앱·Orca Cloud 중계·모바일 푸시: `D/mobile.mdx`
+- 설치·WSL·문제 해결: `D/install.mdx`, `D/terminal.mdx`, `D/troubleshooting.mdx`, `D/remote-servers.mdx`
+  (`orca serve`, 웹 클라이언트), WSLg 이슈 검색 https://github.com/stablyai/orca/issues?q=WSLg (#43175, #29724, #23734, #47254),
+  웹 클라이언트 기능 차이 https://github.com/stablyai/orca/issues/50081 , Windows 앱의 WSL 유휴 처리
+  https://github.com/stablyai/orca/pull/47434
+- 세션 복원: `D/model/session-restore.mdx`,
+  https://github.com/stablyai/orca/blob/main/src/renderer/src/components/terminal-pane/pty-connection/startup/cold-restore-resume-startup.ts ,
+  https://github.com/stablyai/orca/pull/52791 (Resume 버튼), https://github.com/stablyai/orca/pull/46643 (작업자 재시작 재개),
+  https://github.com/stablyai/orca/pull/43918 (채팅 재시작 재개), https://github.com/stablyai/orca/blob/main/src/cli/specs/serve.ts
+  (`orca serve`, 재개 일시정지)
+- 에이전트·상태·권한: `D/agents/supported.mdx`, `D/model/agents-sessions.mdx`, `D/agents/hooks-memory.mdx`,
+  `D/agents/claude-code.mdx`, `D/agents/hibernation.mdx`, `D/notifications.mdx`, `D/settings.mdx`
+- 게이트웨이·사용량·텔레메트리: `D/agents/glm-agent.mdx`, `D/agents/usage-tracking.mdx`, `D/telemetry.mdx`,
+  https://github.com/stablyai/orca/issues/9239 , https://github.com/stablyai/orca/issues/42763 ,
+  https://github.com/stablyai/orca/issues/53376 , https://github.com/stablyai/orca/issues/48249 ,
+  https://github.com/stablyai/orca/issues/51820
+- worktree·리뷰·PR·SSH·CLI: `D/model/worktrees.mdx`, `D/model/orca-yaml.mdx`, `D/review/annotate-ai-diff.mdx`,
+  `D/review/diff-viewer.mdx`, `D/review/commit-push.mdx`, `D/review/github.mdx`, `D/ssh.mdx`, `D/cli/reference.mdx`
+- 오케스트레이션: `D/cli/orchestration.mdx`, https://github.com/stablyai/orca/blob/main/skill-guides/orchestration.md ,
+  https://github.com/stablyai/orca/blob/main/skill-guides/orchestration/references/worker-teardown.md ,
+  https://github.com/stablyai/orca/blob/main/src/cli/specs/orchestration.ts ,
+  https://github.com/stablyai/orca/blob/main/src/cli/specs/orchestration-worker-specs.ts ,
+  https://github.com/stablyai/orca/pull/44629 (crew strip)
+- 예약 작업·봇: `D/cli/automations.mdx`, https://orca.dev/docs/bots , https://orca.dev/docs/bots/security
+
+herdr (2026-12-01 확인, TUI v0.9.5, app 0.1.18, core 0.1.22)
+
+- 저장소·릴리스·사이트: https://github.com/herdrdev/herdr , https://github.com/herdrdev/herdr/releases/tag/v0.9.5 ,
+  https://herdr.dev , 별 수 https://api.github.com/repos/herdrdev/herdr , 0.9.5 뒤 커밋(버그 수정만)
+  https://github.com/herdrdev/herdr/commits/master
+- 문서: https://herdr.dev/docs/concepts/ , https://herdr.dev/docs/agents/ , https://herdr.dev/docs/integrations/ ,
+  https://herdr.dev/docs/session-state/ , https://herdr.dev/docs/configuration/ , https://herdr.dev/docs/cli-reference/ ,
+  https://herdr.dev/docs/socket-api/ , https://herdr.dev/docs/plugins/ , https://herdr.dev/docs/agent-automation/ ,
+  https://herdr.dev/docs/connecting-machines/ , https://herdr.dev/docs/troubleshooting/ , https://herdr.dev/docs/windows-beta/
+- skill·기여 규칙: https://github.com/herdrdev/herdr/blob/master/skills/herdr/SKILL.md ,
+  https://github.com/herdrdev/herdr/blob/master/CONTRIBUTING.md
+- 이슈(not planned로 닫힘): https://github.com/herdrdev/herdr/issues/4775 (Claude 백그라운드 세션),
+  https://github.com/herdrdev/herdr/issues/740 (위임), https://github.com/herdrdev/herdr/issues/4567 (fan-out wait 포함),
+  https://github.com/herdrdev/herdr/issues/5449 (실행 수 조절). 열림: https://github.com/herdrdev/herdr/issues/4781 (`/mnt` 설정 폴더),
+  https://github.com/herdrdev/herdr/issues/5882 (WSL2에서 prefix 키 + IME), https://github.com/herdrdev/herdr/issues/5917
+  (조합 중인 한글이 다른 창으로)
+- herdr 앱: https://github.com/herdrdev/herdr-app , https://github.com/herdrdev/herdr-app/blob/main/CHANGELOG.md (0.1.18),
+  https://github.com/herdrdev/herdr-app/issues/392 (한글 입력), https://github.com/herdrdev/herdr-app/issues/680
+  (CPU 렌더링), https://github.com/herdrdev/herdr-app/blob/main/docs/security.md (텔레메트리)
+- herdr-core: https://github.com/herdrdev/herdr-core , https://github.com/herdrdev/herdr-core/blob/main/CHANGELOG.md ,
+  https://github.com/herdrdev/herdr-core/blob/main/docs/templates.md , https://github.com/herdrdev/herdr-core/issues/15 ,
+  https://github.com/herdrdev/herdr-core/pull/429 (OSC 7577 재개)
+- 서드파티: https://github.com/kunchenguid/firstmate , https://github.com/persiyanov/herdr-reviewr
+
+공통 (2026-12-01 확인)
+
+- Claude Code `allowManagedHooksOnly`: https://code.claude.com/docs/en/settings-reference#allowmanagedhooksonly
+- WSL 설정(`instanceIdleTimeout`)과 네트워킹(localhost 접근): https://learn.microsoft.com/en-us/windows/wsl/wsl-config ,
+  https://learn.microsoft.com/en-us/windows/wsl/networking
+- 확인하지 못한 것: Orca의 WSLg 이슈 세부, 채팅·봇 환경 변수 버그(#53376, #48249, #51820), herdr 앱 #680과 텔레메트리 기본값은
+  이전 조사에서 가져왔고 이번에는 다시 확인하지 않았습니다. `orca-ide serve`의 WSL 동작, Orca 재부팅 뒤 어느 창이 저절로
+  이어지는지, herdr TUI의 한글 IME, 회사 관리 설정에서 세 도구의 동작은 직접 시험해야 알 수 있습니다.
 
 adhoc
 
