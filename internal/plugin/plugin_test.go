@@ -251,7 +251,7 @@ func TestHooksJSONShape(t *testing.T) {
 		}
 		wantGroups := 1
 		if ev == hook.PreToolUse {
-			wantGroups = 2 // status (async, all tools) + guard (sync, Bash)
+			wantGroups = 3 // status (async, all tools) + guard (sync, Bash) + file guard (sync, file tools)
 		}
 		if len(groups) != wantGroups || len(groups[0].Hooks) != 1 {
 			t.Errorf("%s: want %d hook group(s) of one hook, got %+v", ev, wantGroups, groups)
@@ -289,8 +289,8 @@ func TestHooksJSONGuard(t *testing.T) {
 	var hf hooksFile
 	readJSON(t, filepath.Join("files", "hooks", "hooks.json"), &hf)
 	groups := hf.Hooks[hook.PreToolUse]
-	if len(groups) != 2 {
-		t.Fatalf("PreToolUse groups = %+v, want status + guard", groups)
+	if len(groups) != 3 {
+		t.Fatalf("PreToolUse groups = %+v, want status + guard + file guard", groups)
 	}
 	status, guard := groups[0], groups[1]
 	if status.Matcher != "" || !status.Hooks[0].Async || !slices.Equal(status.Hooks[0].Args, []string{"hook", hook.PreToolUse}) {
@@ -318,6 +318,43 @@ func TestHooksJSONGuard(t *testing.T) {
 				t.Errorf("%s: unexpected extra group %+v", ev, g)
 			}
 		}
+	}
+}
+
+// TestHooksJSONFileGuard: PreToolUse carries a third, synchronous group
+// with matcher Edit|Write|MultiEdit|NotebookEdit running the same guard
+// command, so it can ask before claude edits a guard input file (plan
+// v0.10 Task 2).
+func TestHooksJSONFileGuard(t *testing.T) {
+	var hf hooksFile
+	readJSON(t, filepath.Join("files", "hooks", "hooks.json"), &hf)
+	found := 0
+	for ev, groups := range hf.Hooks {
+		for _, g := range groups {
+			if g.Matcher == GuardFileMatcher {
+				found++
+				if ev != hook.PreToolUse {
+					t.Errorf("file guard registered for %s", ev)
+				}
+			}
+		}
+	}
+	groups := hf.Hooks[hook.PreToolUse]
+	if found != 1 || len(groups) != 3 || groups[2].Matcher != GuardFileMatcher || len(groups[2].Hooks) != 1 {
+		t.Fatalf("file guard: %d groups, PreToolUse = %+v; want exactly one, third, with one hook", found, groups)
+	}
+	h := groups[2].Hooks[0]
+	if h.Async {
+		t.Error("file guard hook is async: its decision would be ignored")
+	}
+	if h.Type != "command" || h.Command != "${CLAUDE_PLUGIN_ROOT}/"+BinLink {
+		t.Errorf("file guard command %q (%s)", h.Command, h.Type)
+	}
+	if !slices.Equal(h.Args, []string{"hook", hook.PreToolUse, hook.GuardArg}) {
+		t.Errorf("file guard args %q", h.Args)
+	}
+	if h.Timeout != 5 {
+		t.Errorf("file guard timeout %d s, want 5", h.Timeout)
 	}
 }
 

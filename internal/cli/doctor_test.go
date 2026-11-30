@@ -121,6 +121,42 @@ func TestDoctorHumanAndExitCode(t *testing.T) {
 	}
 }
 
+// TestDoctorProbeProgressLine: with --probe the text mode announces both
+// claude -p requests on stderr (stdout stays the report); JSON mode prints
+// nothing extra, and both probes ran through the injected exec.
+func TestDoctorProbeProgressLine(t *testing.T) {
+	const line = "adhoc: running the claude -p probes (two tiny requests, up to 90 s)…"
+	ta := newTestApp(t)
+	var calls []string
+	ta.doctorExec = fakeDoctorExec(&calls)
+	ta.exec("doctor", "--probe")
+	if !strings.Contains(ta.errb.String(), line) || strings.Contains(ta.out.String(), line) {
+		t.Errorf("progress line missing from stderr:\nstderr %q\nstdout %q", ta.errb, ta.out)
+	}
+	if !strings.Contains(ta.out.String(), "Structured output probe") {
+		t.Errorf("report lacks the structured output probe:\n%s", ta.out)
+	}
+	var plain, schema int
+	for _, c := range calls {
+		switch {
+		case strings.HasPrefix(c, "claude -p --output-format json --json-schema "):
+			schema++
+		case strings.HasPrefix(c, "claude -p "):
+			plain++
+		}
+	}
+	if plain != 1 || schema != 1 {
+		t.Errorf("probes: %d plain, %d structured; calls %q", plain, schema, calls)
+	}
+
+	ta = newTestApp(t)
+	ta.doctorExec = fakeDoctorExec(new([]string))
+	ta.exec("doctor", "--probe", "--json")
+	if strings.Contains(ta.errb.String(), "running the claude -p") {
+		t.Errorf("JSON mode printed the progress line: %q", ta.errb)
+	}
+}
+
 func TestWriteDoctorAlignment(t *testing.T) {
 	var b bytes.Buffer
 	writeDoctor(&b, "v1", []doctor.Check{
@@ -136,6 +172,16 @@ func TestWriteDoctorAlignment(t *testing.T) {
 		"\n1 ok · 0 warnings · 1 failure · 1 skipped\n"
 	if b.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
+	}
+	// Several hints: one arrow each; an indented line (a command) continues.
+	b.Reset()
+	writeDoctor(&b, "v1", []doctor.Check{{Title: "X", Status: doctor.LevelWarn, Detail: "d",
+		Hint: "first\nsecond:\n  cmd --flag"}}, false, true)
+	if want := "  !  X  d\n" +
+		"        -> first\n" +
+		"        -> second:\n" +
+		"          cmd --flag\n"; !strings.Contains(b.String(), want) {
+		t.Errorf("multi-line hint:\n%s\nwant\n%s", b.String(), want)
 	}
 	b.Reset()
 	writeDoctor(&b, "v1", []doctor.Check{{Title: "X", Status: doctor.LevelWarn, Detail: "d"}}, true, false)

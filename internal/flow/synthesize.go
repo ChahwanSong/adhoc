@@ -48,8 +48,8 @@ func (r *run) summary(state, reason string) string {
 	if reason != "" {
 		fmt.Fprintf(&b, "Reason: %s\n", firstLine(reason))
 	}
-	done := 0
-	var lines []string
+	done, merged := 0, 0
+	var lines, refused, kept []string
 	hasWrite := false
 	for _, id := range r.order {
 		t := r.task(id)
@@ -58,11 +58,21 @@ func (r *run) summary(state, reason string) string {
 		}
 		if t.Kind == KindWrite {
 			hasWrite = true
+			if t.State == TaskDone {
+				merged++
+			} else if t.Worktree != "" && t.State == TaskFailed {
+				kept = append(kept, t.Worktree)
+			}
 		}
 		o, _ := DecodeOutcome(t.ResultJSON)
 		text := firstNonEmpty(o.Note, o.Result.Text)
 		if o.Review != nil && !o.Review.Passed() && t.State != TaskDone {
 			text = "review: " + strings.Join(o.Review.Issues, "; ")
+		}
+		if t.State == TaskFailed && strings.Contains(o.Note, ErrClaudeConfig.Error()) {
+			// The refusal says how to go on: in full, below the list.
+			refused = append(refused, fmt.Sprintf("  %s: %s", t.ID, oneLineText(o.Note)))
+			text = "Claude config refused (see below)"
 		}
 		line := fmt.Sprintf("  [%s] %s (%s, %s", t.State, t.ID, CanonicalRole(t.Role), t.Kind)
 		if t.Attempt > 1 {
@@ -77,10 +87,22 @@ func (r *run) summary(state, reason string) string {
 	if len(r.order) > 0 {
 		fmt.Fprintf(&b, "Tasks: %d/%d done\n%s\n", done, len(r.order), strings.Join(lines, "\n"))
 	}
+	if len(refused) > 0 {
+		fmt.Fprintf(&b, "Claude config refused (flows may not change it):\n%s\n", strings.Join(refused, "\n"))
+	}
 	if c := r.lastCheck(); c != nil {
 		fmt.Fprintf(&b, "Verify: `%s` on the result: %s\n", firstLine(c.cmd), c.status())
 	}
 	switch {
+	case r.flow.Branch != "" && !r.inPlace && merged == 0 && state != FlowDone && r.resumable(state):
+		// Nothing reached the flow branch yet, but a resume goes on from
+		// here: removing the branch or worktree would break it.
+		fmt.Fprintf(&b, "Changes: nothing was merged into branch %s yet (worktree %s); adhoc flow resume %s continues the flow.\n",
+			r.flow.Branch, r.flow.Worktree, r.flow.ID)
+	case r.flow.Branch != "" && !r.inPlace && merged == 0 && state != FlowDone:
+		// Nothing reached the flow branch: no merge advice.
+		fmt.Fprintf(&b, "Changes: nothing was merged into branch %s (worktree %s).\n", r.flow.Branch, r.flow.Worktree)
+		fmt.Fprintf(&b, "  clean up: adhoc worktree remove %s; git -C %s branch -D %s\n", shellWord(r.flow.Worktree), shellWord(r.flow.Cwd), shellWord(r.flow.Branch))
 	case r.flow.Branch != "" && !r.inPlace:
 		fmt.Fprintf(&b, "Changes: branch %s (worktree %s); merge it into %s when satisfied:\n", r.flow.Branch, r.flow.Worktree, r.flow.BaseBranch)
 		base := r.flow.BaseBranch
@@ -93,6 +115,11 @@ func (r *run) summary(state, reason string) string {
 	case hasWrite && r.inPlace:
 		fmt.Fprintf(&b, "Changes: uncommitted, in %s.\n", r.flow.Cwd)
 	}
+	for _, wt := range kept {
+		// A failed task's worktree is kept for the user; say how to remove
+		// it once they are done with it.
+		fmt.Fprintf(&b, "Kept: %s (a failed task's work); when done with it: adhoc worktree remove %s\n", wt, shellWord(wt))
+	}
 	if s := r.spent(); s.Calls > 0 {
 		fmt.Fprintf(&b, "Spent: %s (%d claude calls over every run of the flow)\n", SpendText(r.opts, s), s.Calls)
 		if s.Stalls+s.Timeouts > 0 {
@@ -100,6 +127,28 @@ func (r *run) summary(state, reason string) string {
 		}
 	}
 	return b.String()
+}
+
+// resumable reports whether a flow that ends in state has work a resume
+// goes on with: anything but a failed flow (budget exhausted, waiting for
+// approval, cancelled), or a failed one with a task whose work is done
+// but not merged (refused for Claude config, or failed at integrate or
+// verify), waiting for approval or skipped for the budget.
+func (r *run) resumable(state string) bool {
+	if state != FlowFailed {
+		return true
+	}
+	for _, id := range r.order {
+		t := r.task(id)
+		o, _ := DecodeOutcome(t.ResultJSON)
+		switch {
+		case t.State == TaskNeedsApproval, budgetSkipped(t), gatedBefore(t):
+			return true
+		case t.Kind == KindWrite && t.State == TaskFailed && o.Stage == OutcomeWorked && o.Result.OK:
+			return true
+		}
+	}
+	return false
 }
 
 // reportBrief asks the reporter for an HTML report of the summary.
@@ -118,4 +167,9 @@ func shellWord(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// oneLineText joins a text's lines (a note that may span lines).
+func oneLineText(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }

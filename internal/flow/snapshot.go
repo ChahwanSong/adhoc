@@ -40,7 +40,8 @@ func snapshotSlug(flowID, taskID string) string {
 	return flowBranchSlugPref + flowID + "." + hex.EncodeToString(sum[:4]) + ".v"
 }
 
-// SnapshotDir is where task taskID of flow f has its snapshot ("" when
+// SnapshotDir is where task taskID of flow f has its snapshot, next to
+// the flow worktree in either layout ("" when
 // the flow has no flow worktree).
 func SnapshotDir(f *store.Flow, taskID string) string {
 	if f.Worktree == "" {
@@ -64,7 +65,7 @@ func (r *run) ownSnapshot(id string) bool { return r.task(id).Kind == KindWrite 
 // snapshot makes (or remakes) task id's snapshot at commit and returns
 // its path.
 func (r *run) snapshot(ctx context.Context, id, commit string) (string, error) {
-	p, kept, err := gitx.AddSnapshot(ctx, r.flow.Worktree, snapshotSlug(r.flow.ID, id), commit, r.ownSnapshot(id))
+	p, kept, err := gitx.AddSnapshot(ctx, r.layout(), r.flow.Worktree, snapshotSlug(r.flow.ID, id), commit, r.ownSnapshot(id))
 	if kept != "" {
 		r.progress(id, "the earlier snapshot "+SnapshotDir(r.flow, id)+" had changes or commits made in it: moved to "+kept)
 	}

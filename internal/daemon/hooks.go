@@ -412,9 +412,10 @@ func (d *Daemon) ingestLocked(ctx context.Context, ev hook.Event) {
 		}
 	}
 	switch {
-	case s.dead || s.missing:
+	case s.dead || s.missing || s.suspending:
 		// The pane is gone or dead: a late hook (SessionEnd, a final Stop)
-		// must not override the exit status read from tmux.
+		// must not override the exit status read from tmux. A suspending
+		// session's SessionEnd is the suspend's own doing (suspend.go).
 	case ev.Event == hook.SessionEnd && ev.Reason == hook.SourceClear:
 		// /clear ends the conversation, not the process; the SessionStart
 		// (clear) that follows carries the new session.

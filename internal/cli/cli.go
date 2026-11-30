@@ -9,7 +9,8 @@
 // [--profile P] [--trust] [--worktree [--base R]], show <id|name>, kill
 // <id|name> [--yes] [--worktree keep|remove|force], worktree remove
 // [--force] <path>,
-// resume [<id|name>] (no argument = shown session), rename <id|name> <new>,
+// resume [<id|name>] (no argument = shown session), suspend <id|name>... |
+// --idle, rename <id|name> <new>,
 // focus sidebar|slot|toggle|hosts|sessions|flows|reports, list [--json], events
 // <id|name> [--limit N]
 // [--plain], git [status|diff|log|commit|push] [<id|name>], notify test,
@@ -101,6 +102,35 @@ func (e usageError) Error() string { return e.msg }
 
 func usagef(format string, args ...any) error { return usageError{fmt.Sprintf(format, args...)} }
 
+// helpShown is -h/--help on a subcommand: its usage, printed on stdout
+// with exit status 0.
+type helpShown struct{ text string }
+
+func (e helpShown) Error() string { return "help" }
+
+// subcommandHelp is the usage of the subcommand whose flag set is fs: the
+// lines of the help text that show it, then its flags.
+func subcommandHelp(fs *flag.FlagSet) string {
+	var b strings.Builder
+	prefix := "  adhoc " + fs.Name()
+	for _, l := range strings.Split(helpText, "\n") {
+		if l == prefix || strings.HasPrefix(l, prefix+" ") {
+			b.WriteString(strings.TrimPrefix(l, "  ") + "\n")
+		}
+	}
+	if b.Len() == 0 {
+		b.WriteString("adhoc " + fs.Name() + "\n")
+	}
+	var flags strings.Builder
+	fs.SetOutput(&flags)
+	fs.PrintDefaults()
+	fs.SetOutput(io.Discard)
+	if flags.Len() > 0 {
+		b.WriteString("\nflags:\n" + flags.String())
+	}
+	return b.String()
+}
+
 // exitError carries a specific exit code without a message (form confirm
 // answering "no").
 type exitError int
@@ -134,6 +164,11 @@ func (a *app) exitCode(args []string, err error) int {
 	var ee exitError
 	if errors.As(err, &ee) {
 		return int(ee)
+	}
+	var hs helpShown
+	if errors.As(err, &hs) {
+		fmt.Fprint(a.stdout, hs.text)
+		return 0
 	}
 	// Errors often carry text from git (remote "remote:" lines, hook output,
 	// file names) or claude; strip control characters so it cannot drive the
@@ -191,6 +226,8 @@ func (a *app) run(args []string) error {
 		return a.cmdKill(rest)
 	case "resume":
 		return a.cmdResume(rest)
+	case "suspend":
+		return a.cmdSuspend(rest)
 	case "rename":
 		return a.cmdRename(rest)
 	case "orchestrate":
@@ -249,13 +286,20 @@ Usage:
   adhoc new --name N [--cwd D] [--profile P] [--trust] [--worktree [--base REF]]
                                       create a session and show it; --worktree
                                       runs it in a new git worktree
-                                      (<repo>/.adhoc/worktrees/<name>, branch
-                                      adhoc/<name>)
+                                      ([worktree] root; default
+                                      ~/.local/share/adhoc/worktrees/
+                                      <repo>-<hash>/<name>, or
+                                      <repo>/.adhoc/worktrees/<name> with
+                                      root = "repo"; branch adhoc/<name>)
   adhoc list [--json]                 list sessions
   adhoc show <id|name>                show a session in the slot
   adhoc nav next|prev|jump <n>|attention
                                       switch sessions (key bindings)
   adhoc resume [<id|name>]            start an exited or suspended session (default: shown)
+  adhoc suspend <id|name>... | --idle stop idle sessions' claude to free
+                                      memory; showing one resumes it
+                                      (claude --resume, no prompt); --idle:
+                                      every idle session off screen
   adhoc rename <id|name> <new name>   rename a session
   adhoc kill <id|name> [--yes] [--worktree keep|remove|force] [--confirm delete]
                                       stop a session (archived; conversation
@@ -311,7 +355,7 @@ Usage:
   adhoc flow new "<goal>" [--cwd D] [--max-par N] [--in-place]
                  [--allow-remote] [--yolo] [--model M] [--report]
                  [--verify CMD] [--budget-usd X] [--budget-tokens N]
-                 [--budget-hard]
+                 [--budget-hard] [--allow-claude-config]
                                       run a multi-agent flow: plan, parallel
                                       headless workers (write tasks in their
                                       own worktrees), integrate on branch
@@ -319,14 +363,17 @@ Usage:
                                       runs in a hidden window and survives
                                       the terminal and reboots; once its
                                       budget is spent no new worker starts
-                                      (--budget-hard also stops running ones)
+                                      (--budget-hard also stops running ones);
+                                      a task that changes .claude/ or
+                                      .mcp.json files is not committed unless
+                                      --allow-claude-config
   adhoc flow list [--json]            list flows (* = runner active)
   adhoc flow show <id> [--json] [--follow] [--task T]
                                       a flow's tasks and summary; --follow on
                                       a terminal is the live view (tasks and
                                       the selected task's log; j/k, q)
   adhoc flow logs <id> [task] [--raw] the workers' logs
-  adhoc flow resume <id> [--budget-usd X] [--budget-tokens N]
+  adhoc flow resume <id> [--budget-usd X] [--budget-tokens N] [--allow-claude-config]
                                       run a stopped flow again: done tasks
                                       are kept, interrupted ones continue
                                       their sessions, failed ones start over;
@@ -366,8 +413,9 @@ Usage:
                                       binary); sessions keep running
   adhoc notify test                   send a test notification ([notify] config)
   adhoc doctor [--json] [--probe]     check the environment (WSL, tmux, claude,
-                                      gateway env, ...); --probe sends one tiny
-                                      claude -p request
+                                      gateway env, ...); --probe sends two tiny
+                                      claude -p requests (plain and structured
+                                      output)
   adhoc setup-wsl [--dry-run] [--yes] [--force]
                                       keep WSL running after the terminal
                                       closes (.wslconfig, with backup; --force
@@ -397,7 +445,7 @@ func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 	for {
 		if err := fs.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return nil, usagef("%s: see 'adhoc help'", fs.Name())
+				return nil, helpShown{subcommandHelp(fs)}
 			}
 			return nil, usagef("%s: %v", fs.Name(), err)
 		}

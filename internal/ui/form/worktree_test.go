@@ -49,7 +49,7 @@ func TestNewFormWorktree(t *testing.T) {
 		t.Fatal("space did not turn the worktree on")
 	}
 	v := formView(m)
-	if !strings.Contains(v, "[x] .adhoc/worktrees/Fix-login on adhoc/Fix-login") || !strings.Contains(v, "Base") {
+	if !strings.Contains(v, "[x] on adhoc/Fix-login") || !strings.Contains(v, "→ .adhoc/worktrees/Fix-login") || !strings.Contains(v, "Base") {
 		t.Fatalf("worktree on:\n%s", v)
 	}
 	drive(t, m, "tab")

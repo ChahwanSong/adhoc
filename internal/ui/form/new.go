@@ -39,6 +39,14 @@ type NewDefaults struct {
 	// claude.IsTrusted to decide whether to ask the trust question; ""
 	// skips the question.
 	ClaudeJSON string
+	// WorktreeRoot is the [worktree] root the daemon puts worktrees in
+	// ("" = inside the repository, <repo>/.adhoc/worktrees). The worktree
+	// row shows <root>/<repo>-…/<slug> until WorktreeDir answers.
+	WorktreeRoot string
+	// WorktreeDir, when set, returns the directory the worktrees of dir's
+	// repository go into (gitx.Layout.Dir); it runs off the UI goroutine
+	// with the repository check.
+	WorktreeDir func(dir string) (string, error)
 }
 
 // RunNew shows the new-session form and sends session.new to the daemon
@@ -409,10 +417,18 @@ type newModel struct {
 	repoPending bool // the check for repoFor has not answered yet
 	worktree    bool
 	baseRef     textinput.Model // the worktree's start ("" = HEAD)
+	// Where the worktree goes (v0.10): wtRoot is the [worktree] root
+	// ("" = in the repository); wtDirFn (nil = never asked) finds the
+	// directory of repoFor's repository's worktrees, wtDir (""= not
+	// known) is its answer.
+	wtRoot  string
+	wtDirFn func(dir string) (string, error)
+	wtDir   string
 }
 
-// repoMsg is the result of checking whether dir is in a git work tree.
-type repoMsg struct{ dir, root string }
+// repoMsg is the result of checking whether dir is in a git work tree,
+// and where that repository's worktrees go (wtDir, "" = not known).
+type repoMsg struct{ dir, root, wtDir string }
 
 // gitRoot is the default repoCheck: the work tree top of dir, or "".
 func gitRoot(dir string) string {
@@ -445,9 +461,35 @@ func (m *newModel) checkRepo() tea.Cmd {
 	if err != nil || dir == m.repoFor {
 		return nil
 	}
-	m.repoFor, m.repoRoot, m.repoPending = dir, "", true
-	check := m.repoCheck
-	return func() tea.Msg { return repoMsg{dir: dir, root: check(dir)} }
+	m.repoFor, m.repoRoot, m.repoPending, m.wtDir = dir, "", true, ""
+	check, wtDirFn := m.repoCheck, m.wtDirFn
+	return func() tea.Msg {
+		msg := repoMsg{dir: dir, root: check(dir)}
+		if msg.root != "" && wtDirFn != nil {
+			if d, err := wtDirFn(dir); err == nil {
+				msg.wtDir = d
+			}
+		}
+		return msg
+	}
+}
+
+// worktreeTarget is where the worktree named slug would go, for the
+// worktree row and the trust question: the real path (~-shortened) once
+// known, else <root>/<repo>-…/<slug>, or .adhoc/worktrees/<slug> when
+// worktrees stay in the repository.
+func (m *newModel) worktreeTarget(slug string) string {
+	switch {
+	case m.wtDir != "":
+		return cleanText(tildePath(filepath.Join(m.wtDir, slug), m.home))
+	case m.wtRoot != "":
+		repo := filepath.Base(m.repoRoot)
+		if m.repoRoot == "" {
+			repo = "<repo>"
+		}
+		return cleanText(tildePath(m.wtRoot, m.home) + "/" + repo + "-…/" + slug)
+	}
+	return ".adhoc/worktrees/" + slug
 }
 
 // order lists the fields shown, in focus order.
@@ -496,6 +538,8 @@ func newNew(d NewDefaults, home string) *newModel {
 		sel:       -1,
 		pristine:  d.Cwd != "",
 		baseRef:   st.input("", "HEAD"),
+		wtRoot:    d.WorktreeRoot,
+		wtDirFn:   d.WorktreeDir,
 	}
 	for _, n := range d.Names {
 		m.taken[n] = true
@@ -677,7 +721,7 @@ func (m *newModel) Init() tea.Cmd { return m.checkRepo() }
 func (m *newModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if r, ok := msg.(repoMsg); ok {
 		if r.dir == m.repoFor {
-			m.repoRoot, m.repoPending = r.root, false
+			m.repoRoot, m.repoPending, m.wtDir = r.root, false, r.wtDir
 		}
 		if !slices.Contains(m.order(), m.field) {
 			m.focus(fieldDir)
@@ -855,7 +899,7 @@ func (m *newModel) submit() tea.Cmd {
 	if m.worktree && m.repoCheck != nil && (m.repoPending || m.repoFor != dir) {
 		// The check for this directory has not answered yet: wait for it
 		// rather than silently dropping the worktree.
-		m.repoFor, m.repoRoot, m.repoPending = dir, m.repoCheck(dir), false
+		m.repoFor, m.repoRoot, m.repoPending, m.wtDir = dir, m.repoCheck(dir), false, ""
 	}
 	if m.worktree && !m.inRepo() {
 		m.worktree = false
@@ -910,6 +954,7 @@ const (
 	rowProfile
 	rowSummary
 	rowWorktree
+	rowTarget
 	rowBase
 	rowBlank2
 	rowStatus
@@ -919,12 +964,16 @@ const (
 func (m *newModel) View() tea.View {
 	st := m.st
 	if m.step == stepTrust {
-		where := []string{st.text.Render(tildePath(m.pending.Cwd, m.home))}
+		// Paths are fitted to the popup, cut in the middle so the root
+		// and the repository/slug tail both stay readable.
+		inner := max(m.width-2, labelWidth+8)
+		where := []string{st.text.Render(middleCells(tildePath(m.pending.Cwd, m.home), inner))}
 		if m.pending.Worktree {
 			// claude runs in the new worktree, a git root of its own: the
 			// answer applies to it.
-			where = append(where, st.muted.Render("(the session runs in its new worktree "+
-				filepath.Join(".adhoc", "worktrees", m.worktreeSlug())+" there)"))
+			where = append(where,
+				st.muted.Render("(the session runs in its new worktree:"),
+				st.muted.Render("  "+middleCells(m.worktreeTarget(m.worktreeSlug()), inner-3)+")"))
 		}
 		return screen(append(append([]string{
 			st.warning.Render("Trust this folder?"),
@@ -956,7 +1005,7 @@ func (m *newModel) View() tea.View {
 	inRepo := m.inRepo()
 	keep := map[int]bool{rowTitle: true, rowBlank1: true, rowBlank2: true, rowStatus: true, rowHints: true,
 		rowSummary: hasSummary, rowProfile: len(m.profiles) > 0,
-		rowWorktree: inRepo, rowBase: inRepo && m.worktree}
+		rowWorktree: inRepo, rowTarget: inRepo && m.worktree, rowBase: inRepo && m.worktree}
 	listN := min(len(m.list), maxListRows)
 	count := func() int {
 		n := 2 + listN // name and directory rows
@@ -983,6 +1032,8 @@ func (m *newModel) View() tea.View {
 				keep[rowBlank1] = false
 			case keep[rowSummary]:
 				keep[rowSummary] = false
+			case keep[rowTarget]:
+				keep[rowTarget] = false
 			case listN > 0:
 				listN--
 			case keep[rowHints] && keep[rowStatus]:
@@ -1031,14 +1082,24 @@ func (m *newModel) View() tea.View {
 	baseY := -1
 	if keep[rowWorktree] {
 		val := st.muted.Render("[ ] off: run in the directory itself")
-		if m.worktree {
-			slug := m.worktreeSlug()
-			val = st.text.Render("[x] .adhoc/worktrees/"+slug+" on adhoc/"+slug) + st.muted.Render(" (-2, -3… if taken)")
-		}
+		key := ""
 		if m.field == fieldWorktree {
-			val += st.key.Render("  space")
+			key = st.key.Render("  space")
 		}
-		add(rowWorktree, label(fieldWorktree, "Worktree")+val)
+		if m.worktree {
+			branch := "[x] on adhoc/" + m.worktreeSlug()
+			room := inner - labelWidth - lipgloss.Width(key)
+			val = st.text.Render(tailCells(branch, max(room, 8)))
+			if more := " (-2, -3… if taken)"; lipgloss.Width(branch+more) <= room {
+				val += st.muted.Render(more)
+			}
+		}
+		add(rowWorktree, label(fieldWorktree, "Worktree")+val+key)
+		// The target directory on its own line, the full width: where the
+		// worktree goes is what the user needs to see (v0.10 moved it out
+		// of the repository).
+		add(rowTarget, strings.Repeat(" ", labelWidth)+st.muted.Render("→ "+
+			middleCells(m.worktreeTarget(m.worktreeSlug()), inner-labelWidth-2)))
 	}
 	if keep[rowBase] {
 		baseY = len(lines)
@@ -1209,6 +1270,42 @@ func renderPath(text string, pos []int, w int, base, hl lipgloss.Style) string {
 		i = j
 	}
 	return b.String()
+}
+
+// middleCells fits s into w cells by cutting its middle: a path keeps its
+// head (the root) and, preferably, its last two components (the
+// repository key and the slug).
+func middleCells(s string, w int) string {
+	if lipgloss.Width(s) <= w || w < 8 {
+		return tailCells(s, max(w, 1))
+	}
+	tail := s
+	if i := strings.LastIndexByte(s, '/'); i > 0 {
+		if j := strings.LastIndexByte(s[:i], '/'); j >= 0 {
+			tail = s[j:]
+		} else {
+			tail = s[i:]
+		}
+	}
+	tw := lipgloss.Width(tail)
+	if tw > w*3/4 {
+		tw = w * 3 / 4
+		tail = strings.TrimPrefix(tailCells(tail, tw), "…")
+		tw = lipgloss.Width(tail)
+	}
+	head := []rune(s)
+	hw := w - tw - 1 // the ellipsis
+	var b strings.Builder
+	used := 0
+	for _, r := range head {
+		cw := lipgloss.Width(string(r))
+		if used+cw > hw {
+			break
+		}
+		b.WriteRune(r)
+		used += cw
+	}
+	return b.String() + "…" + tail
 }
 
 // tailCells keeps the end of s within w cells, led by "…" when cut.

@@ -13,7 +13,7 @@ import (
 // addWT creates an adhoc worktree named slug in repo.
 func addWT(t *testing.T, repo, slug string) string {
 	t.Helper()
-	p, _, err := AddWorktree(tctx(t), repo, slug, "")
+	p, _, err := AddWorktree(tctx(t), Layout{}, repo, slug, "")
 	if err != nil {
 		t.Fatal(err)
 	}

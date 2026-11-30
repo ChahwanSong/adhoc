@@ -130,8 +130,13 @@ func TestPaletteJump(t *testing.T) {
 	openPalette(h, "M-x")
 	h.WaitScreen(" commands ", 5*time.Second) // popup title
 	h.Type("bweb")
+	// beta-web and, since v0.10, its "Suspend session" item (the name in
+	// the subtitle, which ranks below a title match). Enter below proves
+	// the session ranks first.
 	h.WaitFor("beta-web to rank first", 5*time.Second, func() bool {
-		return paletteHits(h.Screen()) == 1
+		s := h.Screen()
+		n := paletteHits(s)
+		return strings.Contains(s, "bweb") && n >= 1 && n <= 2
 	})
 	h.Keys("Enter")
 	h.WaitState(shownIs(beta), 10*time.Second)
@@ -157,9 +162,13 @@ func TestPaletteChoseong(t *testing.T) {
 
 	openPalette(h, "M-x")
 	h.Type("ㄹㅍ")
+	// The session ranks first (a title match); its "Suspend session" item
+	// (v0.10, the name in the subtitle) may follow. Enter below proves the
+	// ranking.
 	h.WaitFor("the 리포트-gpu match", 5*time.Second, func() bool {
 		s := h.Screen()
-		return strings.Contains(s, "ㄹㅍ") && paletteHits(s) == 1 && strings.Contains(s, "리포트-gpu")
+		n := paletteHits(s)
+		return strings.Contains(s, "ㄹㅍ") && n >= 1 && n <= 2 && strings.Contains(s, "리포트-gpu")
 	})
 	h.Keys("Enter")
 	h.WaitState(shownIs(report), 10*time.Second)

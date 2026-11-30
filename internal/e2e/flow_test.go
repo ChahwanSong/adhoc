@@ -293,7 +293,7 @@ func TestFlowEndToEnd(t *testing.T) {
 	if w.Start < max(a.End, b.End) {
 		t.Fatalf("write task started before its dependencies ended")
 	}
-	wantWT := filepath.Join(repo, ".adhoc", "worktrees", "flow-"+id+"-add-hello")
+	wantWT := wtPath(h, repo, "flow-"+id+"-add-hello")
 	if w.Cwd != wantWT || w.Mode != "acceptEdits" || !slices.Contains(w.Allowed, "Bash(go test *)") {
 		t.Fatalf("write task call %+v (want cwd %s)", w, wantWT)
 	}
@@ -397,7 +397,7 @@ func TestFlowSurvivesKill(t *testing.T) {
 	// The killed worker never logged (SIGTERM); the one that finished is
 	// the resume of the same session, in the same worktree.
 	work := callsOf(calls, "work", "add-hello")
-	wantWT := filepath.Join(repo, ".adhoc", "worktrees", "flow-"+id+"-add-hello")
+	wantWT := wtPath(h, repo, "flow-"+id+"-add-hello")
 	if len(work) != 1 || !work[0].Resume || work[0].Session != sid || work[0].Cwd != wantWT {
 		t.Fatalf("add-hello work calls %+v (want one resume of %s in %s)", work, sid, wantWT)
 	}

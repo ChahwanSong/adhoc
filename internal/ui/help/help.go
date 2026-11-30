@@ -101,6 +101,7 @@ var fixedSections = []Section{
 		row("rename", "r"),
 		row("kill (asks first; worktree: keep or remove)", "x"),
 		row("resume", "R"),
+		row("suspend: stop an idle session's claude to free memory (showing resumes it)", "z"),
 		row("pin / unpin (pinned rows come first)", "p"),
 		row("orchestration on / off (⚙; from the next prompt)", "a"),
 		row("move down / up past the row shown below / above", "J", "K", "S-↓", "S-↑"),

@@ -131,7 +131,7 @@ func (d *Daemon) commit(ctx context.Context, s *session, before persisted, sourc
 		// read its usage now rather than at the next Stop.
 		d.requestUsage(s, "")
 	}
-	if source != sourceHook && source != sourceRestore {
+	if source != sourceHook && source != sourceRestore && source != sourceSuspend {
 		detail := string(next.State)
 		if next.Detail != "" {
 			detail += ": " + next.Detail

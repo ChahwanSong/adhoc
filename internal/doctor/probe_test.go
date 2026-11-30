@@ -130,6 +130,11 @@ func TestProbeCheckThroughRun(t *testing.T) {
 		if args[0] == "--version" {
 			return []byte("2.1.332 (Claude Code)\n"), nil
 		}
+		if slices.Contains(args, "--json-schema") {
+			// The structured-output probe runs concurrently; it has its
+			// own tests (schemaprobe_test.go).
+			return nil, &ExitError{Code: 1}
+		}
 		gotArgs = args
 		return fixture(t, "p-gw-workflow.jsonl"), nil
 	}

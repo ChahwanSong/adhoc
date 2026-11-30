@@ -118,6 +118,11 @@ type streamEvent struct {
 	TerminalReason    string          `json:"terminal_reason"`
 	Result            json.RawMessage `json:"result"`
 	Errors            []string        `json:"errors"`
+
+	// Read by the structured-output probe (schemaprobe.go).
+	StructuredOutput json.RawMessage            `json:"structured_output"`
+	ModelUsage       map[string]json.RawMessage `json:"modelUsage"`
+	TotalCostUSD     *float64                   `json:"total_cost_usd"`
 }
 
 // parseProbe classifies claude's stdout, stderr and exit error. stdout may
@@ -241,6 +246,19 @@ func decodeEvents(b []byte) []streamEvent {
 	}
 	if len(events) > 0 {
 		return events
+	}
+	// --output-format json under --verbose prints one JSON array of every
+	// message (flow.Classify accepts it too).
+	if t := bytes.TrimSpace(b); len(t) > 0 && t[0] == '[' {
+		var arr []streamEvent
+		if json.Unmarshal(t, &arr) == nil {
+			for _, ev := range arr {
+				if ev.Type != "" {
+					events = append(events, ev)
+				}
+			}
+			return events
+		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	for {

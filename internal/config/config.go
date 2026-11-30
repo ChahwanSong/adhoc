@@ -69,6 +69,8 @@ type Config struct {
 	Reports ReportsConfig `toml:"reports"`
 	// Limits are soft resource limits (v0.9).
 	Limits LimitsConfig `toml:"limits"`
+	// Worktree says where session and flow worktrees go (v0.10).
+	Worktree WorktreeConfig `toml:"worktree"`
 	// Keys overrides global key bindings: action name (lower case, e.g.
 	// "next", "palette", "jump1") -> tmux key names separated by spaces
 	// ("M-l", "M-/ M-?"; "" or "none" unbinds). In the file a value may
@@ -301,7 +303,18 @@ type LimitsConfig struct {
 	// archived) sessions shows a warning, and `adhoc doctor`'s memory
 	// check warns. 0 turns the warning off.
 	MaxSessionsWarn int `toml:"max_sessions_warn"`
+	// SuspendIdleAfter (v0.10): the daemon suspends a session that has
+	// been idle (or done) this long and is not on screen: its claude
+	// process stops to free memory, and showing the session resumes it
+	// (claude --resume, no prompt). 0 (the default) turns it off; values
+	// below MinSuspendIdleAfter are raised to it. Read when the daemon
+	// starts (adhoc restart-daemon applies a change).
+	SuspendIdleAfter time.Duration `toml:"suspend_idle_after"`
 }
+
+// MinSuspendIdleAfter is the shortest limits.suspend_idle_after: the
+// daemon checks for idle sessions about once a minute.
+const MinSuspendIdleAfter = time.Minute
 
 // OrchestrationConfig configures the in-session orchestration protocol
 // (spec §6.6(a)).
@@ -324,20 +337,70 @@ type GitConfig struct {
 	Remote string `toml:"remote"`
 	// Remotes overrides Remote per repository: work tree path ("~/"
 	// allowed) -> remote. The longest path containing the session's work
-	// tree wins, so a repository's entry also covers its adhoc worktrees
-	// (under <repo>/.adhoc/worktrees).
+	// tree wins. A repository's entry covers its worktrees in either
+	// layout (under <repo>/.adhoc/worktrees or the [worktree] root): they
+	// are matched through their main worktree as well.
 	Remotes map[string]string `toml:"remotes"`
+}
+
+// WorktreeRootRepo is the [worktree] root value that keeps worktrees
+// inside the repository (v0.6 layout, <repo>/.adhoc/worktrees/<slug>);
+// it equals gitx.LayoutRepo.
+const WorktreeRootRepo = "repo"
+
+// WorktreeConfig says where session and flow worktrees go (v0.10).
+type WorktreeConfig struct {
+	// Root is the directory holding <repo>-<hash>/<slug> worktrees.
+	// "" = the default, <data dir>/worktrees (~/.local/share/adhoc/
+	// worktrees); WorktreeRootRepo = inside the repository. Load
+	// expands "~/", cleans absolute paths and turns anything else into
+	// "" with a warning.
+	Root string `toml:"root"`
+}
+
+// normalize applies WorktreeConfig.Root's rules (see there).
+func (w *WorktreeConfig) normalize() (warnings []string) {
+	r := strings.TrimSpace(w.Root)
+	switch {
+	case r == "":
+		w.Root = ""
+	case strings.EqualFold(r, WorktreeRootRepo):
+		w.Root = WorktreeRootRepo
+	case r == "~" || strings.HasPrefix(r, "~/"):
+		w.Root = resolvePath(r, "/")
+		if !filepath.IsAbs(w.Root) {
+			warnings = append(warnings, fmt.Sprintf("worktree.root %q: no home directory to expand ~ in; using the default", r))
+			w.Root = ""
+		}
+	case filepath.IsAbs(r):
+		w.Root = filepath.Clean(r)
+	default:
+		warnings = append(warnings, fmt.Sprintf("worktree.root %q is not absolute; using the default", r))
+		w.Root = ""
+	}
+	return warnings
 }
 
 // RemoteFor is the configured push remote for the work tree at repo
 // ("" = none configured).
-func (g GitConfig) RemoteFor(repo string) string {
+func (g GitConfig) RemoteFor(repo string) string { return g.RemoteForAny(repo) }
+
+// RemoteForAny is RemoteFor for a work tree known under several paths:
+// the longest [git] remotes entry containing any of them wins. A
+// worktree outside its repository (v0.10 [worktree] root) passes its own
+// top and its main worktree, so the repository's entry covers it.
+func (g GitConfig) RemoteForAny(repos ...string) string {
 	best, bestLen := g.Remote, -1
-	repo = filepath.Clean(repo)
-	for dir, remote := range g.Remotes {
-		dir = resolvePath(dir, "/")
-		if (repo == dir || strings.HasPrefix(repo, dir+"/") || dir == "/") && len(dir) > bestLen {
-			best, bestLen = remote, len(dir)
+	for _, repo := range repos {
+		if repo == "" {
+			continue
+		}
+		repo = filepath.Clean(repo)
+		for dir, remote := range g.Remotes {
+			dir = resolvePath(dir, "/")
+			if (repo == dir || strings.HasPrefix(repo, dir+"/") || dir == "/") && len(dir) > bestLen {
+				best, bestLen = remote, len(dir)
+			}
 		}
 	}
 	return strings.TrimSpace(best)
@@ -419,6 +482,7 @@ type fileConfig struct {
 	Flow          FlowConfig                `toml:"flow"`
 	Reports       ReportsConfig             `toml:"reports"`
 	Limits        LimitsConfig              `toml:"limits"`
+	Worktree      WorktreeConfig            `toml:"worktree"`
 	Keys          map[string]any            `toml:"keys"`
 }
 
@@ -483,6 +547,7 @@ func Load(path string) (Config, error) {
 	cfg.Flow = fc.Flow
 	cfg.Reports = fc.Reports
 	cfg.Limits = fc.Limits
+	cfg.Worktree = fc.Worktree
 	var mcpWarn []string
 	if m := strings.TrimSpace(cfg.Flow.MCP); m != "" && m != FlowMCPNone && m != FlowMCPInherit {
 		// Like protocol_file: relative to the config file's directory.
@@ -595,6 +660,14 @@ func (c *Config) normalize() (warnings []string) {
 		warnings = append(warnings, fmt.Sprintf("limits.max_sessions_warn %d is negative; using %d", c.Limits.MaxSessionsWarn, DefaultMaxSessionsWarn))
 		c.Limits.MaxSessionsWarn = DefaultMaxSessionsWarn
 	}
+	switch v := c.Limits.SuspendIdleAfter; {
+	case v < 0:
+		warnings = append(warnings, fmt.Sprintf("limits.suspend_idle_after %s is negative; using 0 (off)", v))
+		c.Limits.SuspendIdleAfter = 0
+	case v > 0 && v < MinSuspendIdleAfter:
+		warnings = append(warnings, fmt.Sprintf("limits.suspend_idle_after %s is shorter than 1m (a bare number is nanoseconds: write it like \"30m\"); using 1m", v))
+		c.Limits.SuspendIdleAfter = MinSuspendIdleAfter
+	}
 	if c.Reports.Port < 0 || c.Reports.Port > 65535 {
 		warnings = append(warnings, fmt.Sprintf("reports.port %d is not a TCP port; using %d", c.Reports.Port, DefaultReportsPort))
 		c.Reports.Port = DefaultReportsPort
@@ -607,6 +680,7 @@ func (c *Config) normalize() (warnings []string) {
 		warnings = append(warnings, fmt.Sprintf("flow.model %q starts with '-'; ignored", c.Flow.Model))
 		c.Flow.Model = ""
 	}
+	warnings = append(warnings, c.Worktree.normalize()...)
 	switch m := strings.TrimSpace(c.Flow.MCP); m {
 	case "":
 		c.Flow.MCP = d.Flow.MCP

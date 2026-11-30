@@ -8,9 +8,108 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ChahwanSong/adhoc/internal/config"
+	"github.com/ChahwanSong/adhoc/internal/gitx"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 )
+
+// TestWorktreeSessionExternalLayout: session.new with Worktree follows
+// [worktree] root (d.layout): a configured root, "repo" (the v0.6
+// layout), and a daemon.reload that changes it for the next session.
+func TestWorktreeSessionExternalLayout(t *testing.T) {
+	gitEnv(t)
+	e := newEnv(t)
+	repo := newGitRepo(t, e, "proj")
+	custom := filepath.Join(e.root, "trees")
+	e.cfg.Worktree.Root = custom
+	e.startDaemon()
+	var a rpc.NewResult
+	e.mustCall(rpc.MethodSessionNew, rpc.NewParams{Name: "a", Cwd: repo, Worktree: true}, &a)
+	key, err := gitx.RepoKey(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Worktree != filepath.Join(custom, key, "a") {
+		t.Errorf("configured root: worktree %s, want %s", a.Worktree, filepath.Join(custom, key, "a"))
+	}
+	if _, err := os.Stat(filepath.Join(custom, key, gitx.RepoMarker)); err != nil {
+		t.Errorf("marker: %v", err)
+	}
+
+	// daemon.reload picks up root = "repo" for the next session.
+	if err := os.WriteFile(e.p.ConfigFile, []byte("[worktree]\nroot = \"repo\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.mustCall(rpc.MethodDaemonReload, nil, nil)
+	var b rpc.NewResult
+	e.mustCall(rpc.MethodSessionNew, rpc.NewParams{Name: "b", Cwd: repo, Worktree: true}, &b)
+	real, _ := filepath.EvalSymlinks(repo)
+	if b.Worktree != filepath.Join(real, ".adhoc", "worktrees", "b") {
+		t.Errorf("repo layout: worktree %s", b.Worktree)
+	}
+	if ex, _ := os.ReadFile(filepath.Join(repo, ".git", "info", "exclude")); !strings.Contains(string(ex), "/.adhoc/") {
+		t.Errorf("repo layout without the exclude entry:\n%s", ex)
+	}
+	e.d.mu.Lock()
+	l := e.d.layout()
+	e.d.mu.Unlock()
+	if !l.InRepo() {
+		t.Errorf("layout after reload = %+v", l)
+	}
+}
+
+// TestLegacyWorktreeSessionStillWorks: a worktree session made in the
+// in-repository layout (before v0.10) keeps working after the daemon
+// restarts with the default root: it is shown, killed with its worktree
+// returned, and the worktree is removed; a new worktree session next to
+// it goes under the root.
+func TestLegacyWorktreeSessionStillWorks(t *testing.T) {
+	gitEnv(t)
+	e := newEnv(t)
+	repo := newGitRepo(t, e, "proj")
+	e.cfg.Worktree.Root = config.WorktreeRootRepo
+	e.startDaemon()
+	var old rpc.NewResult
+	e.mustCall(rpc.MethodSessionNew, rpc.NewParams{Name: "old", Cwd: repo, Worktree: true}, &old)
+	if !strings.Contains(old.Worktree, filepath.Join(".adhoc", "worktrees", "old")) {
+		t.Fatalf("legacy worktree at %s", old.Worktree)
+	}
+	e.waitReady(old.ID)
+	e.stopDaemon()
+
+	e.cfg = config.Default()
+	e.startDaemon()
+	e.waitReady(old.ID)
+	e.mustCall(rpc.MethodSessionShow, rpc.IDParams{ID: old.ID}, nil)
+	e.waitState("legacy session shown", 5*time.Second, func(s rpc.Snapshot) bool {
+		v, ok := view(s, old.ID)
+		return ok && s.Shown == old.ID && v.Worktree == old.Worktree
+	})
+	var fresh rpc.NewResult
+	e.mustCall(rpc.MethodSessionNew, rpc.NewParams{Name: "fresh", Cwd: repo, Worktree: true}, &fresh)
+	if !strings.HasPrefix(fresh.Worktree, e.p.WorktreesDir+string(filepath.Separator)) {
+		t.Errorf("new worktree at %s, want under %s", fresh.Worktree, e.p.WorktreesDir)
+	}
+
+	var kr rpc.KillResult
+	e.mustCall(rpc.MethodSessionKill, rpc.IDParams{ID: old.ID}, &kr)
+	if kr.Worktree != old.Worktree || kr.Branch != "adhoc/old" {
+		t.Fatalf("KillResult = %+v", kr)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gitx.LongTimeout)
+	defer cancel()
+	if _, err := gitx.RemoveWorktree(ctx, kr.Worktree, false); err != nil {
+		t.Fatalf("remove the legacy worktree: %v", err)
+	}
+	if _, err := os.Stat(old.Worktree); err == nil {
+		t.Error("legacy worktree still there")
+	}
+	if l := gitOut(t, repo, "worktree", "list"); strings.Contains(l, ".adhoc") || !strings.Contains(l, "fresh") {
+		t.Errorf("worktree list after removal:\n%s", l)
+	}
+}
 
 // gitOut runs git in dir and returns its trimmed output.
 func gitOut(t *testing.T, dir string, args ...string) string {
@@ -87,8 +186,11 @@ func TestWorktreeNewFailureLeavesNothing(t *testing.T) {
 	if b := gitOut(t, repo, "branch", "--list", "adhoc/*"); b != "" {
 		t.Errorf("branches left by failed requests: %q", b)
 	}
-	if l := gitOut(t, repo, "worktree", "list"); strings.Contains(l, ".adhoc") {
+	if l := gitOut(t, repo, "worktree", "list"); strings.Count(l, "\n") != 0 {
 		t.Errorf("worktrees left by failed requests:\n%s", l)
+	}
+	if ents, _ := os.ReadDir(e.p.WorktreesDir); len(ents) != 0 {
+		t.Errorf("worktree directories left by failed requests: %v", ents)
 	}
 	e.d.mu.Lock()
 	e.d.claudeBin = bin
@@ -96,8 +198,8 @@ func TestWorktreeNewFailureLeavesNothing(t *testing.T) {
 
 	var res rpc.NewResult
 	e.mustCall(rpc.MethodSessionNew, rpc.NewParams{Name: "한글 작업", Cwd: repo, Worktree: true}, &res)
-	if res.Worktree != filepath.Join(repo, ".adhoc", "worktrees", "proj") || res.Branch != "adhoc/proj" {
-		t.Errorf("Hangul name: %+v", res)
+	if want, _ := (gitx.Layout{Root: e.p.WorktreesDir}).Target(context.Background(), repo, "proj"); res.Worktree != want || res.Branch != "adhoc/proj" {
+		t.Errorf("Hangul name: %+v, want %s", res, want)
 	}
 	e.d.mu.Lock()
 	var trusted bool

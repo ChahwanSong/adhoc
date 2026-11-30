@@ -15,7 +15,9 @@
 //
 // Files: doctor.go (types, Run), checks.go (the checks), wsl.go (WSL
 // detection, .wslconfig location and patching, wsl.exe output), probe.go
-// (claude -p probe), diff.go (unified diff for setup-wsl).
+// (claude -p probe), schemaprobe.go (structured-output probe: the flow
+// planner's --json-schema call, served models, reported cost), diff.go
+// (unified diff for setup-wsl).
 package doctor
 
 import (
@@ -279,8 +281,9 @@ type runner struct {
 }
 
 // Run executes every check concurrently and returns them in CheckIDs order.
-// The probe check sends one tiny request through claude and only runs when
-// probe is true (otherwise it is reported as skipped). Run never takes much
+// The probe checks (probe, probe.schema) each send one tiny request through
+// claude and only run when probe is true (otherwise they are reported as
+// skipped). Run never takes much
 // longer than env.Timeout (env.ProbeTimeout with probe).
 func Run(ctx context.Context, env Env, probe bool) []Check {
 	env = env.Fill()

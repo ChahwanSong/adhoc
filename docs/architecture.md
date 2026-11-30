@@ -1,4 +1,4 @@
-# adhoc 아키텍처 (v0.9)
+# adhoc 아키텍처 (v0.10)
 
 이 문서는 adhoc이 어떤 프로세스로 이루어지고, 이벤트와 상태가 어떻게 흐르며, 무엇을 어디에 저장하고, 무엇을
 믿고 무엇을 막는지를 설명합니다. 설계의 근거는
@@ -77,9 +77,13 @@ claude ──hook──▶ adhoc hook <Event> ──unix socket, hook.ingest─�
    └─────────────────────────────── 스냅샷 발행 (최대 20/s로 합침) ──▶ sidebar 구독자 → 다시 그리기
 ```
 
-- async hook(PreToolUse·PostToolUse·Stop 등)은 보내고 끝, 동기 hook(SessionStart, UserPromptSubmit, Bash PreToolUse
-  가드)은 응답을 기다립니다. UserPromptSubmit은 최대 150 ms만 기다리고, 가드는 3초 안에 답하지 못하면 확인(무인 실행은
-  거부)으로 답합니다.
+- async hook(PreToolUse·PostToolUse·Stop 등)은 보내고 끝, 동기 hook(SessionStart, UserPromptSubmit, 가드)은 응답을
+  기다립니다. UserPromptSubmit은 최대 150 ms만 기다리고, 가드는 3초 안에 답하지 못하면 확인(무인 실행은 거부)으로
+  답합니다. 가드 hook은 두 개입니다: Bash PreToolUse(원격 명령, 로컬 스크립트, 가드 입력 쓰기)와 v0.10의
+  `Edit|Write|MultiEdit|NotebookEdit` PreToolUse(가드 입력 파일). 둘 다 같은 `adhoc hook PreToolUse guard`를 실행하며
+  daemon에 묻지 않고 hook 프로세스 안에서 판단하며(설정, `hosts-cache.json`(캐시가 오래됐을 때만 ssh 설정과 그 Include),
+  그리고 제한된 리더로 명령이 실행하는 로컬 스크립트를 읽음), 세션의 모든 파일 편집마다 짧은 동기 프로세스 하나(몇 ms)가
+  더 돕니다.
 - 상태 출처의 우선순위: 최신 순으로 ① hook, ② `~/.claude/sessions/<pid>.json`, ③ 화면 패턴(앞의 둘이 없을 때만;
   신뢰 대화상자 등). 세션 안에서 실행된 다른 claude의 hook은 pid로 걸러냅니다.
 - 스냅샷 합치기(v0.9): 조용하던 뒤의 첫 변경은 바로, 이후 50 ms 안의 변경은 최신 스냅샷 하나로 보냅니다. 마지막
@@ -107,10 +111,26 @@ session.new ─▶ 대화 UUID 생성, DB 행 ─▶ s-<id> 창에서 claude --s
      │                                   (신뢰 안 된 폴더 + 사용자 동의 → 신뢰 대화상자에 Down, Enter)
      ▼
   working ⇄ needs_input ⇄ done/idle ... ─▶ exited (pane 남음) ─▶ M-r: 같은 pane에서 --resume <uuid>
-     │
+     │                           │
+     │                           └─ session.suspend (z, 팔레트, adhoc suspend, suspend_idle_after) ─▶ suspended (3.3.1)
      └─ 재부팅/서버 종료 ─▶ 다음 adhoc: 복구 reconciler (3.4)
 session.kill ─▶ pane 종료, DB 행 보관(archived; 대화는 claude에 남음), worktree는 정책대로
 ```
+
+#### 3.3.1 일시정지 (v0.10, `internal/daemon/suspend.go`)
+
+```text
+session.suspend ─▶ suspendable? idle/done · 화면·그리드에 없음 · 서브에이전트 없음 · bg 아님 (아니면 이유와 함께 거절)
+   ─▶ s.suspending = true, 상세 "suspending"        ← 이후 pane-died·죽은 pane·늦은 SessionEnd를 종료로 보지 않음
+   ─▶ KV suspended/<id> = 시각                       ← 신호보다 먼저: daemon이 도중에 죽어도 다시 띄우지 않음
+   ─▶ SIGTERM: sessions json의 claude pid에만, /proc 시작 시각이 같을 때만
+   ─▶ d.mu 없이 최대 5초 대기(100 ms 간격) ─▶ kill-pane
+   ─▶ Suspended, 상세 "suspended — show to resume", 이벤트 "suspend"(알림·중단 표시 없음)
+표시(session.show 등) ─▶ ensureRunning ─▶ claude --resume <uuid> (resume_prompt 없음) ─▶ KV suspended/<id> 삭제
+상태 루프 틱 ─▶ [limits] suspend_idle_after > 0이면 1분에 한 번 autoSuspend(같은 조건 + 그 시간 이상 idle)
+```
+
+시계(`Daemon.now`, `Daemon.after`)와 신호·프로세스 확인(`Daemon.signal`, `Daemon.procAlive`)은 테스트에서 바꿔 끼웁니다.
 
 ### 3.4 복구
 
@@ -120,6 +140,7 @@ adhoc ─▶ 새 tmux 서버 ─▶ daemon 시작 ─▶ DB의 세션 목록 vs 
        중단됨   ─▶ claude --resume <uuid> "<resume_prompt>"   (restore=active면 즉시)
        재개 가능 ─▶ claude --resume <uuid>                     (active면 suspended, 처음 표시할 때)
        새로     ─▶ claude --session-id <uuid>
+       KV suspended/<id> 있음 ─▶ 어떤 정책에서도 띄우지 않고 Suspended (일시정지한 세션, 3.3.1)
    순서: 마지막으로 표시하던 세션 → 중단된 세션 → 나머지, stagger_restore_seconds 간격
    DB의 복구 표시 + pane 확인으로 두 번 띄우지 않음
 ```
@@ -134,13 +155,46 @@ adhoc flow new ─▶ DB에 flow 행 ─▶ daemon이 flow-<id> 창에 adhoc flo
   run: planner (claude -p, JSON 계획) ─▶ 작업 DAG
        ready queue: 의존성이 풀린 작업 ─▶ 전역 슬롯(flock, NumCPU/2) + flow별 max-par
           읽기 작업: 체크아웃이나 flow 브랜치 스냅샷에서, 편집 도구 없이
-          쓰기 작업: <repo>/.adhoc/worktrees/flow-<id>-<task>, 브랜치 adhoc/flow-<id>-<task>
-       병합 줄 (끝난 순서, 하나씩) ─▶ adhoc/flow-<id>에 --no-ff ─▶ --verify ─▶ reviewer
+          쓰기 작업: <worktree root>/<repo>-<hash8>/flow-<id>-<task>, 브랜치 adhoc/flow-<id>-<task>
+          작업자 커밋 전: 보호 경로 검사(.claude/**, .mcp.json) ─▶ 걸리면 작업 실패, worktree 유지
+       병합 줄 (끝난 순서, 하나씩) ─▶ 보호 경로 검사 ─▶ adhoc/flow-<id>에 --no-ff ─▶ --verify ─▶ reviewer
        거부된 도구 호출 ─▶ needs_approval ─▶ 사용자 승인 ─▶ 그 작업만 --resume
        예산(USD·토큰) 회계, 멈춤·시간 초과 감시 ─▶ 요약(reporter)
   모든 전이는 저널에 먼저 기록 → 실행기가 죽어도 같은 지점에서 이어 감
   daemon은 저널을 d.mu 밖에서 읽고(flow가 돌면 매초) 실행기의 flow.update로 실시간 활동을 덧붙여 Flows 탭에 보냄
 ```
+
+**Claude 설정 보호 (v0.10, `internal/flow/protect.go`)**: `.claude`라는 경로 요소가 있거나 이름이 `.mcp.json`인 파일(대소문자
+무관)의 추가·수정·삭제를 네 곳에서 거절합니다: `judgeWork`의 작업자 커밋 전, `integrate`의 병합 전(작업자가 직접 한 커밋
+포함), resolver의 `ConcludeMerge` 전, 재시작 뒤의 `recoverMerge`. 변경 목록은 읽기 전용 `gitx.WorkTreeChanges`,
+`BranchChanges`, `RangeChanges`로 얻고, 거절은 `ClaudeConfigError`(경로와 남긴 worktree)로 통합 실패와 같은 `stopIntegrate`
+경로를 탑니다. `flow new --allow-claude-config`는 `Options.AllowClaudeConfig`로 저널에 남아 resume에서도 유지되고, 그때는
+작업자의 `configDeny`(Edit/Write 금지)도 빠집니다.
+
+### 3.5.1 worktree 위치 (v0.10, `internal/gitx/layout.go`)
+
+```text
+[worktree] root ─▶ gitx.ResolveLayout(root, paths.WorktreesDir)
+   ""     ─▶ <DataDir>/worktrees (~/.local/share/adhoc/worktrees, 테스트는 $ADHOC_HOME/data/worktrees)
+   "repo" ─▶ Layout{Root: ""} = v0.6 방식 <main worktree>/.adhoc/worktrees/<slug> (+ .git/info/exclude에 /.adhoc/)
+   그 밖  ─▶ 그 절대 경로
+위치: <root>/<RepoKey>/<slug>, RepoKey = <main worktree 이름>-<sha256(main worktree 절대 경로) 앞 8자리>
+      (bare 저장소는 git common dir 기준), 폴더마다 .adhoc-repo(저장소의 git common dir) 표시 파일
+```
+
+- **소유 판별은 git으로**: "adhoc worktree인가, 어느 저장소의 것인가"는 경로 모양이 아니라 `gitx.MainWorktree`
+  (`git rev-parse --git-common-dir` → main worktree)와 저장된 필드로 판단하므로 두 위치를 모두 받아들입니다
+  (`internal/gitx/worktree.go`의 `adhocWorktree`, `internal/cli/commands.go`의 `mainCheckoutDir`,
+  `internal/remote/guard_flow.go`, flow 통합). 저장소를 옮겨 키가 바뀌어도 `<root>/<key>`의 `.adhoc-repo`가 이 저장소(또는
+  사라진 예전 위치)를 가리키고 git이 그 worktree를 이 저장소 것으로 보이면 받아들이고 표식을 새로 씁니다. worktree 폴더가
+  사라진 경우(`removeMissing`)에는 `.adhoc-repo`로 저장소를 찾아 등록을 지우고, `<root>/<key>` 폴더째 사라졌으면 저장소를
+  아는 호출자(flow 정리, `RemoveWorktreeIn`)가 넘긴 저장소로, 아니면 `git worktree prune`을 안내합니다.
+- daemon은 `d.layout()`, flow는 `Engine.Layout`과 `run.layout()`으로 위치를 정합니다. 실행 중인 flow는 자기 flow
+  worktree가 만들어진 위치(`gitx.LayoutOf`)를 계속 써서, v0.10 전에 시작한 flow는 저장소 안에 남습니다.
+- 지우기의 안전 검사(작업 중인 프로세스 확인, 잃을 것 보고서, 재생성 폴더 규칙)는 그대로이고, 마지막 worktree를 지우면
+  빈 `<root>/<RepoKey>` 폴더도 지웁니다.
+- **신뢰**: claude의 폴더 신뢰는 git 루트에서 멈추므로(`docs/research/spikes/identity.md`) worktree는 위치와 상관없이
+  저장소의 신뢰를 물려받은 적이 없습니다. 지금처럼 `addWorktree`가 원래 저장소가 신뢰된 경우 세션별 신뢰 응답을 켭니다.
 
 ### 3.6 v0.9 부속 흐름
 
@@ -163,8 +217,9 @@ BG:      30초마다(그리고 요청 시) claude agents --json (BGCache, 실패
 | 세션, KV, 이벤트, flow 저널 | `~/.local/state/adhoc/adhoc.db` (SQLite, WAL) | daemon (flow 행은 실행기도) | ext4에 둠(`/tmp` 금지) |
 | hook 스풀 | `~/.local/state/adhoc/spool.jsonl` | `adhoc hook` (daemon이 없을 때) | 최대 8 MB, 시간 순서대로 재생 |
 | 로그 | `~/.local/state/adhoc/logs/` | daemon, 실행기 | |
-| 호스트 캐시 | `~/.local/state/adhoc/hosts-cache.json` | daemon | 가드 hook이 읽음 |
+| 호스트 캐시 | `~/.local/state/adhoc/hosts-cache.json` | daemon | 가드 hook이 읽음. v0.10부터 인벤토리의 원본 파일 목록(ssh 설정과 Include)도 담아 가드가 매번 ssh 설정을 파싱하지 않음 |
 | 생성한 tmux 설정, 플러그인 | `~/.local/share/adhoc/{tmux.conf,plugin/}` | launcher | 바이너리에 embed, 버전이 바뀌면 다시 설치 |
+| worktree (v0.10) | `~/.local/share/adhoc/worktrees/<repo>-<hash8>/<slug>` (`[worktree] root`; `"repo"`면 `<repo>/.adhoc/worktrees/`) | daemon, flow 실행기 (git) | `<repo>-<hash8>` 폴더마다 `.adhoc-repo`; 저장소 밖이라 `git clean -ffdx`에 지워지지 않음 |
 | 설정 | `~/.config/adhoc/{config.toml,hosts.toml}` | 사용자 | adhoc은 읽기만 |
 | 제어 소켓 | `$XDG_RUNTIME_DIR/adhoc/ctl.sock` (없으면 `~/.local/state/adhoc/run/`) | daemon | 사용자 전용 권한 |
 | tmux 옵션 | `@adhoc_sid`, `@adhoc_shown`, 그리드 옵션 등 | daemon | daemon 재시작 시 pane ↔ 세션 매핑 복원 |
@@ -175,7 +230,8 @@ BG:      30초마다(그리고 요청 시) claude agents --json (BGCache, 실패
 - `sessions`: id, claude 대화 UUID, 이름, cwd, 프로필·모델·권한 모드, orchestrate, desired_state, 상태와 상세, unread,
   pinned, sort_order, pane/window id, claude pid, transcript 경로, launch_count, 시각들; v0.5 `max_subagents`, v0.6
   `worktree`·`branch`, v0.9 `kind`(`""` 일반, `bg` Claude 백그라운드 attach)·`attach_id`.
-- `kv`: 작은 상태(테마 선택, 복구 표시, 최근 폴더, 등록한 리포트와 서버 상태, transcript별 사용량 위치 등).
+- `kv`: 작은 상태(테마 선택, 복구 표시, 일시정지 표시 `suspended/<id>`, 최근 폴더, 등록한 리포트와 서버 상태,
+  transcript별 사용량 위치 등).
 - `events`: 세션별 이벤트 로그(hook, 상태 변화). 버퍼에 모았다가 상태 틱마다 한 트랜잭션으로 쓰고, 새 행이 생긴
   세션만 오래된 행을 정리합니다.
 - `flows`, `flow_tasks`: flow 저널(상태, 계획, 작업별 시도·세션·worktree·병합 번호·리뷰, v0.8 예산 `spend_json`).
@@ -196,37 +252,42 @@ Claude의 파일은 읽기만 하며, 읽을 때 NUL·쓰다 만 줄·잘린 파
 | 환경 변수 | 서버는 허용목록 env로 시작(`ANTHROPIC_*`, 프록시, `WSL_*` 등). `CLAUDECODE`, `CLAUDE_CODE_*`, `TMUX`는 passthrough로도 못 들어옴 → Claude Code 안에서 실행해도 부모의 신원을 물려받지 않음 |
 | 화면에 그리는 외부 텍스트 | 세션 제목, 경로, 리포트 제목, git 출력, 원격 출력, claude 메시지는 제어 문자·escape 시퀀스를 지우거나(`^[`로) 보이게 바꾼 뒤 그림. tmux 포맷 문자(`#`)도 이스케이프 |
 | 원격 명령 가드 | Bash PreToolUse 동기 hook이 원격 도구 호출을 풀어 보고 위험 패턴·critical 호스트의 쓰기에 확인(대화형) 또는 거부(무인). 파싱 실패·시간 초과는 fail closed. 사고 방지용 안전망이지 권한 경계는 아님 |
-| flow 작업자 | 역할별 `--permission-mode`/`--allowedTools`/`--disallowedTools`; 사용자 설정만(`--setting-sources user`); MCP 없음; `.claude/**`·`.mcp.json` 수정 금지; `TMUX`·`ADHOC_SID` 제거; 가드는 항상 거부 + 파괴적 로컬 명령 거부; 플러그인(가드)이 로드되지 않은 작업자는 flow를 멈춤 |
-| 원격 인증 | 시스템 OpenSSH와 사용자의 ssh 설정·agent에 맡김. 비밀번호·OTP를 저장하거나 입력하지 않음. exec는 `BatchMode=yes`, 포워딩 끔 |
+| 가드: 로컬 스크립트 (v0.10) | 명령이 실행하는 로컬 파일(`bash f`, `source f`, `. f`, `./f`, 경로, 감싸기 뒤)을 제한된 리더(크기 상한, 일반 파일만, FIFO·장치 거부, 공유 시간·작업 예산)로 읽어 셸 스크립트는 같은 규칙으로 3단계까지(순환 안전), 인터프리터 스크립트와 64 KiB 넘는·더 깊은 스크립트는 텍스트로 검사. 사유는 `file:line`만, 파일 내용은 인용하지 않음. `vim -c`/`+`/`--cmd`/`-S`/`-s`의 셸(Ex 수식어, `:normal`, `feedkeys()` 포함)과 `:w FILE`, `tmux send-keys`(pane별 줄 편집기로 여러 명령에 나눠 보낸 글자를 이어 봄; `ssh-<host>`·`=`·접두사·패턴 대상은 그 호스트의 명령, critical 호스트가 있으면 pane id·번호 대상도), tmux의 셸 명령 인자, `make`/`just` 레시피(요청한 대상과 선행 대상), 같은 줄에서 PATH에 넣은 폴더, 인터프리터 코드의 `system(…)` 문자열과 따옴표 안 셸 스크립트도 평가 (`internal/remote/guard_exec.go`, `guard_launch.go`, `guard_make.go`, `guard_interp.go`) |
+| 가드 입력 (v0.10) | config.toml, hosts.toml, ssh 설정과 Include(패턴 포함), hosts-cache.json, 플러그인 폴더(`remote.GuardInputFiles`; 쓴 경로와 심볼릭 링크를 푼 경로 모두)를 바꾸는 Bash 명령(리디렉션, tee, sed/perl -i, cp/mv/install/ln/rsync 대상, rm/unlink/truncate/shred, chmod/chown, dd of=, 편집기)과 `Edit\|Write\|MultiEdit\|NotebookEdit` 도구(새 PreToolUse hook)는 확인, 무인은 거부. 읽기는 허용. doctor는 `permissions.deny` 스니펫만 출력 (`internal/remote/guard_protect.go`, `internal/hook/guard.go`) |
+| 일시정지 (v0.10) | SIGTERM은 세션의 sessions json이 가리키는 claude pid에만, `/proc` 시작 시각이 맞을 때만 보냄. 그 밖의 프로세스는 pane을 닫을 때의 SIGHUP뿐 |
+| flow 작업자 | 역할별 `--permission-mode`/`--allowedTools`/`--disallowedTools`; 사용자 설정만(`--setting-sources user`); MCP 없음; `.claude/**`·`.mcp.json` Edit/Write 금지, 그리고 v0.10부터 그 경로의 변경은 커밋·병합하지 않음(`--allow-claude-config` 제외); `TMUX`·`ADHOC_SID` 제거; 가드는 항상 거부 + 파괴적 로컬 명령 거부; 플러그인(가드)이 로드되지 않은 작업자는 flow를 멈춤 |
+| 원격 인증 | 시스템 OpenSSH와 사용자의 ssh 설정·agent에 맡김. 비밀번호·OTP를 저장하거나 입력하지 않음. exec는 `BatchMode=yes`, 직접 여는 연결은 포워딩 끔(SSH 창의 ControlMaster를 재사용하면 그 연결의 설정을 따름) |
 | 리포트 서버 | `127.0.0.1`에만 바인딩. Host 헤더 검사(DNS rebinding 방지), 깨끗한 경로만(`..`·`%2e%2e`·`//`·백슬래시·NUL 거부), 등록된 파일이나 리포트 루트 아래만, `os.Root`로 루트 밖을 가리키는 심볼릭 링크 거부, 일반 파일만, 디렉터리 목록 없음(`/`는 알려진 리포트 목록). 응답마다 `nosniff`, `no-store`, 리포트에는 sandbox CSP(불투명 origin → 한 리포트의 스크립트가 다른 리포트를 못 읽음) |
 | 리포트 열기 | daemon이 이미 아는 리포트 경로만 열고, 셸 없이 argv로 실행(`wslview`, `explorer.exe`, `xdg-open`), 5초 제한 |
 | Claude 백그라운드 세션 | `claude agents --json`(읽기 전용)과 사용자가 고른 `claude attach <id>`만. stop/rm/respawn/`--bg`는 절대 실행하지 않음 |
 | self-update | https만, 크기 제한, 하나의 마감 시간; `checksums.txt`의 sha256 검증 뒤에만 압축 해제; `adhoc` 일반 파일만(ELF 확인); 같은 디렉터리의 임시 파일 → rename(원자적); 실패하면 임시 파일 삭제, 대상은 그대로; 사용자가 쓸 수 없는 대상은 받기 전에 거절 |
-| doctor | 아무것도 고치지 않음. 비밀 값은 출력하지 않고(변수 이름만), probe 오류의 토큰은 `***` |
+| doctor | 아무것도 고치지 않음(가드 입력용 `permissions.deny`도 출력만). 비밀 값은 출력하지 않고(변수 이름만, `ANTHROPIC_DEFAULT_*_MODEL`로 지정한 모델은 변수 이름으로), probe 오류의 토큰은 `***` |
 | 제어 소켓 | 사용자 런타임 디렉터리의 unix socket(다른 사용자는 접근 불가) |
 
 **믿는 것**: 같은 사용자 계정(그 계정의 프로세스는 adhoc 소켓·DB에 접근 가능), 사용자가 설치한 claude·tmux·ssh·git,
-사용자의 설정 파일. 가드의 입력(`[guard]`, `hosts.toml`)은 claude의 Edit/Write로도 바뀔 수 있으므로 중요한 설정 파일은
-Claude Code 권한 규칙으로 보호하는 것이 좋습니다.
+사용자의 설정 파일. v0.10부터 가드의 입력은 claude가 바꾸기 전에 확인을 받지만, Claude Code 자체의 설정
+(`~/.claude/settings.json`의 `disableAllHooks`·`enabledPlugins`, 프로젝트의 `.claude/settings.local.json`)으로 플러그인 hook을
+끄는 것은 가드가 막지 않습니다([로드맵](roadmap.md)). doctor가 권하는 `permissions.deny` 규칙을 함께 쓰세요.
 
 ## 6. 성능 예산
 
-| 목표 (spec §2) | v0.9 측정 |
+| 목표 (spec §2) | v0.10 측정 |
 |---|---|
-| daemon RSS < 60 MB | 약 30 MiB (20세션, hook 100개/초) |
-| adhoc 자체 < 60 MB | daemon + sidebar PSS 41 MiB |
-| 유휴 CPU ≈ 0% | daemon 약 0.9%, sidebar 0%, tmux 약 0.5–0.65% (20세션 유휴) |
-| 스냅샷 p95 < 200 ms | hook → 화면 p95 약 74 ms, `state.get` p95 약 3.4 ms |
-| 사이드바 프레임 < 16 ms | p95 0.6 ms 이하 |
+| daemon RSS < 60 MB | 약 30 MiB (20세션, hook 100개/초; v0.9 측정, v0.10에서 다시 재지 않음) |
+| adhoc 자체 < 60 MB | daemon + sidebar PSS 41 MiB (v0.9 측정) |
+| 유휴 CPU ≈ 0% | daemon 약 0.9%, sidebar 0%, tmux 약 0.5–0.65% (20세션 유휴; v0.9 측정) |
+| 스냅샷 p95 < 200 ms | hook → 화면 p95 약 75 ms, `state.get` p95 약 3.5 ms |
+| 사이드바 프레임 < 16 ms | p95 0.9 ms 이하 |
+| 가드 hook p95 < 20 ms | 일반 명령 판단 p95 약 0.4 ms (호스트 302개) |
 
-측정 방법과 이전 값은 [docs/verification/v0.9.md](verification/v0.9.md).
+측정 방법은 [docs/verification/v0.10.md](verification/v0.10.md), 이전 값은 [v0.9.md](verification/v0.9.md).
 
 ## 7. 코드 지도
 
 | 패키지 | 내용 |
 |---|---|
 | `cmd/adhoc`, `internal/cli` | 진입점, 서브커맨드 라우터, launcher, CLI 명령 |
-| `internal/daemon` | daemon: 레이아웃, 세션 수명주기, 복구, hook, 화면, 알림, 그리드, 오케스트레이션, git, 원격, flow 감시, 리포트, 사용량, BG, 성능(합치기) |
+| `internal/daemon` | daemon: 레이아웃, 세션 수명주기, 일시정지(`suspend.go`), 복구, hook, 화면, 알림, 그리드, 오케스트레이션, git, worktree, 원격, flow 감시, 리포트, 사용량, BG, 성능(합치기) |
 | `internal/tmux` | tmux CLI·control-mode 클라이언트, 생성 설정, 키 바인딩 표 |
 | `internal/rpc` | daemon ↔ 클라이언트 줄 단위 JSON 프로토콜과 스냅샷 타입 |
 | `internal/store` | SQLite 저장소와 마이그레이션 |
@@ -234,8 +295,8 @@ Claude Code 권한 규칙으로 보호하는 것이 좋습니다.
 | `internal/hook`, `internal/plugin` | `adhoc hook`, 내장 플러그인(hooks.json, 역할 에이전트, skill) |
 | `internal/claude` | claude CLI 인자, sessions 파일, transcript 탐색, 중단 감지, `agents --json` |
 | `internal/orchestrate`, `internal/flow` | 오케스트레이션 규약, flow 엔진 |
-| `internal/gitx` | git 상태·diff·커밋·push, worktree 안전 정리 |
-| `internal/remote`, `internal/sshloop` | 인벤토리, 탐지, exec, 가드, SSH 창 |
+| `internal/gitx` | git 상태·diff·커밋·push, worktree 위치(`Layout`, `RepoKey`, `LayoutOf`, `MainWorktree`)와 안전 정리, 변경 목록(`WorkTreeChanges`, `BranchChanges`, `RangeChanges`) |
+| `internal/remote`, `internal/sshloop` | 인벤토리, 탐지, exec, 가드(원격 명령, 로컬 스크립트 `guard_exec.go`, 실행기 `guard_launch.go`, 가드 입력 `guard_protect.go`, flow 로컬 규칙), SSH 창 |
 | `internal/reports`, `internal/usage`, `internal/selfupdate` | v0.9 리포트·서버·열기, 사용량 파서, 자체 업데이트 |
 | `internal/doctor`, `internal/notify`, `internal/envx`, `internal/paths`, `internal/config` | 진단·setup-wsl, 알림, 허용목록 env, 경로, 설정 |
 | `internal/ui/*` | sidebar, palette, form, help, gitview, flowview, placeholder, theme, fuzzy(초성), keys(자모) |

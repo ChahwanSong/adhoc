@@ -1,5 +1,6 @@
 // Package gitx wraps the git CLI for adhoc (spec §6.11): live status for the
-// session badges, isolated worktrees under <repo>/.adhoc/worktrees, and the
+// session badges, isolated worktrees (outside the repository under the
+// [worktree] root since v0.10, or in <repo>/.adhoc/worktrees; layout.go), and the
 // diff/log/commit/push actions of the git popup.
 //
 // Every call is `git -C <dir> -c core.quotePath=false ...`, never

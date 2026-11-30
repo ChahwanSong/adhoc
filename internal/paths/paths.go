@@ -40,6 +40,9 @@ type Paths struct {
 	CtlSocket    string // <RuntimeDir>/ctl.sock (daemon RPC socket)
 	PluginDir    string // <DataDir>/plugin
 	TmuxConf     string // <DataDir>/tmux.conf
+	// WorktreesDir is the default [worktree] root (v0.10): session and
+	// flow worktrees go to <WorktreesDir>/<repo key>/<slug>.
+	WorktreesDir string // <DataDir>/worktrees
 
 	// Socket is the tmux socket name passed to `tmux -L` ($ADHOC_SOCKET or "adhoc").
 	Socket string
@@ -114,6 +117,7 @@ func Resolve(getenv func(string) string) (Paths, error) {
 	p.CtlSocket = filepath.Join(p.RuntimeDir, "ctl.sock")
 	p.PluginDir = filepath.Join(p.DataDir, "plugin")
 	p.TmuxConf = filepath.Join(p.DataDir, "tmux.conf")
+	p.WorktreesDir = filepath.Join(p.DataDir, "worktrees")
 
 	p.Socket = DefaultSocket
 	if s := getenv("ADHOC_SOCKET"); s != "" {

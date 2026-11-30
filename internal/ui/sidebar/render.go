@@ -149,6 +149,11 @@ func (p painter) icon(v rpc.SessionView) (string, color.Color) {
 	case status.Starting, status.Restoring:
 		return p.ic.Starting, p.th.Accent
 	case status.Suspended:
+		if v.Unread {
+			// Suspended after it finished, before the user saw the
+			// result: keep the done colour (Attention and M-u count it).
+			return p.ic.Suspended, p.th.Done
+		}
 		return p.ic.Suspended, p.th.Idle
 	}
 	if v.Dead {
@@ -162,13 +167,14 @@ func (p painter) icon(v rpc.SessionView) (string, color.Color) {
 // the cwd and the badge, and the cwd is cut from the left because its tail
 // is the informative part.
 //
-// A suspended row says "suspended" only when the icon cannot (ascii icons)
-// or the row is selected: the narrow sidebar needs the width for the cwd,
-// which is what tells sessions apart.
+// A suspended row says "suspended" (or, suspended by the user, "suspended
+// — show to resume") only when the icon cannot (ascii icons) or the row is
+// selected: the narrow sidebar needs the width for the cwd, which is what
+// tells sessions apart.
 func (p painter) subline(v rpc.SessionView, budget int, selected bool) []seg {
 	cwd := shortPath(v.Cwd)
 	detail := truncate(cleanLine(detailText(v)), 200, p.ic.Ellipsis)
-	if v.State == string(status.Suspended) && v.Detail == "" && !p.ic.ASCII && !selected {
+	if v.State == string(status.Suspended) && (v.Detail == "" || v.Detail == status.DetailSuspended) && !p.ic.ASCII && !selected {
 		detail = ""
 	}
 	detailCol := p.th.Muted
@@ -190,6 +196,10 @@ func (p painter) subline(v rpc.SessionView, budget int, selected bool) []seg {
 	case status.Error:
 		detailCol = p.th.Error
 		cwdFloor = 0
+	case status.Suspended:
+		if selected {
+			cwdFloor = 0 // the row says how to resume it
+		}
 	}
 	if detail == "" {
 		return p.where(cwd, v.Git, budget)

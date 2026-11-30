@@ -63,6 +63,13 @@ type sshConfig struct {
 	// mates maps a lower-cased alias to the other concrete aliases
 	// declared on a Host line with it.
 	mates map[string][]string
+	// files are the config files read or looked for (the top-level file
+	// first, then every Include result); globs are the Include patterns
+	// with wildcards, expanded to absolute paths. They are the inventory's
+	// sources (Inventory.Files/Globs): the guard protects them and the
+	// hosts cache goes stale when one changes.
+	files []string
+	globs []string
 }
 
 // sshHostOpts are the effective settings for one host name.
@@ -189,6 +196,9 @@ func (p *sshParser) parseFile(path string, parent []sshCond, depth int, top bool
 	if depth > maxIncludeDepth {
 		return fmt.Errorf("ssh config %s: too many nested Includes (cycle?)", path)
 	}
+	if !slices.Contains(p.cfg.files, path) {
+		p.cfg.files = append(p.cfg.files, path)
+	}
 	data, err := readConfigFile(path)
 	if err != nil {
 		if !top && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNotRegular)) {
@@ -281,6 +291,9 @@ func (p *sshParser) globInclude(arg string) ([]string, error) {
 			return nil, fmt.Errorf("relative Include %q: ssh resolves it against ~/.ssh, not against %s's directory; use an absolute path (or ~/...)", arg, p.top)
 		}
 		arg = filepath.Join(p.sshDir, arg)
+	}
+	if strings.ContainsAny(arg, "*?[") && !slices.Contains(p.cfg.globs, arg) {
+		p.cfg.globs = append(p.cfg.globs, filepath.Clean(arg))
 	}
 	matches, err := filepath.Glob(arg)
 	if err != nil {

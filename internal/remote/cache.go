@@ -27,6 +27,12 @@ type HostsCache struct {
 	Version int       `json:"version"`
 	Written time.Time `json:"written"`
 	Hosts   []Host    `json:"hosts"`
+	// Sources and Globs are the inventory's source files and Include
+	// patterns (Inventory.Files/Globs). The guard protects them without
+	// parsing the ssh config, and treats the cache as stale when one
+	// changed. A cache written without them (before v0.10) is stale.
+	Sources []string `json:"sources,omitempty"`
+	Globs   []string `json:"globs,omitempty"`
 }
 
 // HostsCacheFile is the cache path under stateDir (paths.Paths.StateDir).
@@ -44,10 +50,21 @@ func WriteHostsCache(path string, hosts []Host) error {
 // readers trust the cache only while it is newer than every source, so a
 // source edited during the load must not look older than the cache.
 func WriteHostsCacheAt(path string, hosts []Host, loaded time.Time) error {
-	if hosts == nil {
-		hosts = []Host{}
+	return writeHostsCache(path, HostsCache{Hosts: hosts}, loaded)
+}
+
+// WriteInventoryCache is WriteHostsCacheAt for a whole inventory: it also
+// records the inventory's source files and Include patterns.
+func WriteInventoryCache(path string, inv Inventory, loaded time.Time) error {
+	return writeHostsCache(path, HostsCache{Hosts: inv.Hosts, Sources: inv.Files, Globs: inv.Globs}, loaded)
+}
+
+func writeHostsCache(path string, c HostsCache, loaded time.Time) error {
+	if c.Hosts == nil {
+		c.Hosts = []Host{}
 	}
-	data, err := json.Marshal(HostsCache{Version: hostsCacheVersion, Written: loaded.UTC(), Hosts: hosts})
+	c.Version, c.Written = hostsCacheVersion, loaded.UTC()
+	data, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}

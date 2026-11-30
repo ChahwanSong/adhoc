@@ -1,0 +1,1291 @@
+package remote
+
+import (
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/ChahwanSong/adhoc/internal/paths"
+)
+
+// This file protects the guard's own inputs (plan v0.10 Task 2, D2):
+// claude must not silently weaken the guard by editing the files it reads.
+// A Bash command that writes, moves, deletes or changes the mode of one
+// asks (findProtected), and so does a file tool (Edit, Write, MultiEdit,
+// NotebookEdit; CheckFileWrite). Reads stay allowed.
+
+// ProtectedFiles is the set of files the guard reads: adhoc's config.toml
+// and hosts.toml, the ssh config and every file it Includes (the Include
+// patterns too, so a new file matching one counts), the hosts cache, and
+// the adhoc plugin directory (its hooks.json and bin/adhoc implement the
+// guard). Each entry matches as written and with symlinks resolved; a
+// missing file is protected by its path (creating hosts.toml asks too).
+// The zero value and nil protect nothing.
+type ProtectedFiles struct {
+	home  string
+	files []string
+	dirs  []string
+	globs []string
+
+	once  sync.Once
+	ents  []protEntry
+	infos []os.FileInfo // the existing protected files, for hard links
+	named []string      // ... and how reasons name them
+}
+
+type protKind uint8
+
+const (
+	protFile protKind = iota
+	protDir           // the directory and everything under it
+	protGlob          // a pattern (filepath.Match)
+)
+
+type protEntry struct {
+	path  string
+	kind  protKind
+	shown string
+}
+
+// NewProtectedFiles returns the set of the given absolute files,
+// directories (protected with everything under them) and glob patterns;
+// home shortens paths shown in reasons to ~/... Relative and empty paths
+// are ignored.
+func NewProtectedFiles(home string, files, dirs, globs []string) *ProtectedFiles {
+	clean := func(in []string) []string {
+		var out []string
+		for _, p := range in {
+			if p == "" || !filepath.IsAbs(p) {
+				continue
+			}
+			if p = filepath.Clean(p); !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	return &ProtectedFiles{home: filepath.Clean(home), files: clean(files), dirs: clean(dirs), globs: clean(globs)}
+}
+
+// Files returns the protected files as configured (not symlink-resolved).
+func (p *ProtectedFiles) Files() []string {
+	if p == nil {
+		return nil
+	}
+	return slices.Clone(p.files)
+}
+
+// Dirs returns the protected directories.
+func (p *ProtectedFiles) Dirs() []string {
+	if p == nil {
+		return nil
+	}
+	return slices.Clone(p.dirs)
+}
+
+// Globs returns the protected Include patterns.
+func (p *ProtectedFiles) Globs() []string {
+	if p == nil {
+		return nil
+	}
+	return slices.Clone(p.globs)
+}
+
+// Paths returns every configured entry: files, then directories, then
+// patterns.
+func (p *ProtectedFiles) Paths() []string {
+	if p == nil {
+		return nil
+	}
+	return slices.Concat(p.files, p.dirs, p.globs)
+}
+
+// Shown is how reasons name path: ~-shortened under the home directory,
+// sanitized.
+func (p *ProtectedFiles) Shown(path string) string {
+	if p != nil && p.home != "" && p.home != "." && p.home != "/" {
+		if path == p.home {
+			return "~"
+		}
+		if rest, ok := strings.CutPrefix(path, p.home+"/"); ok {
+			return sanitizeText("~/" + rest)
+		}
+	}
+	return sanitizeText(path)
+}
+
+// entries resolves the configured entries once: each as written and with
+// symlinks resolved (of the file, or of its parent when it is missing).
+func (p *ProtectedFiles) entries() []protEntry {
+	p.once.Do(func() {
+		add := func(path string, kind protKind, shown string) {
+			for _, e := range p.ents {
+				if e.path == path && e.kind == kind {
+					return
+				}
+			}
+			p.ents = append(p.ents, protEntry{path: path, kind: kind, shown: shown})
+		}
+		for _, f := range p.files {
+			add(f, protFile, p.Shown(f))
+			if r := resolvePath(f); r != "" {
+				add(r, protFile, p.Shown(f))
+			}
+		}
+		for _, d := range p.dirs {
+			add(d, protDir, p.Shown(d))
+			if r := resolvePath(d); r != "" {
+				add(r, protDir, p.Shown(d))
+			}
+		}
+		for _, g := range p.globs {
+			add(g, protGlob, p.Shown(g))
+			if r := resolvePath(filepath.Dir(g)); r != "" {
+				add(filepath.Join(r, filepath.Base(g)), protGlob, p.Shown(g))
+			}
+		}
+		for _, f := range p.files {
+			if fi, err := os.Stat(f); err == nil && fi.Mode().IsRegular() {
+				p.infos = append(p.infos, fi)
+				p.named = append(p.named, p.Shown(f))
+			}
+		}
+	})
+	return p.ents
+}
+
+// sameInode reports a protected file that the existing file abs is (a
+// hard link to it, or a symlink resolving to it).
+func (p *ProtectedFiles) sameInode(abs string) (string, bool) {
+	p.entries()
+	if len(p.infos) == 0 {
+		return "", false
+	}
+	fi, err := os.Stat(abs)
+	if err != nil || !fi.Mode().IsRegular() {
+		return "", false
+	}
+	for i, pf := range p.infos {
+		if os.SameFile(fi, pf) {
+			return p.named[i], true
+		}
+	}
+	return "", false
+}
+
+// MentionedPath reports a protected file or directory whose absolute path
+// (or ~/ form) appears in text: program text an interpreter runs
+// (python3 -c "open('/home/u/.config/adhoc/hosts.toml', 'w')").
+func (p *ProtectedFiles) MentionedPath(text string) (string, bool) {
+	if p == nil || text == "" {
+		return "", false
+	}
+	for _, e := range p.entries() {
+		if e.kind == protGlob {
+			continue
+		}
+		if strings.Contains(text, e.path) || (strings.HasPrefix(e.shown, "~/") && strings.Contains(text, e.shown)) {
+			return e.shown, true
+		}
+	}
+	return "", false
+}
+
+// resolvePath is p with symlinks resolved: of p itself when it exists,
+// else of its parent directory ("" when neither resolves or nothing
+// changes).
+func resolvePath(p string) string {
+	r, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		dir, err2 := filepath.EvalSymlinks(filepath.Dir(p))
+		if err2 != nil {
+			return ""
+		}
+		r = filepath.Join(dir, filepath.Base(p))
+	}
+	if r == p {
+		return ""
+	}
+	return r
+}
+
+// spellings are the forms of an absolute path a match compares: cleaned,
+// and with symlinks resolved.
+func spellings(abs string) []string {
+	abs = filepath.Clean(abs)
+	out := []string{abs}
+	if r := resolvePath(abs); r != "" {
+		out = append(out, r)
+	}
+	return out
+}
+
+func (e protEntry) covers(p string) bool {
+	switch e.kind {
+	case protDir:
+		return p == e.path || under(p, e.path)
+	case protGlob:
+		ok, _ := filepath.Match(e.path, p)
+		return ok
+	}
+	return p == e.path
+}
+
+// Match reports whether writing the absolute path abs changes a protected
+// file, and names that file.
+func (p *ProtectedFiles) Match(abs string) (shown string, ok bool) {
+	if p == nil || !filepath.IsAbs(abs) {
+		return "", false
+	}
+	ents := p.entries()
+	for _, s := range spellings(abs) {
+		for _, e := range ents {
+			if e.covers(s) {
+				return e.shown, true
+			}
+		}
+	}
+	return p.sameInode(abs)
+}
+
+// MatchTree is Match for an operation on a whole tree (rm -r, mv, chmod
+// -R of a directory): it also reports a protected entry under abs.
+func (p *ProtectedFiles) MatchTree(abs string) (shown string, ok bool) {
+	if shown, ok := p.Match(abs); ok || p == nil || !filepath.IsAbs(abs) {
+		return shown, ok
+	}
+	ents := p.entries()
+	for _, s := range spellings(abs) {
+		for _, e := range ents {
+			path := e.path
+			if e.kind == protGlob {
+				path = filepath.Dir(path)
+			}
+			if path == s || under(path, s) {
+				return e.shown, true
+			}
+		}
+	}
+	return "", false
+}
+
+// MatchPattern reports a protected entry that the absolute glob pattern
+// pat (as a shell expands it: rm ~/.config/adhoc/*.toml) may name; with
+// tree, also one under a directory it may name.
+func (p *ProtectedFiles) MatchPattern(pat string, tree bool) (shown string, ok bool) {
+	if p == nil || !filepath.IsAbs(pat) {
+		return "", false
+	}
+	pat = filepath.Clean(pat)
+	for _, e := range p.entries() {
+		if e.kind == protGlob {
+			continue
+		}
+		for q := e.path; q != "/" && q != "."; q = filepath.Dir(q) {
+			if m, _ := filepath.Match(pat, q); m && (q == e.path || tree || e.kind == protDir) {
+				return e.shown, true
+			}
+			if !tree && e.kind == protFile {
+				break
+			}
+		}
+	}
+	return "", false
+}
+
+// genericBases are protected base names too common to match without a
+// parent directory when the directory of a write is unknown.
+var genericBases = map[string]bool{"config": true, "config.toml": true}
+
+// MatchSuffix reports a protected entry whose path ends with tail, for a
+// write whose directory is unknown (a relative name after cd "$X", or
+// "$HOME/.config/adhoc/hosts.toml"). A tail of only a common base name
+// (config, config.toml) does not match; a directory entry matches when
+// tail starts with at least its last two path components.
+func (p *ProtectedFiles) MatchSuffix(tail string) (shown string, ok bool) {
+	if p == nil {
+		return "", false
+	}
+	tail = strings.TrimPrefix(path.Clean("/"+tail), "/")
+	if tail == "" || tail == "." {
+		return "", false
+	}
+	for _, e := range p.entries() {
+		switch e.kind {
+		case protFile:
+			if (e.path == tail || strings.HasSuffix(e.path, "/"+tail)) && (strings.Contains(tail, "/") || !genericBases[tail]) {
+				return e.shown, true
+			}
+		case protDir:
+			for i := 0; i <= len(tail); i++ {
+				if i < len(tail) && tail[i] != '/' {
+					continue
+				}
+				head := tail[:i]
+				if strings.Contains(head, "/") && strings.HasSuffix(e.path, "/"+head) {
+					return e.shown, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// MentionedIn reports a protected file whose base name appears in text
+// (for hook input the guard cannot parse); common base names do not
+// count.
+func (p *ProtectedFiles) MentionedIn(text string) (shown string, ok bool) {
+	if p == nil {
+		return "", false
+	}
+	for _, f := range p.files {
+		if b := filepath.Base(f); !genericBases[b] && strings.Contains(text, b) {
+			return p.Shown(f), true
+		}
+	}
+	for _, d := range p.dirs {
+		if strings.Contains(text, d) {
+			return p.Shown(d), true
+		}
+	}
+	return "", false
+}
+
+// GuardInputFiles returns the files the guard reads for the user's
+// environment: p.ConfigFile (honouring ADHOC_CONFIG and ADHOC_HOME), the
+// ssh config and hosts.toml InventoryPaths names (ADHOC_SSH_CONFIG,
+// ADHOC_HOSTS), every file the ssh config Includes and each Include
+// pattern, the hosts cache, and the plugin directory (p.PluginDir and
+// $CLAUDE_PLUGIN_ROOT). The ssh config is parsed to find its Includes;
+// when that or InventoryPaths fails, the set still holds the rest and
+// the error is returned too.
+func GuardInputFiles(p paths.Paths, getenv func(string) string) (*ProtectedFiles, error) {
+	sshConfig, hostsTOML, err := InventoryPaths(p, getenv)
+	var sources, globs []string
+	if err == nil && sshConfig != "" {
+		home := p.Home
+		if home == "" {
+			home, _ = os.UserHomeDir()
+		}
+		sc, perr := parseSSHConfig(sshConfig, home)
+		if perr == nil {
+			sources, globs = sc.files, sc.globs
+		} else {
+			err = perr
+		}
+	}
+	return ProtectedFor(p, getenv, sshConfig, hostsTOML, sources, globs), err
+}
+
+// ProtectedFor builds the protected set from known inventory sources
+// (e.g. the hosts cache's Sources and Globs) without parsing the ssh
+// config.
+func ProtectedFor(p paths.Paths, getenv func(string) string, sshConfig, hostsTOML string, sources, globs []string) *ProtectedFiles {
+	files := []string{p.ConfigFile, hostsTOML, sshConfig}
+	files = append(files, sources...)
+	if p.StateDir != "" {
+		files = append(files, HostsCacheFile(p.StateDir))
+	}
+	dirs := []string{p.PluginDir}
+	if getenv != nil {
+		dirs = append(dirs, getenv("CLAUDE_PLUGIN_ROOT"))
+	}
+	// The plugin's bin/adhoc is a symlink to the adhoc executable: that
+	// program is the guard, so replacing it disables every check.
+	for _, d := range dirs {
+		if d == "" {
+			continue
+		}
+		if exe, err := filepath.EvalSymlinks(filepath.Join(d, "bin", "adhoc")); err == nil {
+			files = append(files, exe)
+		}
+	}
+	return NewProtectedFiles(p.Home, files, dirs, globs)
+}
+
+// CheckFileWrite is the guard's decision on a file tool (Edit, Write,
+// MultiEdit, NotebookEdit) writing path (relative to cwd): ask when it is
+// a protected file, deny when unattended, allow otherwise.
+func CheckFileWrite(path, cwd string, prot *ProtectedFiles, unattended bool) Decision {
+	if path == "" || prot == nil {
+		return Decision{Action: ActionAllow}
+	}
+	var shown, abs string
+	var ok bool
+	switch {
+	case strings.HasPrefix(path, "~/"):
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			abs = filepath.Join(home, path[2:])
+		}
+	case filepath.IsAbs(path):
+		abs = path
+	case filepath.IsAbs(cwd):
+		abs = filepath.Join(cwd, path)
+	default:
+		shown, ok = prot.MatchSuffix(path)
+	}
+	if abs != "" {
+		if shown, ok = prot.Match(abs); ok {
+			shown = prot.describe(abs, shown)
+		}
+	}
+	if !ok {
+		return Decision{Action: ActionAllow}
+	}
+	return protectedDecision(shown, unattended)
+}
+
+// protectedDecision is the decision on a file tool writing the protected
+// file shown.
+func protectedDecision(shown string, unattended bool) Decision {
+	d := Decision{Action: ActionAsk, Pattern: PatternGuardInput,
+		Reason: sanitizeText("adhoc guard: " + shown + " controls the remote guard; confirm this change.")}
+	if unattended {
+		d.Action = ActionDeny
+		d.Reason = sanitizeText("adhoc guard: unattended session, so not run: " + shown +
+			" controls the remote guard; change it from an interactive session.")
+	}
+	d.Findings = []string{sanitizeText("changes " + shown + ", which controls the remote guard")}
+	return d
+}
+
+// literalTail is the literal path after the last expansion of a word the
+// guard could not resolve ("$HOME/.config/adhoc/hosts.toml" →
+// ".config/adhoc/hosts.toml"); "" when no "/" follows the expansion.
+func literalTail(text string) string {
+	i := strings.LastIndexAny(text, "$`)}")
+	if i < 0 {
+		return ""
+	}
+	rest := text[i+1:]
+	j := strings.IndexByte(rest, '/')
+	if j < 0 {
+		return ""
+	}
+	return strings.TrimPrefix(path.Clean("/"+rest[j+1:]), "/")
+}
+
+// protectedTarget reports whether the word w, a path the command writes
+// (tree: the whole tree under it), names a protected file.
+func (g *guardRun) protectedTarget(w eword, tree bool) (string, bool) {
+	p := g.protected
+	if p == nil {
+		return "", false
+	}
+	if w.dynamic {
+		if tail := literalTail(w.text); tail != "" {
+			if shown, ok := p.MatchSuffix(tail); ok {
+				return shown, true
+			}
+		}
+		// ~/.config/adhoc/${X:-}hosts.toml: each expansion may be
+		// anything within its path component.
+		if pat := dynamicGlob(w.text); pat != "" && strings.Trim(pat, "*/") != "" {
+			cands, _ := g.execCandidates(pat)
+			for _, c := range cands {
+				if shown, ok := p.MatchPattern(c, tree); ok {
+					return shown, true
+				}
+			}
+		}
+		return "", false
+	}
+	t := w.text
+	if t == "" || t == "-" || harmlessTargets[t] {
+		return "", false
+	}
+	cands, known := g.execCandidates(t)
+	if !known && !filepath.IsAbs(t) {
+		if shown, ok := p.MatchSuffix(t); ok {
+			return shown, true
+		}
+		for _, tail := range g.dirTails {
+			if shown, ok := p.MatchSuffix(tail + "/" + t); ok {
+				return shown, true
+			}
+		}
+	}
+	glob := strings.ContainsAny(t, "*?[")
+	for _, c := range cands {
+		var shown string
+		var ok bool
+		switch {
+		case glob:
+			shown, ok = p.MatchPattern(c, tree)
+		case tree:
+			shown, ok = p.MatchTree(c)
+		default:
+			shown, ok = p.Match(c)
+		}
+		if ok {
+			return p.describe(c, shown), true
+		}
+	}
+	return "", false
+}
+
+// describe names the file a write changes: the protected entry shown, or,
+// when the entry is a directory or an Include pattern holding the target,
+// the target with the entry in parentheses.
+func (p *ProtectedFiles) describe(target, shown string) string {
+	t := p.Shown(filepath.Clean(target))
+	switch {
+	case t == shown:
+		return shown
+	case strings.HasPrefix(t, shown+"/"):
+		return t + " (in " + shown + ")"
+	}
+	if ok, _ := filepath.Match(shown, t); ok {
+		return t + " (matches " + shown + ")"
+	}
+	return shown
+}
+
+// protect records a write to a protected file.
+func (g *guardRun) protect(shown, cmd string) {
+	g.add(finding{kind: findProtected, pattern: PatternGuardInput, cmd: cmd, path: shown})
+}
+
+// protectedRedirs checks the redirections of a local command (cmd as
+// typed, for the reason) for writes to protected files, and in a flow
+// worker for writes to Claude configuration or git internals.
+func (g *guardRun) protectedRedirs(rs []eredir, cmd string) {
+	if g.protected == nil && !g.flowMode {
+		return
+	}
+	var ts []writeTarget
+	for _, r := range rs {
+		switch r.op {
+		case ">", ">>", ">|", "<>", "&>", "&>>":
+		case ">&":
+			if isDigits(r.target) || r.target == "-" {
+				continue
+			}
+		default:
+			continue
+		}
+		ts = append(ts, writeTarget{w: eword{text: r.target, dynamic: r.dynamic}, cmd: strings.TrimSpace(cmd + " " + r.op + " " + r.target)})
+	}
+	g.checkWriteTargets(ts)
+}
+
+// writeTarget is a path a local command writes (tree: it may write
+// anything under it).
+type writeTarget struct {
+	w    eword
+	tree bool
+	cmd  string // the command, for the reason
+}
+
+// editors are interactive editors: an operand naming a protected file is
+// a write.
+var editors = setOf("vi", "vim", "nvim", "ex", "ed", "nano", "emacs", "micro", "pico", "gvim", "vimdiff", "sudoedit", "rvim", "joe", "mcedit", "kak", "hx", "code")
+
+// fileReaders only read the files their arguments name: a protected file
+// among them is no write.
+var fileReaders = setOf("cat", "tac", "less", "more", "most", "head", "tail", "grep", "egrep", "fgrep", "zgrep",
+	"rg", "ag", "ack", "diff", "colordiff", "cmp", "comm", "wc", "stat", "ls", "exa", "eza", "lsd", "file",
+	"md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "b2sum", "cksum", "sum", "bat",
+	"batcat", "jq", "yq", "readlink", "realpath", "basename", "dirname", "test", "[", "[[", "echo", "printf",
+	"od", "hexdump", "strings", "nl", "column", "fold", "fmt", "expand", "unexpand", "tr", "cut", "paste",
+	"join", "look", "du", "df", "tree", "namei", "getfacl", "lsattr", "source", ".", "cd", "pushd", "popd",
+	"type", "which", "whereis", "ssh", "sftp", "mosh", "view", "true", "false", ":", "export", "local",
+	"declare", "typeset", "readonly", "read", "unset", "eval", "trap", "alias", "unalias", "set", "shopt",
+	"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac", "!", "{", "}",
+	"sort", "uniq", "xxd", "awk", "gawk", "mawk", "nawk", "sed", "perl", "tee", "dd", "cp", "mv", "ln",
+	"install", "rsync", "rm", "unlink", "shred", "srm", "wipe", "truncate", "chmod", "chown", "chgrp",
+	"chattr", "setfacl", "find", "tar", "bsdtar", "unzip", "scp", "git", "curl", "wget", "base64", "base32",
+	"basenc", "openssl", "zip", "7z", "7za", "7zr", "cpio", "gzip", "gunzip", "pigz", "bzip2", "bunzip2",
+	"pbzip2", "xz", "unxz", "lzma", "unlzma", "zstd", "unzstd", "lz4", "brotli", "compress")
+
+// wrapperNames are the commands run() unwraps: their arguments are
+// another command, checked at the next stage.
+var wrapperNames = setOf("sudo", "doas", "env", "nice", "nohup", "setsid", "chronic", "unbuffer", "busybox",
+	"toybox", "catchsegv", "torsocks", "tsocks", "builtin", "caffeinate", "proxychains", "proxychains4",
+	"stdbuf", "ionice", "chrt", "taskset", "numactl", "time", "timeout", "command", "exec", "sshpass",
+	"strace", "ltrace", "nsenter", "chroot", "systemd-run", "flock", "watch", "script", "pkexec", "firejail",
+	"fakeroot", "unshare", "faketime", "su", "runuser", "sg", "xargs", "parallel", "ip")
+
+// gitReaders are git subcommands that do not write the paths they name.
+var gitReaders = setOf("diff", "show", "log", "blame", "annotate", "status", "ls-files", "grep", "cat-file",
+	"add", "shortlog", "whatchanged", "check-ignore", "ls-tree", "rev-parse", "describe")
+
+// protectedWrite checks a local command (at each unwrap stage) for writes
+// to protected files and, in a flow worker, to Claude configuration and
+// git internals (writeTargets).
+func (g *guardRun) protectedWrite(name string, args []eword) {
+	if g.protected == nil && !g.flowMode {
+		return
+	}
+	g.checkWriteTargets(g.writeTargets(name, args))
+	if codeRunners[name] || name == "sed" {
+		text := joinText(args)
+		if name == "sed" {
+			text = sedScripts(args)
+		}
+		if shown, ok := g.protected.MentionedPath(text); ok {
+			g.protect(shown, strings.TrimSpace(name+" "+joinText(args)))
+		}
+		if g.flowMode {
+			g.flowConfigText(name, text)
+		}
+	}
+}
+
+// checkWriteTargets records the protected and (flow) Claude-config
+// writes among ts.
+func (g *guardRun) checkWriteTargets(ts []writeTarget) {
+	if g.protected != nil {
+		for _, t := range ts {
+			if shown, ok := g.protectedTarget(t.w, t.tree); ok {
+				g.protect(shown, t.cmd)
+				break
+			}
+		}
+	}
+	if g.flowMode {
+		for _, t := range ts {
+			if pat := g.flowConfigWrite(t.w); pat != "" {
+				g.add(finding{kind: findLocal, pattern: PatternLocal + pat, cmd: t.cmd})
+				break
+			}
+		}
+	}
+}
+
+// writeTargets returns the paths a local command writes: tee, sed -i,
+// perl -i, cp/install/ln/rsync destinations (and the sources of a hard or
+// symbolic link, cp -l and rsync --link-dest, which share or point at the
+// file), mv destinations and sources, rm/unlink/truncate/shred,
+// chmod/chown/chgrp, dd of=, curl -o, wget -O, sort -o, tar -f/-C,
+// unzip -d, find -delete/-exec, editors; and for any other command that is
+// not known to only read (fileReaders) every path argument (patch, sponge,
+// touch, mkdir, a program of its own). A destination the guard cannot
+// resolve ($b) only counts when its literal parts name a protected file.
+func (g *guardRun) writeTargets(name string, args []eword) []writeTarget {
+	cmd := strings.TrimSpace(name + " " + joinText(args))
+	var out []writeTarget
+	add := func(ws []eword, tree bool) {
+		for _, w := range ws {
+			out = append(out, writeTarget{w: w, tree: tree, cmd: cmd})
+		}
+	}
+	switch {
+	case name == "tee" || name == "sponge":
+		add(operandsWith(args, "", nil), false)
+	case name == "sed":
+		add(sedInPlaceFiles(args), false)
+	case name == "perl":
+		add(perlInPlaceFiles(args), false)
+	case name == "cp" || name == "install" || name == "ln" || name == "rsync" || name == "mv":
+		var ops []eword
+		switch name {
+		case "cp", "mv", "ln":
+			ops = operandsWith(args, "St", []string{"--suffix", "--target-directory"})
+		case "install":
+			ops = operandsWith(args, "gmoSt", []string{"--group", "--mode", "--owner", "--suffix", "--target-directory", "--strip-program"})
+		case "rsync":
+			ops = operandsWith(args, "efBTMT", []string{"--rsh", "--filter", "--exclude", "--include", "--exclude-from",
+				"--include-from", "--files-from", "--block-size", "--temp-dir", "--compare-dest", "--copy-dest",
+				"--link-dest", "--partial-dir", "--log-file", "--password-file", "--port", "--remote-option", "--chmod", "--rsync-path"})
+		}
+		add(g.copyDests(name, args, ops), true)
+		srcs := ops
+		if targetDirOpt(args) == nil && len(ops) > 1 {
+			srcs = ops[:len(ops)-1]
+		}
+		switch {
+		case name == "mv":
+			add(srcs, true)
+		case name == "ln" && (hasOpt(args, "-s", "--symbolic") || shortFlag(args, 's')):
+			// A symlink to a protected file or a directory holding one:
+			// a later write through it on the same line is not resolved.
+			if len(ops) > 1 || targetDirOpt(args) != nil {
+				add(srcs, true)
+			}
+		case name == "ln" && len(ops) > 0:
+			add(srcs, false) // a hard link shares the protected file
+		case name == "cp" && (hasOpt(args, "--link") || shortFlag(args, 'l')) && len(ops) > 1:
+			add(srcs, recursiveFlag(args, true) || shortFlag(args, 'a'))
+		case name == "rsync":
+			add(optArgs(args, nil, []string{"--link-dest"}), true)
+		}
+	case name == "rm" || name == "unlink" || name == "shred" || name == "srm" || name == "wipe":
+		add(operandsWith(args, "n", []string{"--iterations", "--random-source", "--size", "--interactive"}), recursiveFlag(args, true))
+	case name == "truncate":
+		add(operandsWith(args, "sr", []string{"--size", "--reference"}), false)
+	case name == "chmod" || name == "chown" || name == "chgrp" || name == "chattr" || name == "setfacl":
+		ops := operandsWith(args, "", nil)
+		if !hasOpt(args, "--reference") && name != "setfacl" && len(ops) > 0 {
+			ops = ops[1:] // the mode or owner
+		}
+		add(ops, recursiveFlag(args, false))
+	case name == "dd":
+		for _, a := range args {
+			if v, ok := strings.CutPrefix(a.text, "of="); ok {
+				add([]eword{{text: v, dynamic: a.dynamic}}, false)
+			}
+		}
+	case editors[name]:
+		add(editorFiles(args), false)
+	case name == "curl":
+		add(optArgs(args, nil, []string{"--output", "--cookie-jar", "--dump-header", "--trace", "--trace-ascii", "--stderr"}), false)
+		add(clusterOpts(args, "ocD"), false)
+		add(optArgs(args, nil, []string{"--output-dir"}), true)
+	case name == "wget":
+		add(optArgs(args, nil, []string{"--output-document", "--output-file", "--append-output"}), false)
+		add(clusterOpts(args, "Ooa"), false)
+		add(optArgs(args, nil, []string{"--directory-prefix"}), true)
+		add(clusterOpts(args, "P"), true)
+	case name == "sort":
+		add(optArgs(args, []string{"-o"}, []string{"--output"}), false)
+	case name == "uniq" || name == "xxd":
+		if ops := operandsWith(args, "fswcgl", nil); len(ops) > 1 {
+			add(ops[1:2], false) // INPUT OUTPUT
+		}
+	case name == "tar" || name == "bsdtar":
+		add(optArgs(args, []string{"-f"}, []string{"--file"}), false)
+		if tarExtracts(args) {
+			add(optArgs(args, []string{"-C"}, []string{"--directory"}), true)
+		}
+	case name == "unzip":
+		add(optArgs(args, []string{"-d"}, nil), true)
+	case name == "openssl":
+		add(singleDashOpts(args, "-out", "-keyout"), false)
+	case name == "zip":
+		if ops := operandsWith(args, "bntO", nil); len(ops) > 0 {
+			add(ops[:1], false) // the archive; the files are read
+		}
+	case name == "7z" || name == "7za" || name == "7zr":
+		ops := operandsWith(args, "", nil)
+		if len(ops) > 1 {
+			switch ops[0].text {
+			case "a", "u", "d", "rn":
+				add(ops[1:2], false) // the archive changes
+			case "x", "e":
+				for _, a := range args {
+					if v, ok := strings.CutPrefix(a.text, "-o"); ok && v != "" {
+						add([]eword{{text: v, dynamic: a.dynamic}}, true)
+					}
+				}
+			}
+		}
+	case name == "cpio":
+		if !hasOpt(args, "-o", "--create") && !shortFlag(args, 'o') {
+			add(pathArgs(args), false)
+		}
+	case compressors[name]:
+		add(compressorWrites(name, args), false)
+	case name == "find":
+		if hasAnyFlag(args, "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls") {
+			add(findRoots(args), true)
+		}
+	case name == "scp":
+		if ops := operandsWith(args, "cFiJlPoS", nil); len(ops) > 1 {
+			if _, _, remote := remoteSpec(ops[len(ops)-1].text, false); !remote {
+				add(ops[len(ops)-1:], true)
+			}
+		}
+	case name == "git":
+		add(gitWrites(args), false)
+	case !fileReaders[name] && !wrapperNames[name] && !shells[name] && name != "":
+		add(pathArgs(args), false)
+	}
+	return out
+}
+
+// compressors replace the files they compress or decompress (gzip FILE
+// leaves FILE.gz) unless told to write to stdout or keep them; zstd, lz4
+// and brotli keep them unless --rm is given.
+var compressors = setOf("gzip", "gunzip", "pigz", "bzip2", "bunzip2", "pbzip2", "xz", "unxz", "lzma", "unlzma",
+	"compress", "zstd", "unzstd", "lz4", "brotli")
+
+// compressorWrites returns the files a compressor command line replaces
+// or writes (-o FILE).
+func compressorWrites(name string, args []eword) []eword {
+	out := optArgs(args, []string{"-o"}, []string{"--output"})
+	keeps := name == "zstd" || name == "unzstd" || name == "lz4" || name == "brotli"
+	if keeps {
+		if hasOpt(args, "--rm") {
+			return append(out, operandsWith(args, "o", []string{"--output"})...)
+		}
+		return out
+	}
+	for _, a := range args {
+		t := a.text
+		switch {
+		case t == "--":
+		case strings.HasPrefix(t, "--"):
+			for _, l := range []string{"--stdout", "--to-stdout", "--keep", "--test", "--list"} {
+				if longAbbrev(t, l) {
+					return out
+				}
+			}
+		case strings.HasPrefix(t, "-") && strings.ContainsAny(t[1:], "cktl"):
+			return out
+		}
+	}
+	return append(out, operandsWith(args, "o", []string{"--output"})...)
+}
+
+// singleDashOpts returns the values of single-dash long options (openssl
+// -out FILE), given as the next word.
+func singleDashOpts(args []eword, opts ...string) []eword {
+	var out []eword
+	for i := 0; i+1 < len(args); i++ {
+		if contains(opts, args[i].text) {
+			out = append(out, args[i+1])
+			i++
+		}
+	}
+	return out
+}
+
+// clusterOpts returns the values of the short options in valued, also
+// inside a cluster of flags (wget -qO FILE, curl -sSo FILE, -oFILE).
+func clusterOpts(args []eword, valued string) []eword {
+	var out []eword
+	for i := 0; i < len(args); i++ {
+		a := args[i].text
+		if a == "--" {
+			break
+		}
+		if len(a) < 2 || a[0] != '-' || a[1] == '-' || args[i].dynamic {
+			continue
+		}
+		for j := 1; j < len(a); j++ {
+			if strings.IndexByte(valued, a[j]) < 0 {
+				continue
+			}
+			if j+1 < len(a) {
+				out = append(out, eword{text: a[j+1:]})
+			} else if i+1 < len(args) {
+				out = append(out, args[i+1])
+				i++
+			}
+			break
+		}
+	}
+	return out
+}
+
+// tarExtracts reports whether a tar command line extracts (x in its first
+// old-style cluster or in a -cluster, --extract, --get).
+func tarExtracts(args []eword) bool {
+	for i, a := range args {
+		t := a.text
+		switch {
+		case t == "--":
+			return false
+		case strings.HasPrefix(t, "--"):
+			if longAbbrev(t, "--extract") || longAbbrev(t, "--get") {
+				return true
+			}
+		case strings.HasPrefix(t, "-") || i == 0:
+			if strings.ContainsRune(strings.TrimPrefix(t, "-"), 'x') {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pathArgs are the arguments of a command that may name files: every
+// word, and the value of --opt=VALUE.
+func pathArgs(args []eword) []eword {
+	out := make([]eword, 0, len(args))
+	for _, a := range args {
+		if strings.HasPrefix(a.text, "-") {
+			if _, v, ok := strings.Cut(a.text, "="); ok && v != "" {
+				out = append(out, eword{text: v, dynamic: a.dynamic})
+			}
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// gitWrites returns the paths a git command line may write: for git
+// config the --file/-f file unless it only reads (--get*, --list/-l,
+// git config get/list), for subcommands not known to only read
+// (gitReaders) every path argument. Relative paths are resolved against
+// the --work-tree or -C directory (cumulative, as git does).
+func gitWrites(args []eword) []eword {
+	var base, work eword
+	i := 0
+	for ; i < len(args); i++ {
+		a := args[i].text
+		if !strings.HasPrefix(a, "-") || args[i].dynamic {
+			break
+		}
+		switch {
+		case a == "-C" && i+1 < len(args):
+			i++
+			base = joinPathWord(base, args[i])
+		case a == "--work-tree" && i+1 < len(args):
+			i++
+			work = args[i]
+		case strings.HasPrefix(a, "--work-tree="):
+			work = eword{text: strings.TrimPrefix(a, "--work-tree="), dynamic: args[i].dynamic}
+		case a == "-c" || a == "--git-dir" || a == "--namespace" || a == "--exec-path" || a == "--config-env":
+			i++
+		}
+	}
+	if i >= len(args) {
+		return nil
+	}
+	if work.text != "" || work.dynamic {
+		base = joinPathWord(base, work)
+	}
+	cmd, rest := args[i].text, args[i+1:]
+	var out []eword
+	switch {
+	case args[i].dynamic:
+		out = pathArgs(rest)
+	case cmd == "config":
+		if gitConfigReads(rest) {
+			return nil
+		}
+		out = append(clusterOpts(rest, "f"), optArgs(rest, nil, []string{"--file"})...)
+	case gitReaders[cmd]:
+		return nil
+	default:
+		out = pathArgs(rest)
+	}
+	if base.text == "" && !base.dynamic {
+		return out
+	}
+	for k, w := range out {
+		out[k] = joinPathWord(base, w)
+	}
+	return out
+}
+
+// joinPathWord is the path p relative to the directory dir (p itself when
+// absolute, ~-relative or dir is empty).
+func joinPathWord(dir, p eword) eword {
+	if (dir.text == "" && !dir.dynamic) || filepath.IsAbs(p.text) || strings.HasPrefix(p.text, "~") {
+		return p
+	}
+	return eword{text: strings.TrimSuffix(dir.text, "/") + "/" + p.text, dynamic: dir.dynamic || p.dynamic}
+}
+
+// gitConfigReads reports whether git config arguments only read.
+func gitConfigReads(args []eword) bool {
+	for _, a := range args {
+		t := a.text
+		switch {
+		case t == "get" || t == "list":
+			return true // git config get/list (git 2.46)
+		case t == "-l" || strings.HasPrefix(t, "--get") || longAbbrev(t, "--list"):
+			return true
+		}
+	}
+	return false
+}
+
+// sedScripts is the program text of a sed command line: its -e/--expression
+// values, or else its first operand.
+func sedScripts(args []eword) string {
+	if es := optArgs(args, []string{"-e"}, []string{"--expression"}); len(es) > 0 {
+		return joinText(es)
+	}
+	for _, a := range args {
+		if !strings.HasPrefix(a.text, "-") {
+			return a.text
+		}
+	}
+	return ""
+}
+
+// dynamicGlob turns a word with expansions the guard could not resolve
+// into a glob pattern: every expansion becomes "*" ("" when nothing is
+// literal but the expansions).
+func dynamicGlob(text string) string {
+	var b strings.Builder
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case c == '$' && i+1 < len(text) && (text[i+1] == '{' || text[i+1] == '('):
+			open, close := text[i+1], byte('}')
+			if open == '(' {
+				close = ')'
+			}
+			depth := 0
+			j := i + 1
+			for ; j < len(text); j++ {
+				if text[j] == open {
+					depth++
+				} else if text[j] == close {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+			}
+			i = j
+			b.WriteByte('*')
+		case c == '$' && i+1 < len(text) && (isNameByte(text[i+1], true) || strings.IndexByte("0123456789@*#?$!-", text[i+1]) >= 0):
+			j := i + 1
+			if isNameByte(text[j], true) {
+				for j+1 < len(text) && isNameByte(text[j+1], false) {
+					j++
+				}
+			}
+			i = j
+			b.WriteByte('*')
+		case c == '`':
+			j := strings.IndexByte(text[i+1:], '`')
+			if j < 0 {
+				i = len(text)
+			} else {
+				i += j + 1
+			}
+			b.WriteByte('*')
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// operandsWith returns the arguments that are not options, skipping the
+// values of the short options in valueShort and the long options in
+// valueLong (when not written --opt=value); everything after "--" is an
+// operand.
+func operandsWith(args []eword, valueShort string, valueLong []string) []eword {
+	var out []eword
+	for i := 0; i < len(args); i++ {
+		a := args[i].text
+		switch {
+		case a == "--":
+			return append(out, args[i+1:]...)
+		case args[i].dynamic || a == "-" || !strings.HasPrefix(a, "-"):
+			out = append(out, args[i])
+		case strings.HasPrefix(a, "--"):
+			if !strings.Contains(a, "=") && slices.Contains(valueLong, a) {
+				i++
+			}
+		default:
+			for j := 1; j < len(a); j++ {
+				if strings.IndexByte(valueShort, a[j]) >= 0 {
+					if j == len(a)-1 {
+						i++
+					}
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// targetDirOpt returns the value of -t DIR / --target-directory[=]DIR.
+func targetDirOpt(args []eword) *eword {
+	if v := optArgs(args, []string{"-t"}, []string{"--target-directory"}); len(v) > 0 {
+		return &v[len(v)-1]
+	}
+	return nil
+}
+
+// copyDests are the paths cp, mv, install, ln and rsync write: DIR/<base
+// of each source> with -t DIR or when the last operand is an existing
+// directory (or ends in /), else the last operand itself. rsync's remote
+// destinations (host:path) are not local.
+func (g *guardRun) copyDests(name string, args []eword, ops []eword) []eword {
+	if dir := targetDirOpt(args); dir != nil {
+		return joinBases(*dir, ops)
+	}
+	if len(ops) == 0 {
+		return nil
+	}
+	if len(ops) == 1 {
+		if name == "ln" { // ln -s TARGET: a link named after it, here
+			return []eword{{text: path.Base(ops[0].text), dynamic: ops[0].dynamic}}
+		}
+		return nil
+	}
+	dest, srcs := ops[len(ops)-1], ops[:len(ops)-1]
+	if _, _, remote := remoteSpec(dest.text, false); name == "rsync" && remote {
+		return nil
+	}
+	if !dest.dynamic && (strings.HasSuffix(dest.text, "/") || g.isLocalDir(dest.text)) {
+		out := joinBases(dest, srcs)
+		if name == "rsync" {
+			for _, s := range srcs {
+				if strings.HasSuffix(s.text, "/") {
+					// rsync SRC/ DEST copies SRC's contents into DEST.
+					out = append(out, dest)
+					break
+				}
+			}
+		}
+		return out
+	}
+	return []eword{dest}
+}
+
+func joinBases(dir eword, srcs []eword) []eword {
+	out := make([]eword, 0, len(srcs))
+	for _, s := range srcs {
+		base := path.Base(strings.TrimSuffix(s.text, "/"))
+		out = append(out, eword{text: strings.TrimSuffix(dir.text, "/") + "/" + base, dynamic: dir.dynamic || s.dynamic})
+	}
+	return out
+}
+
+// isLocalDir reports whether the path p (relative to any candidate
+// working directory) is an existing directory.
+func (g *guardRun) isLocalDir(p string) bool {
+	cands, _ := g.execCandidates(p)
+	for _, c := range cands {
+		if st, err := os.Stat(c); err == nil && st.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// sedInPlaceFiles returns the files sed -i / --in-place edits (none
+// without in-place editing).
+func sedInPlaceFiles(args []eword) []eword {
+	inPlace, script := false, false
+	var ops []eword
+	for i := 0; i < len(args); i++ {
+		a := args[i].text
+		switch {
+		case a == "--":
+			ops = append(ops, args[i+1:]...)
+			i = len(args)
+		case a == "--in-place" || strings.HasPrefix(a, "--in-place="):
+			inPlace = true
+		case a == "--expression" || a == "--file":
+			script = true
+			i++
+		case strings.HasPrefix(a, "--expression=") || strings.HasPrefix(a, "--file="):
+			script = true
+		case a == "--line-length":
+			i++
+		case strings.HasPrefix(a, "--"):
+		case strings.HasPrefix(a, "-") && len(a) > 1 && !args[i].dynamic:
+			for j := 1; j < len(a); j++ {
+				c := a[j]
+				if c == 'i' {
+					inPlace = true
+					break // the rest is the backup suffix
+				}
+				if c == 'e' || c == 'f' || c == 'l' {
+					script = script || c != 'l'
+					if j == len(a)-1 {
+						i++
+					}
+					break
+				}
+			}
+		default:
+			ops = append(ops, args[i])
+		}
+	}
+	if !inPlace {
+		return nil
+	}
+	if !script && len(ops) > 0 {
+		ops = ops[1:] // the script
+	}
+	return ops
+}
+
+// perlInPlaceFiles returns the files perl -i edits.
+func perlInPlaceFiles(args []eword) []eword {
+	inPlace, code := false, false
+	var ops []eword
+	for i := 0; i < len(args); i++ {
+		a := args[i].text
+		switch {
+		case a == "--":
+			ops = append(ops, args[i+1:]...)
+			i = len(args)
+		case strings.HasPrefix(a, "-") && len(a) > 1 && !args[i].dynamic:
+			for j := 1; j < len(a); j++ {
+				c := a[j]
+				if c == 'i' {
+					inPlace = true
+					break
+				}
+				if c == 'e' || c == 'E' {
+					code = true
+					if j == len(a)-1 {
+						i++
+					}
+					break
+				}
+				if strings.IndexByte("IMmlx0dDC", c) >= 0 {
+					break
+				}
+			}
+		default:
+			ops = append(ops, args[i])
+		}
+	}
+	if !inPlace {
+		return nil
+	}
+	if !code && len(ops) > 0 {
+		ops = ops[1:] // the script file
+	}
+	return ops
+}
+
+// editorFiles are an editor's file operands (vim's -c/--cmd/-S/-u/-i/-T
+// values and +commands skipped).
+func editorFiles(args []eword) []eword {
+	var out []eword
+	for i := 0; i < len(args); i++ {
+		a := args[i].text
+		switch {
+		case a == "--":
+			return append(out, args[i+1:]...)
+		case a == "-c" || a == "--cmd" || a == "-S" || a == "-u" || a == "-U" || a == "-i" || a == "-T" || a == "-w" || a == "-W" || a == "-s" || a == "-t" || a == "-q" || a == "--eval" || a == "-l" || a == "--load":
+			i++
+		case strings.HasPrefix(a, "+"), strings.HasPrefix(a, "-") && a != "-":
+		default:
+			out = append(out, args[i])
+		}
+	}
+	return out
+}
+
+// protectedFallback is the text check for a command line the parser
+// cannot read: a write-looking line (a redirection or a writing command)
+// that names a protected file asks.
+func (g *guardRun) protectedFallback(raw string) {
+	if g.protected == nil {
+		return
+	}
+	if !protectedWriteRE.MatchString(raw) {
+		return
+	}
+	for _, f := range g.protected.files {
+		b := filepath.Base(f)
+		if genericBases[b] {
+			b = filepath.Base(filepath.Dir(f)) + "/" + b
+		}
+		if strings.Contains(raw, b) {
+			g.protect(g.protected.Shown(f), raw)
+			return
+		}
+	}
+	for _, d := range g.protected.dirs {
+		if strings.Contains(raw, filepath.Base(filepath.Dir(d))+"/"+filepath.Base(d)) {
+			g.protect(g.protected.Shown(d), raw)
+			return
+		}
+	}
+}
+
+var protectedWriteRE = regexp.MustCompile(`>|(?:^|[^\w.-])(?:tee|sed|perl|cp|mv|install|ln|rsync|rm|unlink|truncate|shred|chmod|chown|chgrp|dd|vi|vim|nvim|nano|emacs|ed)(?:$|[^\w-])`)

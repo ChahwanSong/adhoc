@@ -35,7 +35,7 @@ type doctorReport struct {
 func (a *app) cmdDoctor(args []string) error {
 	flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	asJSON := flags.Bool("json", false, "print the checks as JSON")
-	probe := flags.Bool("probe", false, "also send one tiny request through claude -p")
+	probe := flags.Bool("probe", false, "also send two tiny claude -p requests (plain and structured output)")
 	pos, err := parseFlags(flags, args)
 	if err != nil {
 		return err
@@ -49,7 +49,7 @@ func (a *app) cmdDoctor(args []string) error {
 	}
 	cfg := a.loadConfig(p)
 	if *probe && !*asJSON {
-		fmt.Fprintln(a.stderr, "adhoc: running the claude -p probe (one tiny request, up to 90 s)…")
+		fmt.Fprintln(a.stderr, "adhoc: running the claude -p probes (two tiny requests, up to 90 s)…")
 	}
 	checks := doctor.Run(context.Background(), a.doctorEnv(p, cfg), *probe)
 	sum := doctor.Summarize(checks)
@@ -60,7 +60,12 @@ func (a *app) cmdDoctor(args []string) error {
 			return err
 		}
 	} else {
-		writeDoctor(a.stdout, a.version, checks, a.useColor(), cfg.UI.Icons == "ascii")
+		// The guard.inputs rules print below the table, ready to paste.
+		shown, snippet := doctor.TakeGuardDenySnippet(checks)
+		writeDoctor(a.stdout, a.version, shown, a.useColor(), cfg.UI.Icons == "ascii")
+		if snippet != "" {
+			fmt.Fprintf(a.stdout, "\n%s\n", snippet)
+		}
 	}
 	if sum.Fail > 0 {
 		return exitError(1)
@@ -178,8 +183,17 @@ func writeDoctor(w io.Writer, version string, checks []doctor.Check, color, asci
 			title, detail = paint(color, sgrDim, title), paint(color, sgrDim, detail)
 		}
 		fmt.Fprintf(w, "  %s  %s  %s\n", paint(color, m.sgr, mark), title, detail)
-		if c.Hint != "" {
-			fmt.Fprintf(w, "%s%s %s\n", indent, paint(color, m.sgr, arrow), c.Hint)
+		// A hint may hold several lines: each gets its own arrow, and a
+		// line indented by two spaces (a command to copy) continues the
+		// one before it.
+		for _, line := range strings.Split(c.Hint, "\n") {
+			switch {
+			case line == "":
+			case strings.HasPrefix(line, "  "):
+				fmt.Fprintf(w, "%s%s\n", indent, line)
+			default:
+				fmt.Fprintf(w, "%s%s %s\n", indent, paint(color, m.sgr, arrow), line)
+			}
 		}
 	}
 	s := doctor.Summarize(checks)

@@ -10,6 +10,23 @@ func env(kv map[string]string) func(string) string {
 	return func(k string) string { return kv[k] }
 }
 
+// TestResolveWorktreesDir: the default [worktree] root is under the data
+// directory, which ADHOC_HOME isolates (v0.10).
+func TestResolveWorktreesDir(t *testing.T) {
+	for _, c := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{map[string]string{"HOME": "/h"}, "/h/.local/share/adhoc/worktrees"},
+		{map[string]string{"HOME": "/h", "ADHOC_HOME": "/t"}, "/t/data/worktrees"},
+	} {
+		p, err := Resolve(env(c.env))
+		if err != nil || p.WorktreesDir != c.want {
+			t.Errorf("Resolve(%v).WorktreesDir = %q, %v; want %q", c.env, p.WorktreesDir, err, c.want)
+		}
+	}
+}
+
 func TestResolveDefaults(t *testing.T) {
 	p, err := Resolve(env(map[string]string{"HOME": "/h", "XDG_RUNTIME_DIR": "/run/user/1"}))
 	if err != nil {
@@ -30,6 +47,7 @@ func TestResolveDefaults(t *testing.T) {
 		CtlSocket:    "/run/user/1/adhoc/ctl.sock",
 		PluginDir:    "/h/.local/share/adhoc/plugin",
 		TmuxConf:     "/h/.local/share/adhoc/tmux.conf",
+		WorktreesDir: "/h/.local/share/adhoc/worktrees",
 		Socket:       "adhoc",
 		ClaudeBin:    "claude",
 		ClaudeHome:   "/h/.claude",
@@ -54,17 +72,18 @@ func TestResolveAdhocHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	checks := map[string][2]string{
-		"ConfigDir":  {p.ConfigDir, "/t/config"},
-		"StateDir":   {p.StateDir, "/t/state"},
-		"DataDir":    {p.DataDir, "/t/data"},
-		"RuntimeDir": {p.RuntimeDir, "/t/run"},
-		"CtlSocket":  {p.CtlSocket, "/t/run/ctl.sock"},
-		"DBFile":     {p.DBFile, "/t/state/adhoc.db"},
-		"ConfigFile": {p.ConfigFile, "/t/config/config.toml"},
-		"Socket":     {p.Socket, "x"},
-		"ClaudeBin":  {p.ClaudeBin, "/bin/fc"},
-		"ClaudeHome": {p.ClaudeHome, "/c"},
-		"ClaudeJSON": {p.ClaudeJSON, "/c/.claude.json"},
+		"ConfigDir":    {p.ConfigDir, "/t/config"},
+		"StateDir":     {p.StateDir, "/t/state"},
+		"DataDir":      {p.DataDir, "/t/data"},
+		"WorktreesDir": {p.WorktreesDir, "/t/data/worktrees"},
+		"RuntimeDir":   {p.RuntimeDir, "/t/run"},
+		"CtlSocket":    {p.CtlSocket, "/t/run/ctl.sock"},
+		"DBFile":       {p.DBFile, "/t/state/adhoc.db"},
+		"ConfigFile":   {p.ConfigFile, "/t/config/config.toml"},
+		"Socket":       {p.Socket, "x"},
+		"ClaudeBin":    {p.ClaudeBin, "/bin/fc"},
+		"ClaudeHome":   {p.ClaudeHome, "/c"},
+		"ClaudeJSON":   {p.ClaudeJSON, "/c/.claude.json"},
 	}
 	for name, c := range checks {
 		if c[0] != c[1] {

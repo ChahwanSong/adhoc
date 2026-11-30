@@ -3,6 +3,7 @@ package remote
 import (
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -54,6 +55,13 @@ const (
 	// that the guard cannot read (a missing local file, a program's
 	// output).
 	PatternUnreadableScript = "script the guard cannot read"
+	// PatternGuardInput: the command (or a file tool) changes one of the
+	// files the guard itself reads (config.toml, hosts.toml, the ssh config
+	// and its Includes, the hosts cache, the adhoc plugin).
+	PatternGuardInput = "change to a guard input file"
+	// PatternPaneKeys: keys whose effect depends on the pane (history,
+	// completion, yank, Escape) are typed into what may be an SSH window.
+	PatternPaneKeys = "pane-dependent keys typed into an SSH window"
 )
 
 // Limits that keep Check fast (the hook's p95 budget is 20 ms) on hostile
@@ -73,6 +81,7 @@ const (
 	guardDeadline   = 2 * time.Second
 	maxGuardInput   = 64 << 10
 	maxGuardSteps   = 4000
+	maxScriptSteps  = 16000 // once a local script is followed (guard_exec.go)
 	maxEvalDepth    = 24
 	maxStaticOutput = 64 << 10
 	maxShownHosts   = 5
@@ -144,6 +153,7 @@ const (
 	findObfuscated                    // builds or decodes what it runs
 	findWrite                         // non-read-only on a critical host
 	findOpaque                        // cannot see what runs on a critical host
+	findProtected                     // changes a file the guard reads (CheckOptions.Protected)
 	findLocal                         // a flow worker's destructive local command (CheckOptions.Flow)
 )
 
@@ -153,8 +163,10 @@ type finding struct {
 	pattern string
 	cmd     string // excerpt of the offending command
 	note    string // extra context for the reason
-	path    string // PatternUnreadableScript: the local file ("" = a program's output)
+	path    string // PatternUnreadableScript: the local file ("" = a program's output); findProtected: the file as shown
 	why     string // PatternUnreadableScript: why it could not be read
+	loc     string // inside followed local scripts: "fix.sh:3 → lib/inner.sh:7"
+	via     string // run by a launcher: "typed into tmux pane ssh-stor1", "run by vim -c"
 }
 
 // targetKind says how a remote command is interpreted.
@@ -222,6 +234,29 @@ type guardRun struct {
 
 	flowMode bool // CheckOptions.Flow: check destructive local commands too
 	cdSeen   bool // the command line changes directory: relative paths are unknown
+
+	// Local scripts the command line runs (guard_exec.go): the directories
+	// a relative script name may be resolved in (nil = unknown), the
+	// scripts being evaluated (innermost last), what reading each gave, and
+	// the bytes read for text scans of oversized scripts.
+	hookCwd       string // CheckOptions.Cwd as given (g.cwd forgets it after a cd)
+	execDirs      []string
+	dirsUnknown   bool     // the directory may also be one the guard cannot name (cd "$X", popd)
+	dirTails      []string // literal tails of such directories ("adhoc" of cd "$X/adhoc")
+	staticDir     string   // the directory of a static $(cd DIR && pwd) being computed
+	tmuxBuffers   map[string]tmuxBuffer
+	tmuxPanes     map[string]*keyEditor // the line editor of each pane typed into (tmuxType)
+	scripts       []*scriptFrame
+	execCache     map[string]execRead
+	scanFileBytes int
+	followed      int               // local script files evaluated or scanned
+	copies        map[string]string // cp/mv/ln/install destination -> source, for scripts run after
+	funcs         map[string]shElem // functions defined in followed local scripts, evaluated when called
+	inFunc        map[string]bool   // functions being evaluated (recursion)
+
+	protected  *ProtectedFiles // CheckOptions.Protected (nil = none)
+	via        string          // the launcher whose text is being evaluated (finding.via)
+	unattended bool            // decide's argument (reason wording)
 }
 
 func newGuardRun(hosts []Host, cfg config.Guard) *guardRun {
@@ -402,6 +437,10 @@ type CheckOptions struct {
 	// commands that discard work, rewrite branches, push or change
 	// configuration, disk and process killers, tmux, go -exec/-toolexec.
 	Flow bool
+	// Protected are the files the guard itself reads (GuardInputFiles): a
+	// command that writes, moves, deletes or changes the mode of one asks
+	// (PatternGuardInput). nil checks nothing of the kind.
+	Protected *ProtectedFiles
 }
 
 // Check is CheckWith without a working directory.
@@ -432,7 +471,13 @@ func Check(command string, hosts []Host, unattended bool, cfg config.Guard) Deci
 func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 	cfg, unattended := o.Config, o.Unattended
 	g := newGuardRun(hosts, cfg)
-	g.raw, g.cwd, g.flowMode = command, o.Cwd, o.Flow
+	g.raw, g.cwd, g.flowMode, g.protected = command, o.Cwd, o.Flow, o.Protected
+	if filepath.IsAbs(o.Cwd) {
+		g.hookCwd = filepath.Clean(o.Cwd)
+		g.execDirs = []string{g.hookCwd}
+	} else {
+		g.dirsUnknown = true
+	}
 	g.deadline = time.Now().Add(guardDeadline)
 	defer func() {
 		// A bug in the analysis must not take the hook down or wave the
@@ -442,9 +487,10 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 				guardPanicHook(v)
 			}
 			g = newGuardRun(hosts, cfg)
-			g.raw, g.flowMode = command, o.Flow
+			g.raw, g.flowMode, g.protected = command, o.Flow, o.Protected
 			g.deadline = time.Now().Add(guardDeadline)
 			g.fallback(command)
+			g.protectedFallback(command)
 			g.flowFallback(command)
 			g.budgetFinding(command)
 			d = g.decide(unattended)
@@ -459,9 +505,11 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 		if g.flowMode {
 			g.add(finding{kind: findLocal, host: "", pattern: PatternLocal + PatternTooLong, cmd: command[:200]})
 		}
+		g.protectedFallback(command)
 	} else if s, err := parseShell(command); err != nil {
 		g.fallback(command)
 		g.flowFallback(command)
+		g.protectedFallback(command)
 	} else {
 		g.script(s, nil, newEnv(), 0)
 		if g.exhausted && !g.overBudget {
@@ -477,9 +525,10 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 }
 
 // budgetFinding asks when the work budget ran out on a command line that
-// uses a remote tool: the guard did not finish checking it.
+// uses a remote tool, or that runs local scripts while the inventory is
+// not empty: the guard did not finish checking it.
 func (g *guardRun) budgetFinding(command string) {
-	if g.overBudget && (g.sawRemote || remoteToolRE.MatchString(command)) {
+	if g.overBudget && (g.sawRemote || remoteToolRE.MatchString(command) || (g.followed > 0 && len(g.hosts) > 0)) {
 		g.add(finding{kind: findOpaque, host: "?", pattern: PatternTooComplex, cmd: command})
 	}
 }
@@ -510,11 +559,20 @@ func (g *guardRun) add(f finding) {
 	if g.seen[key] {
 		return
 	}
+	if f.loc == "" {
+		f.loc = g.scriptLoc()
+	}
+	if f.via == "" {
+		f.via = g.via
+	}
 	g.seen[key] = true
 	g.findings = append(g.findings, f)
 }
 
 func (g *guardRun) dynamicNote(f finding) string {
+	if f.pattern == PatternPaneKeys && g.localReads > 0 {
+		return "" // the pane may be named by a local file's content
+	}
 	if f.kind != findWrite && f.kind != findOpaque || !strings.HasPrefix(f.note, "unresolved") {
 		return f.note
 	}
@@ -549,6 +607,7 @@ func (g *guardRun) decide(unattended bool) Decision {
 		shown, more = shown[:maxShownHosts], fmt.Sprintf(" +%d more", len(hosts)-maxShownHosts)
 	}
 	hostList := strings.Join(shown, ", ") + more
+	g.unattended = unattended
 	reason := g.findingText(best, hostList)
 	shownBest := best
 	shownBest.host = g.showHost(best.host)
@@ -592,6 +651,9 @@ func (g *guardRun) decide(unattended bool) Decision {
 		// Flow workers only; no approval lifts it.
 		d.Action = ActionDeny
 		reason = "flow worker, so not run: " + reason + " Do it another way, or leave it to the user (mention it in your report)."
+	case unattended && best.kind == findProtected:
+		d.Action = ActionDeny
+		reason = "unattended session, so not run: " + reason + " Change it from an interactive session."
 	case unattended:
 		d.Action = ActionDeny
 		reason = "unattended session, so not run: " + reason + " Run it from an interactive session to confirm it."
@@ -604,7 +666,7 @@ func (g *guardRun) decide(unattended bool) Decision {
 // read, a label that is not an inventory host name may come from the
 // file's content, so it is not shown.
 func (g *guardRun) showHost(label string) string {
-	if g.localReads == 0 || label == "?" {
+	if g.localReads == 0 || label == "?" || label == "" {
 		return label
 	}
 	if i, ok := g.byName[normHost(label)]; ok && strings.EqualFold(sanitizeText(g.hosts[i].Name), label) {
@@ -615,17 +677,26 @@ func (g *guardRun) showHost(label string) string {
 
 // shownCmd is the command a reason quotes for f: its excerpt, or, once a
 // local file was read (whose content may be secret, and which f.cmd may
-// be built from), the command line as typed and the files it read.
+// be built from), the command line as typed and the files it read. A
+// finding inside a followed local script also names where ("at
+// fix.sh:3"), never what the line says.
 func (g *guardRun) shownCmd(f finding) string {
-	if g.localReads == 0 {
-		return "`" + excerpt(f.cmd) + "`"
+	at := ""
+	if f.loc != "" {
+		at = " at " + sanitizeText(f.loc)
 	}
+	if g.localReads == 0 {
+		via := ""
+		if f.via != "" {
+			via = sanitizeText(f.via) + ": "
+		}
+		return via + "`" + excerpt(f.cmd) + "`" + at
+	}
+	// File names are shown (relative to the hook's cwd or ~-shortened),
+	// never their lines.
 	var files []string
 	for _, p := range g.localFiles {
-		if !strings.Contains(g.raw, p) && !strings.Contains(g.raw, filepath.Base(p)) {
-			p = "a local file"
-		}
-		if !slices.Contains(files, p) {
+		if p = g.shortPath(p); !slices.Contains(files, p) {
 			files = append(files, p)
 		}
 	}
@@ -633,7 +704,23 @@ func (g *guardRun) shownCmd(f finding) string {
 	if len(files) > 3 {
 		files, more = files[:3], fmt.Sprintf(" +%d more", len(files)-3)
 	}
-	return "`" + excerpt(g.raw) + "` (script content read from " + strings.Join(files, ", ") + more + " is not shown)"
+	return "`" + excerpt(g.raw) + "` (lines of " + strings.Join(files, ", ") + more + " are not shown)" + at
+}
+
+// shortPath is how a reason names a local file: relative to the hook's
+// cwd when under it, else ~-shortened.
+func (g *guardRun) shortPath(p string) string {
+	if g.hookCwd != "" {
+		if rel, err := filepath.Rel(g.hookCwd, p); err == nil && !strings.HasPrefix(rel, "..") {
+			return sanitizeText(rel)
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
+		if rest, ok := strings.CutPrefix(p, home+"/"); ok {
+			return sanitizeText("~/" + rest)
+		}
+	}
+	return sanitizeText(p)
 }
 
 // findingText is the main sentence of a reason (without the final period).
@@ -641,6 +728,15 @@ func (g *guardRun) findingText(f finding, hostList string) string {
 	cmd := g.shownCmd(f)
 	switch f.kind {
 	case findDanger:
+		if f.loc != "" && g.localReads > 0 {
+			// A followed script: where, not what.
+			last := f.loc
+			if i := strings.LastIndex(last, " → "); i >= 0 {
+				last = last[i+len(" → "):]
+			}
+			return fmt.Sprintf("`%s` runs a remote command on %s at %s that matches dangerous pattern %q (script lines are not shown; open %s to check)",
+				excerpt(g.raw), hostList, sanitizeText(f.loc), f.pattern, sanitizeText(last))
+		}
 		return fmt.Sprintf("remote command on %s matches dangerous pattern %q: %s", hostList, f.pattern, cmd)
 	case findObfuscated:
 		if f.pattern == PatternUnreadableScript {
@@ -663,6 +759,15 @@ func (g *guardRun) findingText(f finding, hostList string) string {
 		return fmt.Sprintf("%s: critical host and this remote command is not known to be read-only: %s", hostList, cmd)
 	case findLocal:
 		return fmt.Sprintf("a flow worker may not run this local command (%s): %s", strings.TrimPrefix(f.pattern, PatternLocal), cmd)
+	case findProtected:
+		if g.unattended {
+			return fmt.Sprintf("%s controls the remote guard: %s", f.path, cmd)
+		}
+		return fmt.Sprintf("%s controls the remote guard; confirm this change: %s", f.path, cmd)
+	}
+	if f.pattern == PatternPaneKeys {
+		return fmt.Sprintf("%s: keys whose effect depends on the pane (history, completion, yank, Escape) are typed into what may be an SSH window, so the guard cannot tell what runs: %s",
+			hostList, cmd)
 	}
 	if f.pattern == PatternTooLong {
 		return fmt.Sprintf("the command is too long (over %d KB) for the guard to check and it uses a remote tool: %s",
@@ -686,9 +791,11 @@ func (g *guardRun) shortFinding(f finding) string {
 		return fmt.Sprintf("%s is a critical host and the command is not read-only", f.host)
 	case findLocal:
 		return f.pattern
+	case findProtected:
+		return fmt.Sprintf("changes %s, which controls the remote guard", f.path)
 	}
 	switch f.pattern {
-	case PatternTooLong, PatternTooComplex:
+	case PatternTooLong, PatternTooComplex, PatternPaneKeys:
 		return f.pattern
 	}
 	return fmt.Sprintf("%s is a critical host and the guard cannot read what runs there", f.host)

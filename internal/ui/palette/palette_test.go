@@ -125,6 +125,8 @@ func TestPaletteItemsFromSnapshot(t *testing.T) {
 		"Git: status": "M-g", "Git: diff": "", "Git: commit": "", "Git: push": "", "New flow…": "",
 		"Reports": "M-e", "Start report server": "", "Token usage": "", "Claude background sessions": "",
 		"Check for updates": "", "Update adhoc": "",
+		// v0.10: the done session 리포트-gpu can be suspended.
+		"Suspend session": "", "Suspend idle sessions": "",
 	}
 	n := 0
 	for _, it := range items {
@@ -352,7 +354,7 @@ func TestPaletteRenderHighlights(t *testing.T) {
 	if cur == nil || cur.Y != 0 || cur.X != 3 {
 		t.Errorf("cursor = %+v, want the query caret at (3,0)", cur)
 	}
-	for _, tab := range []string{"All 34", "Sessions 4", "Actions 26", "Dirs 4"} {
+	for _, tab := range []string{"All 36", "Sessions 4", "Actions 28", "Dirs 4"} {
 		if !strings.Contains(plain(lines[1]), tab) {
 			t.Errorf("tabs line %q lacks %q", plain(lines[1]), tab)
 		}
@@ -401,7 +403,7 @@ func TestPaletteRenderHighlights(t *testing.T) {
 	press(m, tea.KeyPressMsg{Code: tea.KeyTab})
 	s, _ := m.render()
 	lines = checkBox(t, s, 72, 18)
-	if !strings.Contains(plain(lines[0]), "26/26") {
+	if !strings.Contains(plain(lines[0]), "28/28") {
 		t.Errorf("actions filter count: %q", plain(lines[0]))
 	}
 	if strings.Contains(plain(s), "infra-check") || !strings.Contains(plain(s), "New session") {

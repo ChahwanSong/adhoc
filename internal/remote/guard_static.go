@@ -41,7 +41,17 @@ func (g *guardRun) staticScript(s *shScript, env *evalEnv, depth int, local bool
 		return "", stUnknown
 	}
 	var out strings.Builder
-	for _, pl := range s.pipes {
+	if local {
+		defer func(d string) { g.staticDir = d }(g.staticDir)
+	}
+	for i := range s.pipes {
+		pl := &s.pipes[i]
+		if local {
+			if d, ok := g.staticCd(pl, env, depth); ok {
+				g.staticDir = d // $(cd "$(dirname "$0")" && pwd)
+				continue
+			}
+		}
 		text, kind := g.staticElems(pl.elems, env, depth, local)
 		if kind != stStatic {
 			return "", kind
@@ -113,6 +123,10 @@ func (g *guardRun) staticElems(elems []shElem, env *evalEnv, depth int, local bo
 		case dyn || len(av) == 0:
 		case local && cmdName(av[0].text) == "cat" && len(av) > 1:
 			out, ok = g.catLocal(texts(av[1:]))
+		case local && av[0].text == "pwd":
+			out, ok = g.staticPwd()
+		case cmdName(av[0].text) == "dirname":
+			out, ok = dirnameOut(texts(av[1:]))
 		default:
 			out, ok = staticCmd(cmdName(av[0].text), texts(av[1:]), in, hasIn)
 		}

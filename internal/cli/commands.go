@@ -21,6 +21,7 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/config"
 	"github.com/ChahwanSong/adhoc/internal/daemon"
+	"github.com/ChahwanSong/adhoc/internal/gitx"
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/ui/form"
@@ -208,16 +209,34 @@ func newFormDir(p paths.Paths) string {
 	return p.Home
 }
 
+// mainCheckoutTimeout bounds mainCheckoutDir's git call.
+const mainCheckoutTimeout = 2 * time.Second
+
 // mainCheckoutDir is where a new session next to v starts: v's cwd, but
 // for a worktree session the same directory in the repository's own
-// checkout (<repo>/.adhoc/worktrees/<slug>/sub -> <repo>/sub, when that
-// exists), so M-n does not put a second session inside v's worktree.
+// checkout (<worktree>/sub -> <repo>/sub, when that exists), so M-n does
+// not put a second session inside v's worktree. The repository is the
+// worktree's main worktree as git reports it (either layout); when git
+// cannot answer (the worktree was deleted) a <repo>/.adhoc/worktrees/
+// <slug> path still names its repository.
 func mainCheckoutDir(v rpc.SessionView) string {
-	wt := filepath.Clean(v.Worktree)
-	if v.Worktree == "" || filepath.Base(filepath.Dir(wt)) != "worktrees" || filepath.Base(filepath.Dir(filepath.Dir(wt))) != ".adhoc" {
+	if v.Worktree == "" {
 		return v.Cwd
 	}
-	repo := filepath.Dir(filepath.Dir(filepath.Dir(wt)))
+	wt := filepath.Clean(v.Worktree)
+	ctx, cancel := context.WithTimeout(context.Background(), mainCheckoutTimeout)
+	defer cancel()
+	repo, err := gitx.MainWorktree(ctx, wt)
+	switch {
+	case err == nil && sameDir(repo, wt):
+		return v.Cwd // not a linked worktree after all
+	case err != nil:
+		parent := filepath.Dir(wt)
+		if filepath.Base(parent) != "worktrees" || filepath.Base(filepath.Dir(parent)) != ".adhoc" {
+			return v.Cwd
+		}
+		repo = filepath.Dir(filepath.Dir(parent))
+	}
 	rel, err := filepath.Rel(wt, filepath.Clean(v.Cwd))
 	if err != nil || !filepath.IsLocal(rel) {
 		rel = "."
@@ -230,15 +249,35 @@ func mainCheckoutDir(v rpc.SessionView) string {
 	return v.Cwd
 }
 
+// sameDir reports whether a and b name the same directory, following
+// symlinks.
+func sameDir(a, b string) bool {
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	if err1 != nil || err2 != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return ra == rb
+}
+
 // newFormDefaults pre-fills the new-session form opened in dir. The form
 // asks the daemon for the recent directories and session names itself.
+// The worktree row shows where the worktree would go ([worktree] root,
+// as the daemon resolves it).
 func newFormDefaults(p paths.Paths, cfg config.Config, dir string) form.NewDefaults {
 	names := profileNames(cfg)
 	sum := make(map[string]string, len(names))
 	for _, n := range names {
 		sum[n] = profileSummary(cfg.Profiles[n])
 	}
-	return form.NewDefaults{Cwd: dir, Profiles: names, Summaries: sum, ClaudeJSON: p.ClaudeJSON}
+	layout := gitx.ResolveLayout(cfg.Worktree.Root, p.WorktreesDir)
+	return form.NewDefaults{Cwd: dir, Profiles: names, Summaries: sum, ClaudeJSON: p.ClaudeJSON,
+		WorktreeRoot: layout.Root,
+		WorktreeDir: func(dir string) (string, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), mainCheckoutTimeout)
+			defer cancel()
+			return layout.Dir(ctx, dir)
+		}}
 }
 
 // profileSummary describes a profile in one line for the new-session

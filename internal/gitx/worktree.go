@@ -11,15 +11,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 )
 
-// Layout of adhoc's worktrees inside a repository (spec §6.11).
+// Names of adhoc's worktrees (spec §6.11; layout.go has where they go).
 const (
-	// WorktreeDir is where AddWorktree puts worktrees, relative to the
-	// main work tree.
+	// WorktreeDir is where the in-repository layout (Layout{}, v0.6)
+	// puts worktrees, relative to the main work tree. Worktrees made
+	// there before v0.10 are still recognised whatever the layout.
 	WorktreeDir = ".adhoc/worktrees"
 	// BranchPrefix starts the name of every branch AddWorktree creates.
 	BranchPrefix = "adhoc/"
@@ -87,18 +89,20 @@ func Slugify(name string) string {
 // process.
 var addMu sync.Mutex
 
-// AddWorktree creates a worktree for the repository containing repo at
-// <main work tree>/.adhoc/worktrees/<slug> on a new branch adhoc/<slug>,
-// starting at base (HEAD when ""). When that branch or directory already
-// exists (or a stale worktree is registered there) it uses the first free
-// <slug>-2, <slug>-3, ... instead, and returns the path and branch it
-// used. The current checkout is not touched, uncommitted changes included,
-// and .adhoc/ is added to the repository's .git/info/exclude.
+// AddWorktree creates a worktree for the repository containing repo in
+// l's directory for it (<root>/<repo key>/<slug>, or <main work
+// tree>/.adhoc/worktrees/<slug> in the in-repository layout) on a new
+// branch adhoc/<slug>, starting at base (HEAD when ""). When that branch
+// or directory already exists (or a stale worktree is registered there)
+// it uses the first free <slug>-2, <slug>-3, ... instead, and returns the
+// path and branch it used. The current checkout is not touched,
+// uncommitted changes included. Only the in-repository layout adds
+// .adhoc/ to the repository's .git/info/exclude.
 //
 // In a bare repository with linked worktrees (`git clone --bare` plus
-// `git worktree add`) the worktrees go under the work tree containing repo
-// instead of the (absent) main work tree.
-func AddWorktree(ctx context.Context, repo, slug, base string) (path, branch string, err error) {
+// `git worktree add`) the in-repository layout puts the worktrees under
+// the work tree containing repo instead of the (absent) main work tree.
+func AddWorktree(ctx context.Context, l Layout, repo, slug, base string) (path, branch string, err error) {
 	if !ValidSlug(slug) {
 		return "", "", fmt.Errorf("invalid worktree name %q (use letters, digits, '.', '_', '-')", slug)
 	}
@@ -130,7 +134,8 @@ func AddWorktree(ctx context.Context, repo, slug, base string) (path, branch str
 
 	addMu.Lock()
 	defer addMu.Unlock()
-	if err := ensureExclude(ctx, repo); err != nil {
+	dir, err := l.prepare(ctx, repo)
+	if err != nil {
 		return "", "", err
 	}
 	registered, err := worktreePaths(ctx, repo)
@@ -142,7 +147,7 @@ func AddWorktree(ctx context.Context, repo, slug, base string) (path, branch str
 		if i > 1 {
 			name = fmt.Sprintf("%s-%d", slug, i)
 		}
-		p := filepath.Join(top, filepath.FromSlash(WorktreeDir), name)
+		p := filepath.Join(dir, name)
 		b := BranchPrefix + name
 		if registered[p] {
 			continue
@@ -161,6 +166,7 @@ func AddWorktree(ctx context.Context, repo, slug, base string) (path, branch str
 			"worktree", "add", "--quiet", "-b", b, p, oid); err != nil {
 			return "", "", err
 		}
+		l.keepMarker(ctx, dir, repo)
 		return p, b, nil
 	}
 	return "", "", fmt.Errorf("no free worktree name for %q (tried %s .. %s-%d)", slug, slug, slug, maxSuffix)
@@ -463,7 +469,8 @@ type RemoveResult struct {
 }
 
 // RemoveWorktree removes the adhoc worktree at path (it must be the top of
-// a linked worktree under <work tree>/.adhoc/worktrees). It first waits up
+// a linked worktree adhoc made, in either layout: see adhocWorktree; an
+// emptied <root>/<key> directory goes too). It first waits up
 // to IdleWait for the processes working inside it to exit and keeps it
 // with a *BusyError, even with force, while any still do. Without force it
 // refuses with an *UnsafeRemoveError when removing would lose anything:
@@ -477,17 +484,25 @@ type RemoveResult struct {
 // branch is always kept. When the directory is already gone, its stale
 // registration is cleaned up instead (Gone).
 func RemoveWorktree(ctx context.Context, path string, force bool) (RemoveResult, error) {
+	return RemoveWorktreeIn(ctx, "", path, force)
+}
+
+// RemoveWorktreeIn is RemoveWorktree with a hint: repo, when not "", is a
+// directory of the repository the worktree belongs to. It is only used to
+// unregister a worktree whose directory is gone together with its
+// <root>/<key> directory (and so its RepoMarker).
+func RemoveWorktreeIn(ctx context.Context, repo, path string, force bool) (RemoveResult, error) {
 	var res RemoveResult
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return res, err
 	}
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return removeMissing(ctx, path)
+		return removeMissing(ctx, repo, path)
 	} else if err != nil {
 		return res, fmt.Errorf("worktree %s: %w", path, err)
 	}
-	owner, gitDir, err := adhocWorktree(ctx, path)
+	owner, gitDir, keyDir, err := adhocWorktree(ctx, path)
 	if err != nil {
 		return res, err
 	}
@@ -527,57 +542,116 @@ func RemoveWorktree(ctx context.Context, path string, force bool) (RemoveResult,
 	if force || rep.submodules {
 		args = append(args, "--force")
 	}
-	_, err = run(ctx, owner, opts{timeout: LongTimeout}, append(args, path)...)
-	return res, err
+	if _, err = run(ctx, owner, opts{timeout: LongTimeout}, append(args, path)...); err != nil {
+		return res, err
+	}
+	removeRepoDirIfEmpty(keyDir)
+	return res, nil
 }
 
-// adhocWorktree checks that path is the top of a linked worktree under
-// <work tree>/.adhoc/worktrees and returns that work tree (owner) and the
-// worktree's git directory.
-func adhocWorktree(ctx context.Context, path string) (owner, gitDir string, err error) {
+// adhocWorktree checks that path is the top of a linked worktree adhoc
+// made, in either layout: under <work tree>/.adhoc/worktrees (v0.6), or
+// directly in a directory named after its repository's RepoKey (v0.10
+// root layout). The repository is found with git (the worktree's common
+// directory and its main worktree), never from the path alone. It
+// returns the directory to run `git worktree remove` in (owner), the
+// worktree's git directory, and for the root layout the <root>/<key>
+// directory (keyDir, "" otherwise).
+func adhocWorktree(ctx context.Context, path string) (owner, gitDir, keyDir string, err error) {
 	root, err := Root(ctx, path)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if !sameFile(root, path) {
-		return "", "", fmt.Errorf("%s is not the top of a worktree (that is %s)", path, root)
+		return "", "", "", fmt.Errorf("%s is not the top of a worktree (that is %s)", path, root)
 	}
 	dirs, err := run(ctx, path, opts{readOnly: true}, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	gitDir, commonDir, _ := strings.Cut(dirs, "\n")
 	if sameFile(gitDir, commonDir) {
-		return "", "", fmt.Errorf("refusing to remove %s: it is the main worktree", path)
+		return "", "", "", fmt.Errorf("refusing to remove %s: it is the main worktree", path)
 	}
 	list, err := worktreeList(ctx, path)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	for _, e := range list {
 		if !e.bare && !sameFile(e.path, path) && under(path, filepath.Join(e.path, filepath.FromSlash(WorktreeDir))) {
-			return e.path, gitDir, nil
+			return e.path, gitDir, "", nil
 		}
 	}
-	return "", "", fmt.Errorf("refusing to remove %s: not an adhoc worktree (under <work tree>/%s)", path, WorktreeDir)
+	key := repoKey(list[0])
+	parents := []string{filepath.Dir(path), filepath.Dir(resolve(path))}
+	for _, parent := range parents {
+		if filepath.Base(parent) == key {
+			return mainOwner(list, commonDir), gitDir, parent, nil
+		}
+	}
+	// A repository that was moved has a new key, while its worktrees stay
+	// in the old <root>/<key> directory: accept it when that directory's
+	// RepoMarker names this repository, or names a common directory that
+	// no longer exists (the old place) while git lists path as one of this
+	// repository's worktrees; the marker is brought up to date.
+	listed := slices.ContainsFunc(list[1:], func(e wtEntry) bool { return sameFile(e.path, path) })
+	for _, parent := range parents {
+		if !repoKeyRE.MatchString(filepath.Base(parent)) {
+			continue
+		}
+		m := readRepoMarker(parent)
+		switch {
+		case m == "":
+		case sameFile(m, commonDir):
+			return mainOwner(list, commonDir), gitDir, parent, nil
+		case listed && !dirExists(m):
+			if err := writeRepoMarker(ctx, parent, path); err != nil {
+				return "", "", "", err
+			}
+			return mainOwner(list, commonDir), gitDir, parent, nil
+		}
+	}
+	return "", "", "", fmt.Errorf("refusing to remove %s: not an adhoc worktree (not in <worktree root>/%s or <work tree>/%s)", path, key, WorktreeDir)
+}
+
+// mainOwner is where git commands about the repository's worktrees run:
+// its main work tree, or for a bare repository its git directory.
+func mainOwner(list []wtEntry, commonDir string) string {
+	if list[0].bare {
+		return filepath.Clean(commonDir)
+	}
+	return list[0].path
 }
 
 // removeMissing handles RemoveWorktree of a path that no longer exists
-// (deleted while adhoc was not looking): when the work tree it was under
-// still registers it, the stale registration is removed (git worktree
-// remove of a missing directory deletes nothing else), so the name can be
-// used again. The branch is kept.
-func removeMissing(ctx context.Context, path string) (RemoveResult, error) {
+// (deleted while adhoc was not looking): when its repository still
+// registers it, the stale registration is removed (git worktree remove of
+// a missing directory deletes nothing else), so the name can be used
+// again. The branch is kept. The repository is the work tree above
+// .adhoc/worktrees (v0.6 layout), or the one the RepoMarker of the
+// <root>/<key> directory names (root layout).
+func removeMissing(ctx context.Context, hint, path string) (RemoveResult, error) {
 	res := RemoveResult{Gone: true}
 	parent := filepath.Dir(path)
-	if filepath.Base(parent) != filepath.Base(filepath.FromSlash(WorktreeDir)) ||
-		filepath.Base(filepath.Dir(parent)) != filepath.Base(filepath.Dir(filepath.FromSlash(WorktreeDir))) {
+	var repo, keyDir string
+	switch {
+	case legacyDir(parent):
+		repo = filepath.Dir(filepath.Dir(parent))
+	case repoKeyRE.MatchString(filepath.Base(parent)) && readRepoMarker(parent) != "":
+		repo, keyDir = readRepoMarker(parent), parent
+	case repoKeyRE.MatchString(filepath.Base(parent)) && hint != "":
+		// The whole <root>/<key> directory is gone with its marker: the
+		// caller knows the repository.
+		repo, keyDir = hint, parent
+	case repoKeyRE.MatchString(filepath.Base(parent)):
+		return res, fmt.Errorf("worktree %s: %w (its repository may still list it: run git -C <repository> worktree prune)", path, fs.ErrNotExist)
+	default:
 		return res, fmt.Errorf("worktree %s: %w", path, fs.ErrNotExist)
 	}
-	base := filepath.Dir(filepath.Dir(parent))
-	list, err := worktreeList(ctx, base)
+	list, err := worktreeList(ctx, repo)
 	if err != nil {
-		if errors.Is(err, ErrNotRepo) {
+		if errors.Is(err, ErrNotRepo) || (keyDir != "" && !dirExists(repo)) {
+			removeRepoDirIfEmpty(keyDir)
 			return res, nil // the repository is gone too: nothing registers it
 		}
 		return res, err
@@ -594,14 +668,26 @@ func removeMissing(ctx context.Context, path string) (RemoveResult, error) {
 		if e.locked {
 			return res, fmt.Errorf("worktree %s is gone but locked; unlock it with 'git worktree unlock %s' and remove it again", path, path)
 		}
-		top, err := worktreeBase(ctx, base)
-		if err != nil {
+		owner := ""
+		if keyDir != "" {
+			owner = mainOwner(list, repo)
+		} else if owner, err = worktreeBase(ctx, repo); err != nil {
 			return res, err
 		}
-		_, err = run(ctx, top, opts{timeout: LongTimeout}, "worktree", "remove", e.path)
-		return res, err
+		if _, err := run(ctx, owner, opts{timeout: LongTimeout}, "worktree", "remove", e.path); err != nil {
+			return res, err
+		}
+		removeRepoDirIfEmpty(keyDir)
+		return res, nil
 	}
+	removeRepoDirIfEmpty(keyDir)
 	return res, nil // not registered: nothing left to do
+}
+
+// dirExists reports whether p is an existing directory.
+func dirExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
 }
 
 // DiscardWorktree removes a worktree AddWorktree has just created when
@@ -614,7 +700,7 @@ func DiscardWorktree(ctx context.Context, path, oid string) error {
 	if err != nil {
 		return err
 	}
-	owner, _, err := adhocWorktree(ctx, path)
+	owner, _, keyDir, err := adhocWorktree(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -640,6 +726,7 @@ func DiscardWorktree(ctx context.Context, path, oid string) error {
 	if _, err := run(ctx, owner, opts{timeout: LongTimeout}, "worktree", "remove", path); err != nil {
 		return err
 	}
+	removeRepoDirIfEmpty(keyDir)
 	_, err = run(ctx, owner, opts{}, "update-ref", "-m", "adhoc: drop the branch of a session that did not start",
 		"-d", "refs/heads/"+st.Branch, oid)
 	return err
@@ -1041,11 +1128,11 @@ func resolve(p string) string {
 // registered, its directory exists and it has branch adhoc/<slug>
 // checked out: a caller that crashed between creating a worktree and
 // recording it can adopt it instead of making a second one.
-func FindWorktree(ctx context.Context, repo, slug string) (path, branch string, ok bool, err error) {
+func FindWorktree(ctx context.Context, l Layout, repo, slug string) (path, branch string, ok bool, err error) {
 	if !ValidSlug(slug) {
 		return "", "", false, fmt.Errorf("invalid worktree name %q", slug)
 	}
-	top, err := worktreeBase(ctx, repo)
+	want, err := l.Target(ctx, repo, slug)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -1053,9 +1140,9 @@ func FindWorktree(ctx context.Context, repo, slug string) (path, branch string, 
 	if err != nil {
 		return "", "", false, err
 	}
-	want := filepath.Join(top, filepath.FromSlash(WorktreeDir), slug)
+	real := filepath.Join(resolve(filepath.Dir(want)), slug)
 	for _, e := range list {
-		if e.path != want || e.prunable || e.branch != BranchPrefix+slug {
+		if (e.path != want && e.path != real) || e.prunable || e.branch != BranchPrefix+slug {
 			continue
 		}
 		if st, err := os.Stat(e.path); err == nil && st.IsDir() {

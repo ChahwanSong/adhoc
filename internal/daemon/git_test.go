@@ -636,9 +636,10 @@ func TestPollerRefreshCauses(t *testing.T) {
 }
 
 // TestWorktreeSession creates a worktree session through the daemon: it
-// runs in <repo>/.adhoc/worktrees/<slug> on adhoc/<slug>, keeps the
-// subdirectory it was asked for, shows its branch, and session.kill
-// returns the worktree (left in place).
+// runs in <data dir>/worktrees/<repo>-<hash>/<slug> (the v0.10 default
+// [worktree] root, d.layout) on adhoc/<slug>, keeps the subdirectory it
+// was asked for, shows its branch, and session.kill returns the worktree
+// (left in place). Nothing is created inside the repository.
 func TestWorktreeSession(t *testing.T) {
 	gitEnv(t)
 	e := newEnv(t)
@@ -657,9 +658,15 @@ func TestWorktreeSession(t *testing.T) {
 
 	var res rpc.NewResult
 	e.mustCall(rpc.MethodSessionNew, rpc.NewParams{Name: "Fix bug #12", Cwd: filepath.Join(repo, "pkg"), Worktree: true}, &res)
-	wantWT := filepath.Join(repo, ".adhoc", "worktrees", "Fix-bug-12")
-	if res.Worktree != wantWT || res.Branch != "adhoc/Fix-bug-12" {
+	wantWT, err := gitx.Layout{Root: e.p.WorktreesDir}.Target(context.Background(), repo, "Fix-bug-12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Worktree != wantWT || res.Branch != "adhoc/Fix-bug-12" || !strings.HasPrefix(wantWT, e.p.WorktreesDir+"/repo-") {
 		t.Fatalf("NewResult = %+v, want %s on adhoc/Fix-bug-12", res, wantWT)
+	}
+	if _, err := os.Lstat(filepath.Join(repo, ".adhoc")); err == nil {
+		t.Error(".adhoc created inside the repository")
 	}
 	e.waitReady(res.ID)
 	s := e.waitState("worktree badge", 5*time.Second, func(s rpc.Snapshot) bool {

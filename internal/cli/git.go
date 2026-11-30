@@ -186,7 +186,7 @@ func (a *app) gitViewOptions(p paths.Paths, cfg config.Config, verb, ref, remote
 		return o
 	}
 	o.Title, o.Dir = v.Name, v.Cwd
-	o.RemoteFor = cfg.Git.RemoteFor
+	o.RemoteFor = gitRemoteFor(cfg.Git)
 	o.Refresh = func(cwd, repo string) { gitRefresh(p, cwd, repo) }
 	o.LookTools()
 	// The suggestion runs claude like a session would: the allowlisted
@@ -352,6 +352,21 @@ func (a *app) gitCommit(p paths.Paths, v rpc.SessionView, msg string, all, yes b
 	return nil
 }
 
+// gitRemoteFor is the [git] remote(s) lookup for a work tree top: a
+// [git] remotes entry for the repository also covers its worktrees
+// outside it (v0.10 [worktree] root), found through the main worktree.
+func gitRemoteFor(g config.GitConfig) func(root string) string {
+	return func(root string) string {
+		ctx, cancel := context.WithTimeout(context.Background(), gitReadTimeout)
+		defer cancel()
+		main, err := gitx.MainWorktree(ctx, root)
+		if err != nil {
+			main = ""
+		}
+		return g.RemoteForAny(root, main)
+	}
+}
+
 // gitPush pushes the session's branch to the remote gitx.ResolvePush picks
 // (--remote, the branch's own configuration, [git] remote, the only
 // remote, origin).
@@ -362,7 +377,7 @@ func (a *app) gitPush(p paths.Paths, cfg config.Config, v rpc.SessionView, remot
 	if err != nil {
 		return err
 	}
-	t, err := gitx.ResolvePush(ctx, v.Cwd, remote, cfg.Git.RemoteFor(root))
+	t, err := gitx.ResolvePush(ctx, v.Cwd, remote, gitRemoteFor(cfg.Git)(root))
 	if err != nil {
 		return err
 	}

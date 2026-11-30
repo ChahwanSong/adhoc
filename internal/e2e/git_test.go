@@ -17,8 +17,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ChahwanSong/adhoc/internal/gitx"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 )
+
+// wtPath is where adhoc puts repo's worktree slug under the default
+// [worktree] root (v0.10): <ADHOC_HOME>/data/worktrees/<repo>-<hash>/<slug>.
+// Call it once the root exists (after the first worktree session), as the
+// daemon resolves symlinks in it.
+func wtPath(h *Harness, repo, slug string) string {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	p, err := gitx.Layout{Root: filepath.Join(h.AdhocHome, "data", "worktrees")}.Target(ctx, repo, slug)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return p
+}
 
 // gitIdentity gives the harness HOME a git identity, so commits made by
 // adhoc (the popup) and by the tests work without the user's config.
@@ -148,16 +164,29 @@ func TestGitPopupOpens(t *testing.T) {
 }
 
 // TestWorktreeSession: `adhoc new --worktree` runs the session in
-// <repo>/.adhoc/worktrees/<slug> on adhoc/<slug>; the base checkout is
-// untouched and the badge shows the worktree's branch.
+// <ADHOC_HOME>/data/worktrees/<repo>-<hash>/<slug> (the v0.10 default
+// [worktree] root) on adhoc/<slug>; the base checkout is untouched (no
+// .adhoc in it, so `git clean -ffdx` there cannot reach the worktree)
+// and the badge shows the worktree's branch.
 func TestWorktreeSession(t *testing.T) {
 	h := New(t)
 	gitIdentity(h)
 	repo := newGitRepo(h, "wtrepo")
 	id := newSessionIn(h, "wt one", repo, "--worktree")
-	wt := filepath.Join(repo, ".adhoc", "worktrees", "wt-one")
+	wt := wtPath(h, repo, "wt-one")
 	if !exists(wt) {
 		t.Fatalf("worktree %s missing", wt)
+	}
+	if exists(filepath.Join(repo, ".adhoc")) {
+		t.Error(".adhoc created inside the repository")
+	}
+	h.writeFile(filepath.Join(wt, "draft.txt"), "uncommitted\n")
+	gitH(h, repo, "clean", "-ffdx")
+	if !exists(filepath.Join(wt, "draft.txt")) {
+		t.Fatal("git clean -ffdx in the base checkout deleted the worktree's work")
+	}
+	if err := os.Remove(filepath.Join(wt, "draft.txt")); err != nil {
+		t.Fatal(err)
 	}
 	if got := gitH(h, wt, "branch", "--show-current"); got != "adhoc/wt-one" {
 		t.Errorf("worktree branch %q", got)
@@ -187,6 +216,35 @@ func TestWorktreeSession(t *testing.T) {
 	}
 }
 
+// TestWorktreeSessionRepoLayout: with [worktree] root = "repo" the v0.6
+// layout <repo>/.adhoc/worktrees/<slug> is kept, and such a worktree is
+// still removed by the kill flow.
+func TestWorktreeSessionRepoLayout(t *testing.T) {
+	h := New(t, WithConfig("[worktree]\nroot = \"repo\"\n"))
+	gitIdentity(h)
+	repo := newGitRepo(h, "inrepo")
+	id := newSessionIn(h, "legacy", repo, "--worktree")
+	real, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(real, ".adhoc", "worktrees", "legacy")
+	v := h.WaitSession(id, 10*time.Second, func(v rpc.SessionView) bool { return v.Worktree != "" })
+	if v.Worktree != wt || !exists(wt) {
+		t.Fatalf("worktree %q, want %s", v.Worktree, wt)
+	}
+	if exists(filepath.Join(h.AdhocHome, "data", "worktrees")) {
+		t.Error("the default root was used with root = \"repo\"")
+	}
+	if st := gitH(h, repo, "status", "--porcelain"); st != "" {
+		t.Errorf("base checkout dirty (info/exclude?): %q", st)
+	}
+	h.MustCLI("kill", id, "--yes", "--worktree", "remove")
+	if exists(wt) {
+		t.Error("legacy worktree not removed")
+	}
+}
+
 // TestKillWorktreeSessionSafety: removing a worktree with work in it is
 // refused with the reason (the session is stopped, the worktree kept);
 // the kill popup then deletes it only after "delete" is typed; a clean
@@ -198,7 +256,7 @@ func TestKillWorktreeSessionSafety(t *testing.T) {
 
 	// CLI: a clean worktree is removed, a dirty one refused.
 	clean := newSessionIn(h, "clean", repo, "--worktree")
-	cleanWT := filepath.Join(repo, ".adhoc", "worktrees", "clean")
+	cleanWT := wtPath(h, repo, "clean")
 	h.MustCLI("kill", clean, "--yes", "--worktree", "remove")
 	if exists(cleanWT) {
 		t.Error("clean worktree not removed")
@@ -208,7 +266,7 @@ func TestKillWorktreeSessionSafety(t *testing.T) {
 	}
 
 	dirty := newSessionIn(h, "dirty", repo, "--worktree")
-	dirtyWT := filepath.Join(repo, ".adhoc", "worktrees", "dirty")
+	dirtyWT := wtPath(h, repo, "dirty")
 	h.writeFile(filepath.Join(dirtyWT, "notes.md"), "keep me\n")
 	_, err := h.CLI("kill", dirty, "--yes", "--worktree", "remove")
 	if err == nil || !strings.Contains(err.Error(), "1 untracked") || !strings.Contains(err.Error(), "worktree kept") {
@@ -221,7 +279,7 @@ func TestKillWorktreeSessionSafety(t *testing.T) {
 
 	// The sidebar's kill popup: r refuses with the report, "delete" forces.
 	ui := newSessionIn(h, "ui", repo, "--worktree")
-	uiWT := filepath.Join(repo, ".adhoc", "worktrees", "ui")
+	uiWT := wtPath(h, repo, "ui")
 	gitH(h, uiWT, "commit", "-q", "--allow-empty", "-m", "worktree work")
 	focusSidebar(h, "M-s", "ui")
 	waitSelected(h, "ui", "ui")
@@ -259,7 +317,7 @@ func TestKillSharedWorktreeKept(t *testing.T) {
 	gitIdentity(h)
 	repo := newGitRepo(h, "shared")
 	owner := newSessionIn(h, "owner", repo, "--worktree")
-	wt := filepath.Join(repo, ".adhoc", "worktrees", "owner")
+	wt := wtPath(h, repo, "owner")
 	guest := newSessionIn(h, "guest", wt)
 	_, err := h.CLI("kill", owner, "--yes", "--worktree", "remove")
 	if err == nil || !strings.Contains(err.Error(), "also used by session guest") || !exists(wt) {
@@ -297,7 +355,7 @@ func TestKillWaitsForWriters(t *testing.T) {
 	gitIdentity(h)
 	repo := newGitRepo(h, "writing")
 	id := newSessionIn(h, "writer", repo, "--worktree")
-	wt := filepath.Join(repo, ".adhoc", "worktrees", "writer")
+	wt := wtPath(h, repo, "writer")
 	start := time.Now()
 	_, err := h.CLI("kill", id, "--yes", "--worktree", "remove")
 	if err == nil || !strings.Contains(err.Error(), "untracked: result.txt") {

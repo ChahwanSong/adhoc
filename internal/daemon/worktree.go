@@ -1,9 +1,12 @@
 package daemon
 
 // This file holds worktree sessions (spec §6.11, plan v0.6 Task 4): a
-// session.new with Worktree first creates <repo>/.adhoc/worktrees/<slug>
-// on branch adhoc/<slug> (gitx.AddWorktree, outside d.mu: a checkout can
-// take a while) and then starts the session inside it. The daemon never
+// session.new with Worktree first creates <root>/<repo key>/<slug> (v0.10
+// [worktree] root, d.layout; <repo>/.adhoc/worktrees/<slug> with root =
+// "repo") on branch adhoc/<slug> (gitx.AddWorktree, outside d.mu: a
+// checkout can take a while) and then starts the session inside it.
+// Worktree sessions recorded before v0.10 keep their in-repository
+// worktree. The daemon never
 // removes a worktree a session ran in: session.kill returns it
 // (rpc.KillResult, with the other sessions still working inside it) and
 // the client removes it, safely or forced, as the user chose;
@@ -52,6 +55,7 @@ func (d *Daemon) newSessionRPC(ctx context.Context, p rpc.NewParams) (any, error
 		if name := strings.TrimSpace(p.Name); cerr == nil && name != "" && d.nameTaken(name, nil) {
 			cerr = d.errNameTaken(name)
 		}
+		layout := d.layout()
 		d.mu.Unlock()
 		if !ready {
 			return nil, errors.New("daemon is not running")
@@ -60,7 +64,7 @@ func (d *Daemon) newSessionRPC(ctx context.Context, p rpc.NewParams) (any, error
 			return nil, cerr
 		}
 		var err error
-		if wt, err = d.addWorktree(ctx, &p); err != nil {
+		if wt, err = d.addWorktree(ctx, layout, &p); err != nil {
 			return nil, err
 		}
 		d.log.Printf("worktree %s (branch %s) created for session %q", wt.path, wt.branch, p.Name)
@@ -74,6 +78,12 @@ func (d *Daemon) newSessionRPC(ctx context.Context, p rpc.NewParams) (any, error
 		}
 	}
 	return res, err
+}
+
+// layout is where new session worktrees go: [worktree] root, by default
+// paths.WorktreesDir (d.mu held: daemon.reload may change it).
+func (d *Daemon) layout() gitx.Layout {
+	return gitx.ResolveLayout(d.cfg.Worktree.Root, d.p.WorktreesDir)
 }
 
 // othersIn names the sessions other than s that work inside the worktree
@@ -116,7 +126,7 @@ func within(p, dir string) bool {
 // A claude.json trusting the source directory makes p.Trust true: the
 // worktree is a new git root claude has never been told to trust, but it
 // is a checkout of that same repository.
-func (d *Daemon) addWorktree(ctx context.Context, p *rpc.NewParams) (*newWorktree, error) {
+func (d *Daemon) addWorktree(ctx context.Context, layout gitx.Layout, p *rpc.NewParams) (*newWorktree, error) {
 	cwd := strings.TrimSpace(p.Cwd)
 	if cwd == "" {
 		cwd = d.p.Home
@@ -154,7 +164,7 @@ func (d *Daemon) addWorktree(ctx context.Context, p *rpc.NewParams) (*newWorktre
 		}
 		return nil, err
 	}
-	path, branch, err := gitx.AddWorktree(ctx, cwd, slug, strings.TrimSpace(p.Base))
+	path, branch, err := gitx.AddWorktree(ctx, layout, cwd, slug, strings.TrimSpace(p.Base))
 	if err != nil {
 		return nil, err
 	}

@@ -358,6 +358,94 @@ func TestFlowRunForwardsUpdates(t *testing.T) {
 	}
 }
 
+func TestFlowNewAllowClaudeConfig(t *testing.T) {
+	ta := newTestApp(t)
+	work := t.TempDir()
+	ctx := context.Background()
+	if code := ta.exec("flow", "new", "settings.json에 훅을 추가해", "--cwd", work, "--allow-claude-config"); code != 0 {
+		t.Fatalf("exit %d: %s", code, ta.errb)
+	}
+	st := ta.flowStore(t)
+	flows, err := st.ListFlows(ctx)
+	if err != nil || len(flows) != 1 {
+		t.Fatalf("flows = %v, %v", flows, err)
+	}
+	id := flows[0].ID
+	if o, _ := flow.ParseOptions(flows[0].OptionsJSON); !o.AllowClaudeConfig {
+		t.Errorf("options = %s, want allowClaudeConfig", flows[0].OptionsJSON)
+	}
+	if code := ta.exec("flow", "show", id); code != 0 || !strings.Contains(ta.out.String(), "claude config: allowed (--allow-claude-config)") {
+		t.Errorf("show: exit %d\n%s", code, ta.out)
+	}
+	// A resume (one that rewrites the options for a new budget too)
+	// keeps the opt-in.
+	st.SetFlowState(ctx, id, flow.FlowFailed, "x")
+	if code := ta.exec("flow", "resume", id, "--budget-usd", "5"); code != 0 {
+		t.Fatalf("resume: exit %d %s", code, ta.errb)
+	}
+	f, _ := st.GetFlow(ctx, id)
+	if o, _ := flow.ParseOptions(f.OptionsJSON); !o.AllowClaudeConfig || o.BudgetUSD != 5 {
+		t.Errorf("options after resume = %s", f.OptionsJSON)
+	}
+	// Without the flag nothing is allowed, and show says nothing.
+	if code := ta.exec("flow", "new", "x", "--cwd", work); code != 0 {
+		t.Fatalf("exit %d: %s", code, ta.errb)
+	}
+	flows, _ = st.ListFlows(ctx)
+	for _, f := range flows {
+		if f.ID == id {
+			continue
+		}
+		if o, _ := flow.ParseOptions(f.OptionsJSON); o.AllowClaudeConfig {
+			t.Errorf("flow new without the flag: options %s", f.OptionsJSON)
+		}
+		if code := ta.exec("flow", "show", f.ID); code != 0 || strings.Contains(ta.out.String(), "claude config") {
+			t.Errorf("show without the flag: exit %d\n%s", code, ta.out)
+		}
+	}
+	if !strings.Contains(helpText, "[--allow-claude-config]") {
+		t.Error("help text lacks --allow-claude-config")
+	}
+	// flow resume --allow-claude-config turns the opt-in on for a flow
+	// created without it (after a refusal the user reviewed).
+	var other string
+	for _, f := range flows {
+		if f.ID != id {
+			other = f.ID
+		}
+	}
+	st.SetFlowState(ctx, other, flow.FlowFailed, "x")
+	if code := ta.exec("flow", "resume", other, "--allow-claude-config"); code != 0 {
+		t.Fatalf("resume --allow-claude-config: exit %d %s", code, ta.errb)
+	}
+	if f, _ := st.GetFlow(ctx, other); !strings.Contains(f.OptionsJSON, `"allowClaudeConfig":true`) {
+		t.Errorf("options after resume --allow-claude-config = %s", f.OptionsJSON)
+	}
+}
+
+// TestSubcommandHelp: -h/--help on a subcommand prints its usage and
+// flags on stdout and exits 0.
+func TestSubcommandHelp(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"flow", "new", "--help"}, []string{"adhoc flow new", "-allow-claude-config"}},
+		{[]string{"flow", "resume", "-h"}, []string{"adhoc flow resume <id>", "-allow-claude-config", "-budget-usd"}},
+		{[]string{"new", "--help"}, []string{"adhoc new", "flags:"}},
+	} {
+		ta := newTestApp(t)
+		if code := ta.exec(c.args...); code != 0 {
+			t.Errorf("%q: exit %d (%s)", c.args, code, ta.errb)
+		}
+		for _, w := range c.want {
+			if !strings.Contains(ta.out.String(), w) {
+				t.Errorf("%q: output lacks %q:\n%s", c.args, w, ta.out)
+			}
+		}
+	}
+}
+
 func TestShortAge(t *testing.T) {
 	for d, want := range map[string]string{"30s": "30s", "5m": "5m", "3h": "3h", "72h": "3d"} {
 		dur, _ := time.ParseDuration(d)

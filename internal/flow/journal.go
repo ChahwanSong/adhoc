@@ -116,6 +116,9 @@ func TaskDetail(t *store.FlowTask) string {
 		}
 		return "denied " + strings.Join(parts, "; ")
 	case o.Note != "":
+		if short, ok := claudeConfigShort(o.Note, t.FlowID); ok {
+			return short
+		}
 		return o.Note
 	case o.Review != nil && !o.Review.Passed():
 		return "review: " + strings.Join(o.Review.Issues, "; ")
@@ -178,10 +181,13 @@ func (j *Journal) Resume(ctx context.Context, id string) (*store.Flow, error) {
 }
 
 // BudgetChange replaces a flow's budget ceilings on resume: a nil field
-// keeps the ceiling, 0 removes it.
+// keeps the ceiling, 0 removes it. AllowClaudeConfig turns
+// Options.AllowClaudeConfig on (`flow resume --allow-claude-config`, after
+// a refusal the user reviewed); it is stored with the flow's options.
 type BudgetChange struct {
-	USD    *float64
-	Tokens *int64
+	USD               *float64
+	Tokens            *int64
+	AllowClaudeConfig bool
 }
 
 // ErrBudgetExhausted: the flow has spent its budget; it needs a higher
@@ -218,12 +224,15 @@ func (j *Journal) ResumeWith(ctx context.Context, id string, b BudgetChange) (*s
 		if b.Tokens != nil {
 			opts.BudgetTokens = *b.Tokens
 		}
+		if b.AllowClaudeConfig {
+			opts.AllowClaudeConfig = true
+		}
 		spend := DecodeSpend(f.SpendJSON)
 		if why := BudgetReached(opts, spend, 0, 0); why != "" {
 			return fmt.Errorf("%w: flow %s %s; raise it, e.g. adhoc flow resume %s --budget-usd N or --budget-tokens N (0 removes a ceiling)",
 				ErrBudgetExhausted, id, why, id)
 		}
-		if b.USD != nil || b.Tokens != nil {
+		if b.USD != nil || b.Tokens != nil || b.AllowClaudeConfig {
 			if err := j.Store.SetFlowOptions(ctx, id, opts.JSON()); err != nil {
 				return err
 			}
@@ -245,7 +254,9 @@ func (j *Journal) ResumeWith(ctx context.Context, id string, b BudgetChange) (*s
 			switch t.State {
 			case TaskFailed:
 				o, _ := DecodeOutcome(t.ResultJSON)
-				if t.Kind == KindWrite && o.Stage == OutcomeWorked && o.Result.OK {
+				if t.Kind == KindWrite && (o.Stage == OutcomeWorked || o.Stage == OutcomeGated) && o.Result.OK {
+					// Its work is done: integrate it again, or (gated)
+					// commit it again, without a new worker run.
 					t.State = TaskRunning
 					o.Note = ""
 				} else {
@@ -570,7 +581,9 @@ func (j *Journal) PromoteTarget(ctx context.Context, flowID, taskID string) (Pro
 	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) && t.Kind != KindWrite && dir == SnapshotDir(f, t.ID) {
 		// A read task's snapshot goes when the flow is done: made again
 		// (same path, so the session resumes) at the flow branch's tip.
-		if _, _, err := gitx.AddSnapshot(ctx, f.Worktree, snapshotSlug(f.ID, t.ID), f.Branch, false); err != nil {
+		// Same layout as the flow worktree, which SnapshotDir is next to.
+		l, _ := gitx.LayoutOf(f.Worktree)
+		if _, _, err := gitx.AddSnapshot(ctx, l, f.Worktree, snapshotSlug(f.ID, t.ID), f.Branch, false); err != nil {
 			return Promotion{}, fmt.Errorf("the snapshot task %s's worker ran in (%s) is gone and cannot be made again: %w", taskID, dir, err)
 		}
 	}

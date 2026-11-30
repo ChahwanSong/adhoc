@@ -82,7 +82,7 @@ type Options struct {
 	// origin; see gitx.ResolvePush).
 	Remote string
 	// RemoteFor is the configured push remote for a work tree (config
-	// [git] remote); nil = none.
+	// [git] remote); nil = none. It runs off the UI goroutine.
 	RemoteFor func(repo string) string
 	// Refresh tells the daemon the repository changed (git.refresh), so
 	// the session badges update at once instead of on the next poll; nil
@@ -974,11 +974,13 @@ func (m *model) startPush() tea.Cmd {
 		return nil
 	}
 	m.mode, m.busy = modeBusy, "finding the push remote…"
-	dir, explicit, fallback := m.o.Dir, m.o.Remote, ""
-	if m.o.RemoteFor != nil {
-		fallback = m.o.RemoteFor(m.d.status.Repo)
-	}
+	dir, explicit, repo, remoteFor := m.o.Dir, m.o.Remote, m.d.status.Repo, m.o.RemoteFor
 	return func() tea.Msg {
+		fallback := ""
+		if remoteFor != nil {
+			// Off the UI goroutine: it may ask git for the main worktree.
+			fallback = remoteFor(repo)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 		defer cancel()
 		t, err := gitx.ResolvePush(ctx, dir, explicit, fallback)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,7 +35,9 @@ type guardPayload struct {
 	ToolName      string `json:"tool_name"`
 	Cwd           string `json:"cwd"`
 	ToolInput     struct {
-		Command string `json:"command"`
+		Command      string `json:"command"`
+		FilePath     string `json:"file_path"`
+		NotebookPath string `json:"notebook_path"`
 	} `json:"tool_input"`
 }
 
@@ -55,6 +58,23 @@ func guardUnreadable(unattended bool) remote.Decision {
 // 2026-11-29); those arrive as a Bash call, Monitor is accepted in case a
 // future version sends its own name.
 var guardTools = map[string]bool{"Bash": true, "Monitor": true}
+
+// guardFileTools are the file tools whose target the guard checks against
+// its own input files (plan v0.10 Task 2): tool_input.file_path, or
+// notebook_path for NotebookEdit. plugin.GuardFileMatcher registers the
+// hook for them.
+var guardFileTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true}
+
+// guardUnreadableProtected is the decision when the payload cannot be read
+// but names a file the guard reads: fail closed.
+func guardUnreadableProtected(unattended bool, shown string) remote.Decision {
+	d := remote.Decision{Action: remote.ActionAsk, Pattern: "unreadable hook input",
+		Reason: "adhoc guard: could not read the tool input (malformed hook input) and it mentions " + shown + ", which controls the remote guard."}
+	if unattended {
+		d.Action = remote.ActionDeny
+	}
+	return d
+}
 
 // guardDecisionOutput is the PreToolUse decision JSON (Claude Code hooks
 // reference, "PreToolUse decision control", checked 2026-11-29): for
@@ -94,34 +114,47 @@ func Unattended(getenv func(string) string) bool {
 }
 
 // runGuard is `adhoc hook PreToolUse guard`: it checks the Bash command of
-// the payload with remote.Check and prints the decision JSON for "ask" and
-// "deny". For "allow" (the guard has no objection) it prints nothing, so
-// Claude Code's normal permission flow, the user's rules and prompts,
-// still applies: the guard can only add a prompt or a denial, never
-// approve. It never contacts the daemon (the async PreToolUse hook reports
-// status); it reads the hosts cache and the [guard] config
-// (loadGuardInputs).
+// the payload with remote.CheckWith, or the target of a file tool (Edit,
+// Write, MultiEdit, NotebookEdit) with remote.CheckFileWrite, and prints
+// the decision JSON for "ask" and "deny". For "allow" (the guard has no
+// objection) it prints nothing, so Claude Code's normal permission flow,
+// the user's rules and prompts, still applies: the guard can only add a
+// prompt or a denial, never approve. It never contacts the daemon (the
+// async PreToolUse hook reports status); it reads the hosts cache and the
+// [guard] config (loadGuardInputs).
 func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now time.Time) {
-	var pl guardPayload
-	if json.Unmarshal(bytes.TrimSpace(data), &pl) != nil {
-		// A payload the guard cannot read (wrong types, truncated at
-		// maxStdin) must not wave a remote command through.
-		if remote.MentionsRemoteTool(string(data)) {
-			WriteGuardDecision(stdout, guardUnreadable(Unattended(getenv)))
-		}
-		return
-	}
-	if pl.HookEventName != "" && pl.HookEventName != PreToolUse {
-		return
-	}
-	cmd := pl.ToolInput.Command
-	if !guardTools[pl.ToolName] || strings.TrimSpace(cmd) == "" {
-		return
-	}
 	unattended := Unattended(getenv)
-	// Read the check and timeout once, here: the goroutine below may
+	var pl guardPayload
+	parseErr := json.Unmarshal(bytes.TrimSpace(data), &pl)
+	var cmd, file string
+	switch {
+	case parseErr != nil:
+		// A payload the guard cannot read (wrong types, truncated at
+		// maxStdin) must not wave a remote command through, nor a change
+		// to one of the guard's own files (checked below).
+		if remote.MentionsRemoteTool(string(data)) {
+			WriteGuardDecision(stdout, guardUnreadable(unattended))
+			return
+		}
+	case pl.HookEventName != "" && pl.HookEventName != PreToolUse:
+		return
+	case guardTools[pl.ToolName]:
+		if cmd = pl.ToolInput.Command; strings.TrimSpace(cmd) == "" {
+			return
+		}
+	case guardFileTools[pl.ToolName]:
+		if file = pl.ToolInput.FilePath; file == "" {
+			file = pl.ToolInput.NotebookPath
+		}
+		if file == "" {
+			return
+		}
+	default:
+		return
+	}
+	// Read the checks and timeout once, here: the goroutine below may
 	// outlive this call (a hung check), so it must not read them later.
-	check, timeout := guardCheck, guardTimeout
+	check, fileCheck, timeout := guardCheck, fileGuardCheck, guardTimeout
 	done := make(chan remote.Decision, 1)
 	go func() {
 		defer func() {
@@ -129,17 +162,34 @@ func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now tim
 				done <- guardTimedOut(unattended, "failed")
 			}
 		}()
-		var (
-			hosts []remote.Host
-			guard config.Guard
-		)
+		var in guardInputs
 		// Without paths (no HOME) the guard still runs with no inventory:
 		// dangerous patterns apply to every remote target, no host is
-		// critical.
+		// critical, no file is protected.
 		if p, err := paths.Resolve(getenv); err == nil {
-			hosts, guard = safeGuardInputs(p, getenv, now)
+			in = safeGuardInputs(p, getenv, now)
 		}
-		done <- check(cmd, hosts, remote.CheckOptions{Unattended: unattended, Config: guard, Cwd: pl.Cwd, Flow: getenv(EnvFlow) != ""})
+		switch {
+		case parseErr != nil:
+			d := remote.Decision{Action: remote.ActionAllow}
+			if shown, ok := in.protected.MentionedIn(string(data)); ok {
+				d = guardUnreadableProtected(unattended, shown)
+			}
+			done <- d
+		case file != "":
+			if getenv(EnvFlow) != "" {
+				// A flow worker may not write Claude config or git
+				// internals outside the commit the flow gates.
+				if d := remote.CheckFlowFileWrite(file, pl.Cwd); d.Action != remote.ActionAllow {
+					done <- d
+					return
+				}
+			}
+			done <- fileCheck(file, pl.Cwd, in.protected, unattended)
+		default:
+			done <- check(cmd, in.hosts, remote.CheckOptions{Unattended: unattended, Config: in.guard, Cwd: pl.Cwd,
+				Flow: getenv(EnvFlow) != "", Protected: in.protected})
+		}
 	}()
 	// The check bounds its own work; this is the backstop for anything
 	// else (a hung file system under the inventory or a script file):
@@ -158,12 +208,16 @@ func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now tim
 // guardCheck is the check runGuard runs (a variable for tests).
 var guardCheck = remote.CheckWith
 
+// fileGuardCheck is the file-tool check runGuard runs (a variable for
+// tests).
+var fileGuardCheck = remote.CheckFileWrite
+
 // guardTimeout is how long runGuard waits for the check: well inside the
 // hook's 5 s timeout (plugin hooks.json), process start included.
 var guardTimeout = 3 * time.Second
 
 // guardTimedOut is the decision when the check did not produce one: ask
-// (deny unattended), since the command was not checked.
+// (deny unattended), since the command (or file change) was not checked.
 func guardTimedOut(unattended bool, what string) remote.Decision {
 	d := remote.Decision{Action: remote.ActionAsk, Pattern: "guard timeout",
 		Reason: "adhoc guard: the check of this command " + what + " in time, so it was not checked; confirm it yourself."}
@@ -174,13 +228,22 @@ func guardTimedOut(unattended bool, what string) remote.Decision {
 	return d
 }
 
+// guardInputs are what the guard checks against: the inventory, the
+// [guard] config and the files the guard reads (protected from writes).
+type guardInputs struct {
+	hosts     []remote.Host
+	guard     config.Guard
+	protected *remote.ProtectedFiles
+}
+
 // safeGuardInputs is loadGuardInputs that survives a panic (a bug in
 // TOML or cache parsing): the guard then runs with no inventory and the
-// built-in rules instead of the hook dying silently.
-func safeGuardInputs(p paths.Paths, getenv func(string) string, now time.Time) (hosts []remote.Host, guard config.Guard) {
+// built-in rules instead of the hook dying silently; the guard's input
+// files stay protected.
+func safeGuardInputs(p paths.Paths, getenv func(string) string, now time.Time) (in guardInputs) {
 	defer func() {
 		if recover() != nil {
-			hosts, guard = nil, config.Guard{}
+			in = guardInputs{protected: remote.ProtectedFor(p, getenv, "", "", nil, nil)}
 		}
 	}()
 	return loadGuardInputs(p, getenv, now)
@@ -210,27 +273,33 @@ func WriteGuardDecision(w io.Writer, d remote.Decision) {
 }
 
 // guardCacheTTL bounds how long the hosts cache counts as fresh when its
-// source files look unchanged: files an ssh `Include` pulls in are not
-// checked, so an edit there is seen within this time.
+// source files look unchanged.
 const guardCacheTTL = time.Minute
 
-// loadGuardInputs returns the inventory and [guard] config for the guard.
+// loadGuardInputs returns the inventory, [guard] config and protected
+// files for the guard.
 //
 // The inventory comes from <StateDir>/hosts-cache.json (written by the
-// daemon, remote.WriteHostsCache) while it is fresh: written less than
-// guardCacheTTL ago and after the last change of the ssh config and
-// hosts.toml (two stats). Otherwise it is loaded from those files and
-// written back as the new cache. When that load fails (a malformed
+// daemon, remote.WriteInventoryCache) while it is fresh: written less than
+// guardCacheTTL ago and after the last change of every source file (the
+// ssh config, the files it Includes, hosts.toml) and of the directories
+// its Include patterns look in. Otherwise it is loaded from those files
+// and written back as the new cache. When that load fails (a malformed
 // hosts.toml) the stale cache is kept, since an empty inventory would
 // forget which hosts are critical; with no cache either, the guard runs
 // with no hosts (dangerous patterns still apply to every remote target).
 //
+// The protected files are config.toml, the inventory's sources (from the
+// cache, so the ssh config is not parsed per command; a cache written
+// before v0.10 has none, and then the ssh config is parsed for its
+// Includes), the hosts cache and the plugin directory.
+//
 // The [guard] section is read from the config file on every run (one
 // small TOML file); a missing or malformed file gives the built-in rules.
-func loadGuardInputs(p paths.Paths, getenv func(string) string, now time.Time) ([]remote.Host, config.Guard) {
-	var guard config.Guard
+func loadGuardInputs(p paths.Paths, getenv func(string) string, now time.Time) guardInputs {
+	var in guardInputs
 	if cfg, err := config.Load(p.ConfigFile); err == nil {
-		guard = cfg.Guard
+		in.guard = cfg.Guard
 		remote.ConfigureVendors(cfg.Remote.Vendors)
 	}
 
@@ -239,24 +308,52 @@ func loadGuardInputs(p paths.Paths, getenv func(string) string, now time.Time) (
 	haveCache := cerr == nil
 	sshConfig, hostsTOML, err := remote.InventoryPaths(p, getenv)
 	if err != nil {
+		in.protected = remote.ProtectedFor(p, getenv, "", "", cache.Sources, cache.Globs)
 		if haveCache {
-			return cache.Hosts, guard
+			in.hosts = cache.Hosts
 		}
-		return nil, guard
+		return in
 	}
-	if haveCache && cacheFresh(cache.Written, now, sshConfig, hostsTOML) {
-		return cache.Hosts, guard
+	protect := func(sources, globs []string) *remote.ProtectedFiles {
+		if sources == nil {
+			set, _ := remote.GuardInputFiles(p, getenv)
+			return set
+		}
+		return remote.ProtectedFor(p, getenv, sshConfig, hostsTOML, sources, globs)
+	}
+	if haveCache && cacheFresh(cache.Written, now, cacheSources(sshConfig, hostsTOML, cache)...) {
+		in.hosts, in.protected = cache.Hosts, protect(cache.Sources, cache.Globs)
+		return in
 	}
 	inv, err := remote.Load(sshConfig, hostsTOML)
 	if err != nil {
+		in.protected = protect(nil, nil)
 		if haveCache {
-			return cache.Hosts, guard
+			in.hosts = cache.Hosts
 		}
-		return nil, guard
+		return in
 	}
 	// Stamped with the load's start: an edit made while loading is newer.
-	_ = remote.WriteHostsCacheAt(cachePath, inv.Hosts, now)
-	return inv.Hosts, guard
+	_ = remote.WriteInventoryCache(cachePath, inv, now)
+	in.hosts, in.protected = inv.Hosts, protect(inv.Files, inv.Globs)
+	return in
+}
+
+// maxCacheSources bounds how many source files cacheFresh stats (an ssh
+// config can Include a large directory); past it the cache counts as
+// stale and the files are read.
+const maxCacheSources = 64
+
+// cacheSources are the files and directories whose change makes the cache
+// stale: the top-level sources, every cached source file, and the
+// directory of every Include pattern (a new matching file changes it).
+func cacheSources(sshConfig, hostsTOML string, c remote.HostsCache) []string {
+	out := []string{sshConfig, hostsTOML}
+	out = append(out, c.Sources...)
+	for _, g := range c.Globs {
+		out = append(out, filepath.Dir(g))
+	}
+	return out
 }
 
 // cacheFresh reports whether a cache written at written can be used at
@@ -264,7 +361,7 @@ func loadGuardInputs(p paths.Paths, getenv func(string) string, now time.Time) (
 // every existing source file.
 func cacheFresh(written, now time.Time, sources ...string) bool {
 	age := now.Sub(written)
-	if age < -time.Second || age >= guardCacheTTL {
+	if age < -time.Second || age >= guardCacheTTL || len(sources) > maxCacheSources {
 		return false
 	}
 	for _, f := range sources {

@@ -527,7 +527,7 @@ func TestRequirePlugin(t *testing.T) {
 func TestAdoptLeftoverWorktree(t *testing.T) {
 	h := newHarness(t)
 	h.fake.setPlan(t, 0, Plan{Tasks: []Task{ptask("w1", "implementer", KindWrite, "FAKE work write a.txt A", nil, "a.txt")}})
-	path, branch, err := gitx.AddWorktree(context.Background(), h.repo, "flow-ad", "")
+	path, branch, err := gitx.AddWorktree(context.Background(), gitx.Layout{}, h.repo, "flow-ad", "")
 	if err != nil {
 		t.Fatal(err)
 	}

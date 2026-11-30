@@ -186,7 +186,7 @@ func TestNewFormTrustNamesWorktree(t *testing.T) {
 	m.focus(fieldWorktree)
 	m.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	drive(t, m, "enter")
-	if v := formView(m); m.step != stepTrust || !strings.Contains(v, "new worktree .adhoc/worktrees/feat") {
+	if v := formView(m); m.step != stepTrust || !strings.Contains(v, "new worktree:\n") || !strings.Contains(v, ".adhoc/worktrees/feat)") {
 		t.Errorf("trust view (step %d):\n%s", m.step, v)
 	}
 }

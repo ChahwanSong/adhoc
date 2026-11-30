@@ -15,6 +15,10 @@ package daemon
 //   - all: every session is relaunched (interrupted ones with the prompt).
 //   - none: every session becomes Suspended.
 //
+// A session the user (or limits.suspend_idle_after) suspended (v0.10,
+// suspend.go: the kvSuspendedPrefix marker) stays Suspended under every
+// policy, also as the last shown session, and on a live server too.
+//
 // Launches run in order (the last shown session first, then interrupted
 // ones, then the rest in sidebar order), claude.stagger_restore_seconds
 // apart, from restore, which Run starts once startup is done. A session
@@ -178,6 +182,13 @@ func (d *Daemon) planRestore(ctx context.Context) {
 	var todo []*session
 	for _, s := range d.sessions {
 		if s.rec.DesiredState != store.DesiredRunning {
+			continue
+		}
+		if d.suspendMarked(ctx, s) {
+			// Suspended on purpose (suspend.go): never launched by a
+			// restore, whatever the policy; a pane a daemon left during
+			// the suspend's wait goes.
+			d.keepSuspended(ctx, s, live[s.rec.ID])
 			continue
 		}
 		if live[s.rec.ID] || d.adoptOrphan(ctx, s) {
@@ -733,6 +744,10 @@ func (d *Daemon) ensureRunning(ctx context.Context, s *session, prompt string) (
 	// The pane exists: a restarted daemon finds it and launches nothing.
 	// kvInterruptedPrefix stays until claude reports in (noteInterrupted).
 	d.deleteKV(ctx, kvRestorePrefix+s.rec.ID)
+	if before.info.State == status.Suspended && before.info.Detail == detailSuspended {
+		// Resumed from a suspend (suspend.go): no longer kept suspended.
+		d.deleteKV(ctx, kvSuspendedPrefix+s.rec.ID)
+	}
 	s.rec.LaunchCount++
 	s.rec.DesiredState = store.DesiredRunning
 	s.rec.ClaudePID = 0

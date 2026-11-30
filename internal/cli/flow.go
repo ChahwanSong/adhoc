@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/ChahwanSong/adhoc/internal/flow"
+	"github.com/ChahwanSong/adhoc/internal/gitx"
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/plugin"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
@@ -116,7 +117,8 @@ func (a *app) reportStart(id string, res rpc.FlowStartResult) {
 
 // flowNew handles `flow new "<goal>" [--cwd D] [--max-par N] [--in-place]
 // [--allow-remote] [--yolo] [--model M] [--report] [--verify CMD]
-// [--budget-usd X] [--budget-tokens N] [--budget-hard]`.
+// [--budget-usd X] [--budget-tokens N] [--budget-hard]
+// [--allow-claude-config]`.
 func (a *app) flowNew(args []string) error {
 	fs := flag.NewFlagSet("flow new", flag.ContinueOnError)
 	cwd := fs.String("cwd", "", "directory the flow works in (default: current)")
@@ -130,6 +132,7 @@ func (a *app) flowNew(args []string) error {
 	budgetUSD := fs.Float64("budget-usd", 0, "cost ceiling of the flow in USD; no new worker starts once reached (default: config flow.budget_usd; 0 = none)")
 	budgetTokens := fs.Int64("budget-tokens", 0, "token ceiling of the flow, cache reads and writes included: even a trivial claude call counts about 30k tokens (default: config flow.budget_tokens; 0 = none)")
 	budgetHard := fs.Bool("budget-hard", false, "also stop the running claude calls when a ceiling is reached (they resume after the budget is raised)")
+	allowClaudeConfig := fs.Bool("allow-claude-config", false, "let workers create, change or delete .claude/ and .mcp.json files and commit them (they load hooks and MCP servers into sessions that open the result)")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
@@ -162,7 +165,8 @@ func (a *app) flowNew(args []string) error {
 	}
 	defer closeStore()
 	o := flow.Options{MaxPar: *maxPar, InPlace: *inPlace, AllowRemote: *allowRemote, Yolo: *yolo,
-		Model: strings.TrimSpace(*model), Report: *report, Verify: strings.TrimSpace(*verify), BudgetHard: *budgetHard}
+		Model: strings.TrimSpace(*model), Report: *report, Verify: strings.TrimSpace(*verify), BudgetHard: *budgetHard,
+		AllowClaudeConfig: *allowClaudeConfig}
 	// The budget is fixed when the flow is created (a later config change
 	// does not move it): the flags, else the config defaults.
 	set := map[string]bool{}
@@ -533,6 +537,9 @@ func optionsText(o flow.Options) string {
 	if o.BudgetHard && o.Budgeted() {
 		parts = append(parts, "budget-hard")
 	}
+	if o.AllowClaudeConfig {
+		parts = append(parts, "claude config: allowed (--allow-claude-config)")
+	}
 	if len(o.Allow) > 0 {
 		parts = append(parts, "allowed "+oneLine(strings.Join(o.Allow, ", ")))
 	}
@@ -725,11 +732,14 @@ func checkBudgetFlags(usd float64, tokens int64, cmd string) error {
 }
 
 // flowResume handles `flow resume <id> [--budget-usd X] [--budget-tokens
-// N]`: a given budget flag replaces that ceiling (0 removes it).
+// N] [--allow-claude-config]`: a given budget flag replaces that ceiling
+// (0 removes it); --allow-claude-config lets the flow commit and merge the
+// Claude config a commit or merge was refused for (stored with the flow).
 func (a *app) flowResume(args []string) error {
 	fs := flag.NewFlagSet("flow resume", flag.ContinueOnError)
 	budgetUSD := fs.Float64("budget-usd", 0, "new cost ceiling in USD (0 = none)")
 	budgetTokens := fs.Int64("budget-tokens", 0, "new token ceiling (0 = none)")
+	allowClaudeConfig := fs.Bool("allow-claude-config", false, "let the flow commit and merge changes to .claude/ and .mcp.json from now on")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
@@ -740,7 +750,7 @@ func (a *app) flowResume(args []string) error {
 	if err := checkBudgetFlags(*budgetUSD, *budgetTokens, "flow resume"); err != nil {
 		return err
 	}
-	var change flow.BudgetChange
+	change := flow.BudgetChange{AllowClaudeConfig: *allowClaudeConfig}
 	fs.Visit(func(fl *flag.Flag) {
 		switch fl.Name {
 		case "budget-usd":
@@ -933,6 +943,7 @@ func (a *app) flowRun(args []string) error {
 		SlotDir:       p.FlowSlotsDir,
 		Env:           env,
 		RequirePlugin: plugin.Name,
+		Layout:        gitx.ResolveLayout(cfg.Worktree.Root, p.WorktreesDir),
 
 		WorkerBudgetUSD: cfg.Flow.WorkerBudgetUSD,
 		WorkerTimeout:   cfg.Flow.WorkerTimeout,

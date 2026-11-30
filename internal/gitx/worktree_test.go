@@ -35,7 +35,7 @@ func unsafeErr(t *testing.T, err error) *UnsafeRemoveError {
 func TestRemoveFreshWorktreeLocalOnly(t *testing.T) {
 	t.Run("no remote", func(t *testing.T) {
 		repo := newRepo(t)
-		path, _, err := AddWorktree(tctx(t), repo, "x", "")
+		path, _, err := AddWorktree(tctx(t), Layout{}, repo, "x", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +47,7 @@ func TestRemoveFreshWorktreeLocalOnly(t *testing.T) {
 		repo := newRepo(t)
 		newRemote(t, repo)
 		commitFile(t, repo, "c.txt", "c\n", "local main work")
-		path, _, err := AddWorktree(tctx(t), repo, "x", "")
+		path, _, err := AddWorktree(tctx(t), Layout{}, repo, "x", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func TestRemoveFreshWorktreeLocalOnly(t *testing.T) {
 	})
 	t.Run("own commit still blocks", func(t *testing.T) {
 		repo := newRepo(t)
-		path, _, err := AddWorktree(tctx(t), repo, "x", "")
+		path, _, err := AddWorktree(tctx(t), Layout{}, repo, "x", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +83,7 @@ func TestRemoveProtectsHiddenFiles(t *testing.T) {
 	g(t, repo, "push", "-q")
 
 	t.Run("ignored", func(t *testing.T) {
-		path, _, err := AddWorktree(tctx(t), repo, "ign", "")
+		path, _, err := AddWorktree(tctx(t), Layout{}, repo, "ign", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,7 +91,7 @@ func TestRemoveProtectsHiddenFiles(t *testing.T) {
 		if err := removeWT(tctx(t), path, false); err != nil {
 			t.Fatalf("regenerable node_modules blocked removal: %v", err)
 		}
-		path, _, err = AddWorktree(tctx(t), repo, "ign", "")
+		path, _, err = AddWorktree(tctx(t), Layout{}, repo, "ign", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,7 +111,7 @@ func TestRemoveProtectsHiddenFiles(t *testing.T) {
 	t.Run("showUntrackedFiles=no", func(t *testing.T) {
 		g(t, repo, "config", "status.showUntrackedFiles", "no")
 		defer g(t, repo, "config", "--unset", "status.showUntrackedFiles")
-		path, _, err := AddWorktree(tctx(t), repo, "hid", "")
+		path, _, err := AddWorktree(tctx(t), Layout{}, repo, "hid", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,7 +126,7 @@ func TestRemoveProtectsHiddenFiles(t *testing.T) {
 	})
 	for _, flag := range []string{"--assume-unchanged", "--skip-worktree"} {
 		t.Run(flag, func(t *testing.T) {
-			path, _, err := AddWorktree(tctx(t), repo, "flag", "")
+			path, _, err := AddWorktree(tctx(t), Layout{}, repo, "flag", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,7 +134,7 @@ func TestRemoveProtectsHiddenFiles(t *testing.T) {
 			if err := removeWT(tctx(t), path, false); err != nil {
 				t.Fatalf("unmodified flagged file blocked removal: %v", err)
 			}
-			path, _, err = AddWorktree(tctx(t), repo, "flag", "")
+			path, _, err = AddWorktree(tctx(t), Layout{}, repo, "flag", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -162,7 +162,7 @@ func TestRemoveSubmodules(t *testing.T) {
 	newRemote(t, repo)
 	g(t, repo, "push", "-q")
 
-	path, _, err := AddWorktree(tctx(t), repo, "s", "")
+	path, _, err := AddWorktree(tctx(t), Layout{}, repo, "s", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestRemoveSubmodules(t *testing.T) {
 		t.Fatal("worktree still there")
 	}
 
-	path, _, err = AddWorktree(tctx(t), repo, "s", "")
+	path, _, err = AddWorktree(tctx(t), Layout{}, repo, "s", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestRemoveSubmodules(t *testing.T) {
 // detached HEAD has local-only commits keeps them reachable.
 func TestRemoveDetachedForceKeepsRef(t *testing.T) {
 	repo := newRepo(t)
-	path, _, err := AddWorktree(tctx(t), repo, "d", "")
+	path, _, err := AddWorktree(tctx(t), Layout{}, repo, "d", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,12 +227,12 @@ func TestRemoveDetachedForceKeepsRef(t *testing.T) {
 func TestWorktreeRefConflicts(t *testing.T) {
 	repo := newRepo(t)
 	g(t, repo, "branch", "adhoc")
-	if _, _, err := AddWorktree(tctx(t), repo, "x", ""); err == nil || !strings.Contains(err.Error(), `a branch named "adhoc" exists`) {
+	if _, _, err := AddWorktree(tctx(t), Layout{}, repo, "x", ""); err == nil || !strings.Contains(err.Error(), `a branch named "adhoc" exists`) {
 		t.Errorf("err = %v, want the adhoc branch explanation", err)
 	}
 	g(t, repo, "branch", "-m", "adhoc", "old-adhoc")
 	g(t, repo, "branch", "adhoc/x/sub")
-	path, branch, err := AddWorktree(tctx(t), repo, "x", "")
+	path, branch, err := AddWorktree(tctx(t), Layout{}, repo, "x", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestWorktreeBareLayout(t *testing.T) {
 	g(t, src, "clone", "-q", "--bare", src, bare)
 	mainWT := filepath.Join(t.TempDir(), "main-wt")
 	g(t, bare, "worktree", "add", "-q", mainWT, "main")
-	path, branch, err := AddWorktree(tctx(t), mainWT, "x", "")
+	path, branch, err := AddWorktree(tctx(t), Layout{}, mainWT, "x", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestSlugify(t *testing.T) {
 func TestWorktreeAdd(t *testing.T) {
 	repo := newRepo(t)
 	head := g(t, repo, "rev-parse", "HEAD")
-	path, branch, err := AddWorktree(tctx(t), repo, "feat", "")
+	path, branch, err := AddWorktree(tctx(t), Layout{}, repo, "feat", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +324,7 @@ func TestWorktreeAdd(t *testing.T) {
 
 	// From inside the linked worktree, new worktrees still go under the
 	// main work tree.
-	p2, b2, err := AddWorktree(tctx(t), path, "nested", "")
+	p2, b2, err := AddWorktree(tctx(t), Layout{}, path, "nested", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestWorktreeAddCollisions(t *testing.T) {
 	t.Run("branch exists", func(t *testing.T) {
 		repo := newRepo(t)
 		g(t, repo, "branch", "adhoc/feat")
-		path, branch, err := AddWorktree(tctx(t), repo, "feat", "")
+		path, branch, err := AddWorktree(tctx(t), Layout{}, repo, "feat", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -352,7 +352,7 @@ func TestWorktreeAddCollisions(t *testing.T) {
 		repo := newRepo(t)
 		keep := filepath.Join(wtPath(repo, "bar"), "keep.txt")
 		write(t, keep, "mine\n")
-		path, branch, err := AddWorktree(tctx(t), repo, "bar", "")
+		path, branch, err := AddWorktree(tctx(t), Layout{}, repo, "bar", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -366,7 +366,7 @@ func TestWorktreeAddCollisions(t *testing.T) {
 	t.Run("same slug twice", func(t *testing.T) {
 		repo := newRepo(t)
 		for i, want := range []string{"x", "x-2", "x-3"} {
-			path, branch, err := AddWorktree(tctx(t), repo, "x", "")
+			path, branch, err := AddWorktree(tctx(t), Layout{}, repo, "x", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -377,7 +377,7 @@ func TestWorktreeAddCollisions(t *testing.T) {
 	})
 	t.Run("stale registered worktree", func(t *testing.T) {
 		repo := newRepo(t)
-		path, _, err := AddWorktree(tctx(t), repo, "st", "")
+		path, _, err := AddWorktree(tctx(t), Layout{}, repo, "st", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -385,7 +385,7 @@ func TestWorktreeAddCollisions(t *testing.T) {
 			t.Fatal(err)
 		}
 		g(t, repo, "branch", "-m", "adhoc/st", "adhoc/st-renamed")
-		p2, b2, err := AddWorktree(tctx(t), repo, "st", "")
+		p2, b2, err := AddWorktree(tctx(t), Layout{}, repo, "st", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -401,7 +401,7 @@ func TestWorktreeAddCollisions(t *testing.T) {
 		write(t, filepath.Join(repo, "untracked.txt"), "u\n")
 		before := mustStatus(t, repo)
 
-		path, _, err := AddWorktree(tctx(t), repo, "wip", "")
+		path, _, err := AddWorktree(tctx(t), Layout{}, repo, "wip", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -425,17 +425,17 @@ func TestWorktreeAddCollisions(t *testing.T) {
 		repo := newRepo(t)
 		first := g(t, repo, "rev-parse", "HEAD")
 		commitFile(t, repo, "c.txt", "c\n", "second")
-		path, _, err := AddWorktree(tctx(t), repo, "old", "HEAD~1")
+		path, _, err := AddWorktree(tctx(t), Layout{}, repo, "old", "HEAD~1")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if st := mustStatus(t, path); st.Head != first {
 			t.Errorf("worktree at %s, want %s", st.Head, first)
 		}
-		if _, _, err := AddWorktree(tctx(t), repo, "bad", "no-such-ref"); err == nil {
+		if _, _, err := AddWorktree(tctx(t), Layout{}, repo, "bad", "no-such-ref"); err == nil {
 			t.Error("unknown base accepted")
 		}
-		if _, _, err := AddWorktree(tctx(t), repo, "bad", "--orphan"); err == nil {
+		if _, _, err := AddWorktree(tctx(t), Layout{}, repo, "bad", "--orphan"); err == nil {
 			t.Error("option-like base accepted")
 		}
 		if exists(wtPath(repo, "bad")) {
@@ -445,7 +445,7 @@ func TestWorktreeAddCollisions(t *testing.T) {
 	t.Run("invalid slug", func(t *testing.T) {
 		repo := newRepo(t)
 		for _, slug := range []string{"", "../x", "a/b", "-x", "a b", "x.lock", "x.", "a..b", ".hidden", "한글"} {
-			if _, _, err := AddWorktree(tctx(t), repo, slug, ""); err == nil {
+			if _, _, err := AddWorktree(tctx(t), Layout{}, repo, slug, ""); err == nil {
 				t.Errorf("slug %q accepted", slug)
 			}
 		}
@@ -453,12 +453,12 @@ func TestWorktreeAddCollisions(t *testing.T) {
 	t.Run("no commits", func(t *testing.T) {
 		repo := t.TempDir()
 		g(t, repo, "init", "-q")
-		if _, _, err := AddWorktree(tctx(t), repo, "x", ""); err == nil || !strings.Contains(err.Error(), "no commits") {
+		if _, _, err := AddWorktree(tctx(t), Layout{}, repo, "x", ""); err == nil || !strings.Contains(err.Error(), "no commits") {
 			t.Errorf("err = %v, want a no-commits error", err)
 		}
 	})
 	t.Run("not a repo", func(t *testing.T) {
-		if _, _, err := AddWorktree(tctx(t), t.TempDir(), "x", ""); !errors.Is(err, ErrNotRepo) {
+		if _, _, err := AddWorktree(tctx(t), Layout{}, t.TempDir(), "x", ""); !errors.Is(err, ErrNotRepo) {
 			t.Errorf("err = %v, want ErrNotRepo", err)
 		}
 	})
@@ -469,11 +469,11 @@ func TestExcludeEntryAdded(t *testing.T) {
 	exclude := filepath.Join(repo, ".git", "info", "exclude")
 	write(t, exclude, "*.log") // existing content without a final newline
 
-	path, _, err := AddWorktree(tctx(t), repo, "one", "")
+	path, _, err := AddWorktree(tctx(t), Layout{}, repo, "one", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := AddWorktree(tctx(t), path, "two", ""); err != nil {
+	if _, _, err := AddWorktree(tctx(t), Layout{}, path, "two", ""); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(exclude)
@@ -498,7 +498,7 @@ func TestExcludeEntryAdded(t *testing.T) {
 		repo := newRepo(t)
 		exclude := filepath.Join(repo, ".git", "info", "exclude")
 		write(t, exclude, ".adhoc/\n")
-		if _, _, err := AddWorktree(tctx(t), repo, "x", ""); err != nil {
+		if _, _, err := AddWorktree(tctx(t), Layout{}, repo, "x", ""); err != nil {
 			t.Fatal(err)
 		}
 		if data, _ := os.ReadFile(exclude); string(data) != ".adhoc/\n" {
@@ -510,7 +510,7 @@ func TestExcludeEntryAdded(t *testing.T) {
 		if err := os.RemoveAll(filepath.Join(repo, ".git", "info")); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := AddWorktree(tctx(t), repo, "x", ""); err != nil {
+		if _, _, err := AddWorktree(tctx(t), Layout{}, repo, "x", ""); err != nil {
 			t.Fatal(err)
 		}
 		if st := mustStatus(t, repo); st.Untracked != 0 {
@@ -522,7 +522,7 @@ func TestExcludeEntryAdded(t *testing.T) {
 func TestRemoveRefusesUnpushed(t *testing.T) {
 	repo := newRepo(t)
 	newRemote(t, repo)
-	path, branch, err := AddWorktree(tctx(t), repo, "work", "")
+	path, branch, err := AddWorktree(tctx(t), Layout{}, repo, "work", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +535,7 @@ func TestRemoveRefusesUnpushed(t *testing.T) {
 		t.Fatal("worktree still there")
 	}
 
-	path, branch, err = AddWorktree(tctx(t), repo, "work", "")
+	path, branch, err = AddWorktree(tctx(t), Layout{}, repo, "work", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -598,7 +598,7 @@ func TestRemoveRefusesUnpushed(t *testing.T) {
 	}
 
 	t.Run("force", func(t *testing.T) {
-		path, branch, err := AddWorktree(tctx(t), repo, "doomed", "")
+		path, branch, err := AddWorktree(tctx(t), Layout{}, repo, "doomed", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -627,7 +627,7 @@ func TestRemoveRefusesUnpushed(t *testing.T) {
 		if !exists(other) {
 			t.Error("foreign worktree removed")
 		}
-		path, _, err := AddWorktree(tctx(t), repo, "sub", "")
+		path, _, err := AddWorktree(tctx(t), Layout{}, repo, "sub", "")
 		if err != nil {
 			t.Fatal(err)
 		}

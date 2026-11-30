@@ -35,7 +35,7 @@
 
 (실제 화면을 가짜 claude로 캡처한 것을 바탕으로 경로만 보기 좋게 바꿨습니다.)
 
-**v0.9 (Polish)** 까지의 기능:
+**v0.10 (Hardening)** 까지의 기능:
 
 | 버전 | 기능 |
 |---|---|
@@ -48,6 +48,7 @@
 | v0.7 | 원격 노드: Hosts 탭(`M-h`), SSH 창, `adhoc exec` 병렬 실행, 위험 명령 가드 |
 | v0.8 | flow 엔진: 목표 하나를 계획 → 병렬 작업자 → 통합 → 검토 → 요약으로 맡겨 두기 |
 | v0.9 | Reports 탭(`M-e`)과 HTML 리포트 skill, 세션별 토큰 사용량, Claude 백그라운드 세션 보기, `adhoc self-update`, 20세션 성능 |
+| v0.10 | 가드가 로컬 스크립트·편집기·`tmux send-keys`까지 따라감, 가드 설정 파일 보호, flow의 Claude 설정 커밋 금지, worktree를 저장소 밖으로, 유휴 세션 일시정지(`z`), `doctor --probe` 게이트웨이 점검과 [WSL 점검표](docs/verification/wsl-checklist.md) |
 
 ## 목차
 
@@ -56,7 +57,8 @@
 - [오케스트레이션과 flow 엔진](#오케스트레이션과-flow-엔진) · [git과 worktree](#git과-worktree) · [원격 노드](#원격-노드)
 - [리포트](#리포트) · [사용량](#사용량) · [Claude 백그라운드 세션](#claude-백그라운드-세션)
 - [명령 요약](#명령-요약) · [설정 레퍼런스](#설정-레퍼런스) · [문제 해결 FAQ](#문제-해결-faq) · [개발과 테스트](#개발과-테스트)
-- 더 보기: [단축키 치트시트](docs/keybindings.md), [아키텍처](docs/architecture.md), [로드맵](docs/roadmap.md),
+- 더 보기: [단축키 치트시트](docs/keybindings.md), [아키텍처](docs/architecture.md), [로드맵과 백로그](docs/roadmap.md),
+  [회사 PC 점검표](docs/verification/wsl-checklist.md), [v0.10 검증 기록](docs/verification/v0.10.md),
   [v0.9 검증 기록](docs/verification/v0.9.md)
 
 ## 설치
@@ -125,7 +127,9 @@
    열면 이후로는 창을 닫아도 WSL이 계속 돕니다. 직접 고쳐도 됩니다. 설정이 없으면 `adhoc` 실행 시 경고 한 줄이
    나옵니다.
 7. **진단**: `adhoc doctor`로 환경을 점검합니다. 사내 게이트웨이 연결까지 확인하려면 `adhoc doctor --probe`
-   (아주 짧은 `claude -p` 요청 한 번, 토큰 소량; 응답한 모델과 Agent·Workflow 도구가 보이는지 알려 줌).
+   (아주 짧은 `claude -p` 요청 두 번, 토큰 소량). 일반 요청은 응답한 모델과 Agent·Workflow 도구가 보이는지를, 구조화
+   출력 요청(flow planner와 같은 `--json-schema` 호출)은 게이트웨이가 구조화 출력을 전달하는지, 실제로 응답한 모델,
+   비용을 보고하는지를 알려 줍니다([`adhoc doctor`](#adhoc-doctor)).
 8. **Windows Terminal: Shift+Enter로 줄바꿈 (선택)**: claude 입력창의 줄바꿈은 `Alt+Enter`, `Ctrl+J`, `\` 다음
    Enter로 할 수 있습니다. Shift+Enter를 쓰려면 Windows Terminal 설정(`Ctrl+Shift+,`로 settings.json 열기)의
    `"actions"`에 다음을 추가합니다(`adhoc setup-wsl`도 이 줄을 출력합니다).
@@ -138,6 +142,9 @@
    claude에 전달됩니다.
 9. **알림 (선택)**: 작업 표시줄 깜박임은 Windows Terminal 프로필에 `"bellStyle": "taskbar"`, 데스크톱 알림은
    `"allowOSC777": true`와 adhoc 설정 `[notify] osc777 = true`(아래 [상태와 알림](#상태와-알림)).
+10. **회사 PC 점검 (권장)**: 설치가 끝나면 [회사 WSL2 PC 수동 점검표](docs/verification/wsl-checklist.md)를 한 번
+    따라 하세요(약 30분). 터미널을 닫았다 열기, 재부팅 복구, 한글 IME와 Alt 키, Shift+Enter, 알림, Windows 브라우저로
+    리포트 열기, OSC 52 복사, `doctor --probe` 결과처럼 자동 테스트로 확인할 수 없는 것만 모았습니다.
 
 소스에서 빌드하려면 Go 1.27 이상으로 `make build` 후 `bin/adhoc`을 `PATH`에 복사합니다.
 
@@ -248,9 +255,10 @@ adhoc doctor          # 환경 진단
 ### 명령 팔레트, 도움말, 테마
 
 - `M-x` 팔레트는 세션(Enter로 표시), 동작(새 세션, 표시 중인 세션의 재개·이름 변경·종료·고정·순서 이동·
-  오케스트레이션 토글·이벤트·git·줌, 그리드, 테마, doctor, 도움말, detach, New flow…, Reports, 리포트 서버
-  시작/중지, 최근 리포트 20개 열기, Token usage, Claude background sessions와 각 세션 attach, Check for updates,
-  Update adhoc(확인 후)), 최근 폴더(Enter로 그 폴더에서 새 세션)를 한 목록에서 찾습니다. `Tab`/`Shift+Tab`은 종류
+  오케스트레이션 토글·이벤트·git·줌, 일시정지할 수 있는 세션마다 "Suspend session"과 한 번에 하는 "Suspend idle
+  sessions", 그리드, 테마, doctor, 도움말, detach, New flow…, Reports, 리포트 서버 시작/중지, 최근 리포트 20개 열기,
+  Token usage, Claude background sessions와 각 세션 attach, Check for updates, Update adhoc(확인 후)), 최근
+  폴더(Enter로 그 폴더에서 새 세션)를 한 목록에서 찾습니다. `Tab`/`Shift+Tab`은 종류
   필터(전체·세션·동작·폴더), 클릭으로 실행, `Esc`로 닫기. 한글은 초성으로도 찾습니다.
 - `M-/`(또는 `M-?`, 사이드바 `?`) 도움말은 실제 바인딩(설정의 `[keys]` 반영)·사이드바·탭·팝업 키와 Claude Code·
   WSL 팁을 검색해 보여 줍니다. [docs/keybindings.md](docs/keybindings.md)는 이 도움말과 같은 내용의 치트시트입니다.
@@ -318,6 +326,7 @@ readline `M-b`·`M-f`·`M-d`·`M-y`)와 Windows Terminal(`M-Enter`, `M-Space`, `
 | `r` | 이름 변경 |
 | `x` | 종료 (확인 후; 표시 중이면 이웃 세션을 표시; worktree 세션이면 worktree를 남길지·지울지 물음) |
 | `R` | 재개 |
+| `z` (한글 `ㅋ`) | 일시정지: claude를 내려 메모리를 확보 (표시하면 `--resume`으로 재개, 아래 [유휴 세션 일시정지](#유휴-세션-일시정지)) |
 | `p` | 고정 / 해제 (고정 세션은 맨 위, 이름 뒤 `▪`) |
 | `a` | 오케스트레이션 켜기/끄기 (`⚙`) |
 | `J` / `K` (`Shift+↓` / `Shift+↑`) | 화면에 보이는 아래 / 위 행을 지나도록 순서 이동 (고정끼리, 나머지끼리) |
@@ -359,7 +368,7 @@ readline `M-b`·`M-f`·`M-d`·`M-y`)와 Windows Terminal(`M-Enter`, `M-Space`, `
 | 키 | 동작 |
 |---|---|
 | `Enter` | 리포트를 브라우저로 열기 (WSL: `wslview`, 없으면 `explorer.exe`) |
-| `s` | 로컬 리포트 서버(127.0.0.1) 시작/중지, URL 표시 |
+| `s` | 로컬 리포트 서버(127.0.0.1) 시작/중지, 주소(`http://127.0.0.1:7337/…`, 토큰은 표시하지 않음) |
 | `y` | 리포트 URL을 클립보드로 복사 (OSC 52; 서버가 켜져 있어야 함) |
 | `r` | 다시 스캔 |
 
@@ -405,7 +414,7 @@ hook은 pid로 걸러내므로 세션 상태가 바뀌지 않습니다.
 | `✓` | done | 턴이 끝남 (안 본 완료는 주의 띠에 남고 `M-u`로 감) |
 | `○` | idle | 입력 대기 |
 | `✗` | error | API 오류 등 (StopFailure) |
-| `⏸` | suspended | 복구 정책으로 시작을 미룬 세션 (표시하면 시작) |
+| `⏸` | suspended | 복구 정책으로 시작을 미뤘거나 일시정지(`z`)한 세션 (표시하면 시작; 일시정지한 세션을 고르면 `suspended — show to resume`) |
 | `◐` | starting / restoring | 시작 중, 복구로 시작해 claude의 첫 응답을 기다리는 중 |
 | `◌`(흐림) | exited | claude가 끝남 (사유 표시, `M-r`로 재개) |
 
@@ -494,6 +503,30 @@ git 배지는 daemon이 `git status --porcelain=v2 --branch`로 확인합니다:
 - 대화 기록이 없거나 다른 곳으로 옮겨졌으면 이어 갈 수 없습니다(새로 시작).
 - 복구는 `adhoc`을 실행해야 시작됩니다(부팅 때 자동 실행은 하지 않음).
 - adhoc 밖에서 시작한 claude 세션은 관리하지 않습니다(Claude 백그라운드 세션은 보기·attach만).
+
+### 유휴 세션 일시정지
+
+claude 프로세스 하나가 수백 MB를 쓰므로 세션 20개를 띄워 두면 WSL의 메모리 한도에 닿기 쉽습니다. 당분간 쓰지 않을
+세션을 **일시정지**하면 그 세션의 claude 프로세스를 내려 메모리를 돌려받고, 대화는 그대로 남습니다.
+
+- **수동**: 사이드바 `z`(한글 `ㅋ`), 팔레트의 "Suspend session"(일시정지할 수 있는 세션마다 하나)과 "Suspend idle
+  sessions", CLI `adhoc suspend <id|name>...` 또는 `adhoc suspend --idle`(조건에 맞는 세션 모두).
+- **조건**: idle(`○`)이나 done(`✓`) 상태이고, 슬롯에 표시 중이 아니고, 그리드에 없고, 실행 중인 서브에이전트가 없고,
+  Claude 백그라운드 세션에 붙은 `bg` 세션이 아니어야 합니다. 작업 중(백그라운드 작업 포함)·입력 필요·시작 중·종료된
+  세션은 이유를 보여 주고 거절합니다(`adhoc suspend`는 하나라도 거절되면 종료 코드 1). 표시 중인 세션은 다른 세션을
+  먼저 표시하세요.
+- **자동**: `[limits] suspend_idle_after = "30m"`이면 daemon이 약 1분마다 확인해, 그 시간 이상 idle·done인 채 위 조건에
+  맞는 세션을 일시정지합니다. 기본값 `"0"`은 끔이고, 1분보다 짧은 값은 경고와 함께 1분이 됩니다. daemon이 시작할 때
+  읽으므로 바꾼 뒤에는 `adhoc restart-daemon`.
+- **동작**: 세션을 먼저 "일시정지 중"으로 표시해 프로세스가 끝나는 것을 종료·크래시로 보지 않고(exited 알림, 자동
+  재시작, 중단 표시 없음), adhoc이 그 세션에 대해 추적하는 claude 프로세스에만(`/proc`의 시작 시각으로 같은 프로세스인지
+  확인) SIGTERM을 보냅니다. 최대 5초 기다린 뒤 세션의 pane을 닫습니다. 사이드바에는 `⏸`, 그 행을 고르면
+  `suspended — show to resume`이 보입니다.
+- **재개**: 표시하면(`M-j`/`M-k`, `M-1`…`M-9`, `M-u`, `Enter`, `adhoc show`; `M-r`/`R`/`adhoc resume`도) `claude --resume
+  <uuid>`로 같은 대화를 이어 갑니다. 일시정지는 중단이 아니므로 "계속" 프롬프트는 넣지 않습니다.
+- **유지**: 일시정지는 DB에 기록되므로 daemon을 다시 시작하거나 재부팅해도, 어떤 `claude.restore` 정책에서도 다시 띄우지
+  않고 표시할 때까지 `⏸`로 남습니다.
+- 안 본 완료(`✓`)를 일시정지하면 안 읽음 표시가 남아 주의 띠와 `M-u` 순회에 계속 나오고, 거기로 가면 재개됩니다.
 
 ## 오케스트레이션과 flow 엔진
 
@@ -619,8 +652,29 @@ adhoc flow list
   작업자를 `bypassPermissions`로 돌리지만 `deny` 규칙은 그대로입니다. remote-ops 작업은 `--allow-remote` 없이는
   건너뜁니다.
 - 작업자와 planner는 사용자 설정만 읽고(`--setting-sources user`: 게이트웨이 env 블록은 그대로), 프로젝트의
-  `.claude/settings*.json`은 읽지 않으며, 어떤 작업자도 `.claude/**`와 `.mcp.json`을 고치지 못합니다. MCP 서버는
-  주지 않습니다(`[flow] mcp = "none"`).
+  `.claude/settings*.json`은 읽지 않으며, 어떤 작업자도 Edit/Write로 `.claude/**`와 `.mcp.json`을 고치지 못합니다. MCP
+  서버는 주지 않습니다(`[flow] mcp = "none"`). 작업 폴더 밖의 `.claude/`·`.mcp.json`·`~/.claude.json`(사용자·프로젝트
+  MCP 서버가 들어 있음)과 `.git` 안에 쓰는 것은 Bash로도 파일 도구로도 거부합니다.
+- **Claude 설정은 커밋하지 않음 (v0.10)**: 작업자가 Bash(`make`, `npm test`, `--yolo`, 충돌 해결 등)로 `.claude/` 아래
+  파일이나 `.mcp.json`을 만들거나 고치거나 지워도(어느 깊이든, 대소문자 무관) 그 변경은 커밋·병합하지 않습니다. 병합된
+  `.claude/settings.json`이나 `.mcp.json`은 그 결과를 여는 대화형 세션에 hook과 MCP 서버를 불러오기 때문입니다. 작업자
+  커밋, 통합 병합, 충돌 해결(resolver) 병합, 재시작 뒤 이어 가는 병합의 네 곳에서 검사합니다. 작업자 커밋에서 걸리면 그
+  작업만 실패하고(작업 결과는 커밋되지 않은 채 task worktree에 남음), 통합·resolver·이어 가는 병합에서 걸리면 그 작업이
+  실패하고 **flow 전체가 멈춥니다**(브랜치는 남고, resolver·이어 가는 병합이면 병합이 flow worktree에 진행 중인 채로
+  남음). 작업 행에는 `Claude config refused (.claude/settings.json); see adhoc flow show <id>`가, `flow show`와 요약의
+  `Claude config refused` 절에는 경로·worktree와 다음 방법이 전부 나옵니다. 정말 필요하면 `adhoc flow new
+  --allow-claude-config`로 만드세요(저널에 기록되어 resume해도 유지되고 `flow show`에 `claude config: allowed`로 보임;
+  TUI 폼에는 없음). worktree 없이 도는 `--in-place` flow는 커밋하지 않으므로 위의 Edit/Write 금지만 적용됩니다.
+- **거절된 뒤 이어 가기**: 먼저 `adhoc flow promote <id> <작업>`으로 남은 worktree에서 세션을 열어 변경을 봅니다.
+  - 받아들이려면 `adhoc flow resume <id> --allow-claude-config`(이 flow에 기록됨). 작업자 커밋에서 걸린 작업은 작업자를
+    다시 돌리지 않고 남은 결과를 그대로 커밋해 통합합니다(비용 없음).
+  - 빼려면 **작업자 커밋에서 걸린 경우**: 그 worktree에서 보호 경로를 기준 상태로 되돌린 뒤(새 파일은 지우고, 고치거나 지운
+    추적 파일은 `git -C <worktree> checkout HEAD -- <경로>`로 복원; 지우기만 하면 삭제도 변경이라 다시 걸림)
+    `adhoc flow resume <id>`. 작업자가 그 worktree에서 직접 커밋했다면 `HEAD` 대신 작업자 커밋 이전 커밋에서 복원하고,
+    되돌림은 커밋하지 않아도 됩니다(검사는 작업 시작 커밋과 작업 트리의 최종 차이로 함). 역시 작업자를 다시 돌리지 않습니다. **통합에서 걸린 경우**(작업자가 직접 커밋함): 작업 브랜치에
+    되돌림을 **커밋**해야 합니다(`git -C <worktree> checkout <기준> -- <경로>`, 새 파일은 `git rm`, 그다음 `git commit`).
+    커밋하지 않은 되돌림은 브랜치 끝을 바꾸지 않아 resume해도 다시 걸립니다. **resolver·이어 가는 병합**: flow worktree에
+    진행 중인 병합에서 그 경로를 빼거나(`git checkout HEAD -- <경로>`) 병합을 `git merge --abort`한 뒤 resume.
 - 허용되지 않은 도구 호출은 묻지 않고 거부되고, 그 작업은 **승인 필요**(`!`)가 됩니다. 다른 작업은 계속 돕니다.
   Flows 탭의 `a`(또는 `adhoc flow approve <id> <작업>`)는 거부된 호출을 규칙(`Bash(<정확한 명령>)` 등)으로 이 flow의
   **그 작업 역할에만** 허용하고 그 작업만 자기 세션을 이어 다시 실행합니다. 넓은 규칙은 `--rule 'Bash(make *)'`로
@@ -637,7 +691,8 @@ adhoc flow list
 **예산과 생존 감시**: `--budget-usd X`와 `--budget-tokens N`(또는 `[flow] budget_usd`·`budget_tokens`)은 flow 전체의
 상한입니다. 캐시 토큰까지 세므로 아주 짧은 호출도 3만 토큰 안팎입니다. 게이트웨이처럼 비용이 0으로 오는 모델에서는
 토큰 상한이 실제 제한이 됩니다. 상한에 닿으면 새 claude 호출을 시작하지 않고(`--budget-hard`면 도는 호출도 멈춤) flow는
-`budget_exhausted`가 됩니다. 작업자 한 번의 실행 시간은 `worker_timeout`(기본 60분), 출력 없이 있을 수 있는 시간은
+`budget_exhausted`가 됩니다. 상한은 새 호출을 막는 것이라, 상한에 닿을 때 이미 돌고 있던 호출 수 × 한 턴만큼 넘을 수
+있습니다(USD는 평균 단가로 어림). 작업자 한 번의 실행 시간은 `worker_timeout`(기본 60분), 출력 없이 있을 수 있는 시간은
 `stall_timeout`(기본 15분)까지이고, 넘기면 같은 세션을 이어 `stall_retries`(기본 2)번 다시 시작합니다.
 
 **이어서 실행**: flow는 숨은 tmux 창 `flow-<id>`에서 돌아서 터미널을 닫아도 계속됩니다. 재부팅 뒤 `adhoc`을 다시
@@ -645,7 +700,8 @@ adhoc flow list
 가며, 이미 끝난 병합은 다시 하지 않습니다. 실패·취소된 flow는 `R` 또는 `adhoc flow resume <id>`, 취소는 `c` 또는
 `adhoc flow cancel <id>`.
 
-**결과 받기**: 파일을 바꾸는 작업은 작업마다 worktree(`<저장소>/.adhoc/worktrees/flow-<id>-<작업>`)에서 돌고, 결과는
+**결과 받기**: 파일을 바꾸는 작업은 작업마다 worktree(`~/.local/share/adhoc/worktrees/<저장소>-<해시8>/flow-<id>-<작업>`,
+`[worktree] root = "repo"`면 `<저장소>/.adhoc/worktrees/flow-<id>-<작업>`; 아래 [worktree 세션](#worktree-세션))에서 돌고, 결과는
 flow 브랜치 `adhoc/flow-<id>`에 `--no-ff` 병합됩니다. 충돌하면 implementer 작업자가 해결하고, 그래도 안 되면 진행 중인
 merge를 남긴 채 멈춥니다(직접 해결하거나 `merge --abort` 뒤 resume). 요약(`adhoc flow show <id>`)에 나온 명령(`git diff`,
 `git merge --no-ff`, `adhoc worktree remove`)으로 검토·병합·정리합니다. 작업자의 기록은 `adhoc flow logs <id> [작업]`,
@@ -681,9 +737,30 @@ adhoc은 사내 git 서버를 위해 일반 git만 씁니다(GitHub 전용 도�
 ### worktree 세션
 
 새 세션 폼에서 폴더가 git 저장소 안이면 **Worktree** 줄이 나타납니다(`Space`로 켜기). 켜면 세션이 그 저장소의 새
-worktree `<저장소>/.adhoc/worktrees/<이름>`에서 새 브랜치 `adhoc/<이름>`으로 시작해, 같은 저장소의 다른 세션이나 내 작업
-사본을 건드리지 않습니다. **Base** 칸에 시작할 브랜치나 커밋을 적을 수 있습니다(비우면 HEAD). `.adhoc/`는 저장소의
-`.git/info/exclude`에만 추가됩니다. CLI: `adhoc new --name fix --cwd ~/src/api --worktree [--base main]`.
+worktree에서 새 브랜치 `adhoc/<이름>`으로 시작해, 같은 저장소의 다른 세션이나 내 작업 사본을 건드리지 않습니다. 폼은
+worktree가 만들어질 실제 경로를 보여 줍니다(`~`로 줄여서). **Base** 칸에 시작할 브랜치나 커밋을 적을 수 있습니다(비우면
+HEAD). CLI: `adhoc new --name fix --cwd ~/src/api --worktree [--base main]`.
+
+**worktree 위치 (v0.10)**: 기본적으로 저장소 **밖**의 `~/.local/share/adhoc/worktrees/<저장소 이름>-<해시8>/<이름>`에
+만듭니다. `<해시8>`은 원래 체크아웃(main worktree) 절대 경로의 sha256 앞 8자리라서, 이름이 같은 저장소끼리 섞이지 않고
+같은 저장소의 worktree는 모두 한 폴더에 모입니다. 그 폴더의 `.adhoc-repo` 파일은 어느 저장소의 worktree인지 적어 두어,
+worktree 폴더가 지워진 뒤에도 git 등록을 정리할 수 있게 합니다. 마지막 worktree를 지우면 빈 `<저장소>-<해시>` 폴더도
+지웁니다. 저장소 밖에 두기 때문에 원래 체크아웃에서 `git clean -ffdx`를 실행해도 다른 세션의 커밋하지 않은 작업이
+지워지지 않습니다.
+
+- `[worktree] root`로 위치를 바꿉니다: 다른 절대 경로나 `~/…`, 또는 `"repo"`(v0.6–v0.9처럼 저장소 안
+  `<저장소>/.adhoc/worktrees/<이름>`; 이때만 `.adhoc/`를 저장소의 `.git/info/exclude`에 추가합니다). 상대 경로는 경고 후
+  기본값을 씁니다. WSL에서는 `/mnt/c` 아래를 피하세요(느림).
+- **예전 worktree**: v0.10 전에 만든 `<저장소>/.adhoc/worktrees/<이름>` worktree도 그 자리에서 그대로 동작합니다(표시,
+  옆에서 `M-n`, kill·remove, flow resume). adhoc은 경로 모양이 아니라 git(`git-common-dir` → main worktree)으로 저장소를
+  찾으므로 옮길 필요가 없습니다. 저장소 자체를 옮겼다면 `git -C <새 위치> worktree repair`를 한 번 실행하세요. 그러면
+  `<root>`의 예전 폴더에 있는 worktree도 계속 adhoc의 것으로 알아봅니다(새 worktree는 새 키 폴더에 생김). 옮기고 싶으면 그 worktree의 작업을 커밋한 뒤 세션을 `x` → `r`로 지우고 새로 만드세요.
+  `repo` 방식으로 만든 worktree는 여전히 `git clean -ffdx`에 지워질 수 있습니다.
+- flow의 worktree(`flow-<id>`, `flow-<id>-<작업>`, 읽기 작업용 스냅샷 `….v`)도 같은 위치를 따르고, v0.10 전에 시작한
+  flow는 이어서 실행해도 저장소 안에 남습니다.
+- `[git] remotes`에 적은 저장소 경로는 저장소 밖 worktree에도 적용됩니다.
+- Claude의 폴더 신뢰는 git 루트에서 멈추므로 worktree는 예전부터 저장소의 신뢰를 물려받지 않았습니다. 지금처럼
+  worktree 세션을 만들 때 원래 저장소가 신뢰된 상태면 adhoc이 신뢰 대화상자에 대신 답합니다(바뀐 것 없음).
 
 worktree 세션을 종료하면(사이드바 `x`, 팔레트 "Kill session") 무엇을 할지 묻습니다:
 
@@ -700,7 +777,8 @@ worktree 세션을 종료하면(사이드바 `x`, 팔레트 "Kill session") 무�
 keep|remove|force] [--confirm delete]`, 남긴 worktree는 `adhoc worktree remove [--force] <경로>`(같은 안전 검사). `git
 worktree remove`는 gitignore된 파일을 확인 없이 지우므로 권하지 않습니다.
 
-주의: 원래 체크아웃에서 `git clean -ffdx`(f 두 번)를 실행하면 git이 `.adhoc/` 아래의 worktree까지 지웁니다.
+주의: `[worktree] root = "repo"`이거나 v0.10 전에 만든 worktree는 저장소 안 `.adhoc/` 아래에 있어서, 원래 체크아웃에서
+`git clean -ffdx`(f 두 번)를 실행하면 git이 그 worktree까지 지웁니다.
 
 ## 원격 노드
 
@@ -786,8 +864,10 @@ adhoc exec -g gpu --json -- 'df -h /data' | jq '.results[] | {host, err_class, s
 - `-g 그룹`과 `-H 호스트`(반복 가능, 쉼표 목록)로 고른 호스트를 합치고 `-t 태그`로 좁힙니다. 명령은 `--` 뒤에.
 - 최대 `--parallel`(기본 16)개 호스트에서 동시에 실행하고, 호스트마다 상태·걸린 시간과 출력을 보여 준 뒤 요약 표를
   출력합니다. 종료 코드: 모두 성공 0, 하나라도 실패 1, 사용법 오류 2.
-- ssh는 항상 `BatchMode=yes`(암호를 묻지 않음), `ConnectTimeout`(기본 5초)로 실행하고, 포워딩과 `LocalCommand`는
-  끕니다. 호스트별 시간 제한은 `--timeout`(기본 30초); 시간이 지나면 기다리기를 그만둘 뿐 원격 명령은 끝까지 돌 수
+- ssh는 항상 `BatchMode=yes`(암호를 묻지 않음), `ConnectTimeout`(기본 5초)로 실행하고, exec가 직접 여는 연결에서는
+  포워딩(agent·X11·포트)과 `LocalCommand`를 끕니다. 단 SSH 창의 ControlMaster 연결을 재사용할 때는 그 창의 설정이
+  적용되므로, ssh 설정이 그 호스트로 agent를 포워딩하면 exec가 실행한 명령도 그 agent를 봅니다(`ssh host cmd`와 같음).
+  호스트별 시간 제한은 `--timeout`(기본 30초); 시간이 지나면 기다리기를 그만둘 뿐 원격 명령은 끝까지 돌 수
   있습니다. 실패는 `timeout`, `dns`, `auth`, `hostkey`, `exit`, `connect`, `canceled`, `cli-error`로 분류해 해결
   방법과 함께 보여 줍니다.
 - 터미널에서 직접 실행할 때 가드가 물을 명령이면 사유를 보여 주고 `y`를 기다립니다(`--yes`로 생략).
@@ -806,8 +886,32 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
 먼저 검사합니다.
 
 - 대상: `ssh`, `scp`, `sftp`, `rsync`, `mosh`, `adhoc exec`, `ansible`, `pdsh`, `clush`, `ipmitool -H` 등. `sudo`·
-  `bash -c`·`env`·`xargs` 같은 감싸기, 따옴표 장난, `for h in gpu{1..4}` 반복, base64로 만든 명령, 중첩 ssh, ssh의 표준
-  입력으로 들어가는 로컬 스크립트도 풀어서 봅니다.
+  `bash -c`·`env`·`xargs`·`timeout`·`nohup`·`watch`·`script -c`·`flock`·`setsid` 같은 감싸기, 따옴표 장난,
+  `for h in gpu{1..4}` 반복, base64로 만든 명령, 중첩 ssh, ssh의 표준 입력으로 들어가는 로컬 스크립트도 풀어서 봅니다.
+- **로컬 스크립트도 따라감 (v0.10)**: claude가 Write로 만든 `fix.sh`를 `bash fix.sh`, `sh`/`zsh`/`dash`/`ksh fix.sh`,
+  `source fix.sh`, `. fix.sh`, `./fix.sh`, `scripts/fix.sh`, `/절대/경로`로 실행해도(감싸기 뒤여도) 그 파일을 읽어 직접 친
+  명령과 같은 규칙으로 검사합니다. 상대 경로는 hook의 작업 폴더 기준이고 `cd scripts && ./fix.sh`도 따라갑니다. 스크립트가
+  다른 스크립트를 부르면 3단계까지 따라가고(순환은 한 번만), 사유는 내용 대신 위치를 적습니다(`fix.sh:3 → lib/inner.sh:7`).
+  `python3`·`perl`·`ruby`·`node`·`php`·`lua` 스크립트(인자나 shebang)는 텍스트로 검사해, 인벤토리 호스트 이름이나
+  `ssh`·`scp`·`rsync`·`paramiko`·`fabric`·`asyncssh`·`netmiko`가 나오면 호스트의 위험 패턴(벤더 표 포함)과 비교하고,
+  critical 호스트를 ssh로 다루면 확인합니다. 64 KiB~1 MiB 스크립트와 3단계보다 깊은 스크립트는 텍스트 검사, 1 MiB를 넘거나
+  바이너리·FIFO·장치·읽을 수 없는 파일은 예전처럼 알 수 없는 프로그램으로 다룹니다. 없는 파일은 아무것도 실행하지
+  않으므로 통과합니다. `make`/`just`는 요청한 대상(없으면 기본 대상)과 그 선행 대상의 레시피를 직접 친 명령처럼 검사하고
+  (`-f`/`-C`는 `-sf x.mk`처럼 묶여도 인식, 레시피의 `./fix.sh`도 따라감) 파일 전체는 텍스트로 검사합니다. 같은 줄에서
+  `PATH=.:$PATH fix.sh`·`export PATH=...`로 PATH에 넣은 폴더의 스크립트, `~+/fix.sh`, `parallel bash ::: fix.sh`도
+  따라가고, `HOME=. bash run.sh`·`env HOME=... bash run.sh`처럼 줄에서 정한 변수는 따라간 스크립트에도 전달됩니다.
+  인터프리터 스크립트와 인라인 코드(`python3 -c`, `perl -e`, `awk`)가 `os.system("…")`·`subprocess.run(…)` 등에 넘기는
+  셸 명령은 직접 친 명령처럼, 따옴표 안의 셸 스크립트 이름(`['bash', 'fix.sh']`)은 따라가서 검사합니다.
+- **실행기 (v0.10)**: `vim`/`vi`/`nvim`/`view`/`ex` 등의 `-c CMD`, `+CMD`, `--cmd CMD`, `-S`/`-u` 스크립트, `-s` 키 입력
+  파일이 셸을 실행하면(`!…`, `:!…`, `system(…)`, `:r !…`, Ex 수식어 `silent`·`noautocmd`·`keepalt` 등이 앞에 붙어도,
+  `:normal`·`feedkeys()`로 입력한 `:!…`도) 그 셸 명령을 검사하고, `:w FILE`·`:saveas FILE`은 그 파일에 대한 쓰기로
+  봅니다. `tmux send-keys`는 입력할 글자(키 이름 `Enter`, `C-m` 등은 빼고)를 명령으로 검사하며, 대상이 adhoc의 SSH 창
+  (`ssh-<호스트>`, `=ssh-<호스트>`, 고유 접두사 `ssh-gp`, 패턴 `ssh-*`)이면 **그 호스트에서 친 명령**으로 봅니다(열린 SSH
+  창에 `zpool destroy tank`를 입력하는 경우). 같은 pane에 여러 번 나눠 보낸 글자(한 tmux의 `\;`든 따로 실행한 tmux든)는
+  이어서 한 줄로 검사합니다. critical 호스트가 있으면 pane id(`%3`)·창 번호·`{last}`·변수처럼 이름이 아닌 대상도 SSH
+  창일 수 있는 것으로 보고, 히스토리(`Up`)·자동완성(`Tab`)처럼 결과를 알 수 없는 키를 SSH 창에 보내면 확인합니다. 그 밖의
+  pane에 보내는 글자는 모든 벤더의 위험 패턴과 비교합니다. `tmux new-window`·`split-window`·`run-shell`·`display-popup`
+  등의 셸 명령 인자도 검사합니다.
 - 위험 패턴 — 리눅스: `rm -rf`, `mkfs`, `dd of=/dev/…`, `wipefs`, `reboot`, `shutdown`, `systemctl stop|restart <중요
   서비스>`(sshd, docker, kubelet, ceph, lustre…), `iptables -F`, `zpool destroy`, `ceph osd out|purge` 등. 스위치: `configure`,
   `write`, `copy running-config startup-config`, `reload`, `erase`, `commit`, `request system reboot`, `nv config apply` 등.
@@ -817,8 +921,36 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   (`claude -p`, flow 작업)에서는 **거부**합니다. 가드는 확인이나 거부를 더할 뿐 명령을 자동 승인하지 않습니다.
 - 속도: hook은 daemon이 쓰는 인벤토리 사본만 읽어 p95 20 ms 미만이고, 3초 안에 답하지 못하면 확인(무인 실행은
   거부)으로 답합니다(fail closed).
-- 한계: 원격에 이미 있는 스크립트(`ssh gpu1 ./wipe.sh`), 원격 셸의 함수·alias는 일반 호스트에서는 잡지 못합니다
-  (critical 호스트는 확인). 가드는 사고를 막는 안전망이지 권한 경계가 아닙니다.
+- **가드 설정 보호 (v0.10)**: 가드가 읽는 파일 — adhoc의 `config.toml`과 `hosts.toml`(`ADHOC_HOME`·`ADHOC_CONFIG`·
+  `ADHOC_HOSTS` 반영), adhoc이 읽는 ssh 설정과 그것이 `Include`하는 모든 파일(패턴 그대로, 새로 맞는 파일도 포함),
+  `hosts-cache.json`, 설치된 adhoc 플러그인 폴더(가드를 구현하는 `hooks.json`과 `bin/adhoc`) — 를 claude가 바꾸려 하면
+  확인을 묻습니다(`adhoc guard: ~/.config/adhoc/hosts.toml controls the remote guard; confirm this change.`; 폴더나
+  Include 패턴에 속한 파일은 `~/.ssh/config.d/new.conf (matches ~/.ssh/config.d/*.conf)`처럼 실제 파일과 규칙을 함께).
+  플러그인의 `bin/adhoc`이 가리키는 adhoc 실행 파일도 보호합니다(바꾸면 가드 전체가 바뀜). 무인 실행은 거부합니다.
+  Edit·Write·MultiEdit·NotebookEdit 도구는 새 동기 `PreToolUse` hook(같은 `adhoc hook PreToolUse guard`)이, Bash는
+  리디렉션(`>`, `>>`, `&>`, `>|`, `<>`), `tee [-a]`, `sponge`, `sed -i`, `perl -i`, `cp`/`mv`/`install`/`ln`/`rsync`의 대상
+  (`rsync SRC/ DIR`는 폴더 전체), 하드 링크(`ln`, `cp -l`)와 심볼릭 링크의 원본(같은 줄에서 만든 링크로 쓰는 것 포함),
+  `rm`/`unlink`/`truncate`/`shred`, `chmod`/`chown`, `dd of=`, `curl -o`, `wget -O`, `sort -o`, `tar -x -C`, `unzip -d`,
+  `find -delete/-exec`, 편집기 실행과 vim의 `:w FILE`, `git config -f/--file`(`--get`·`--list` 제외), `git -C DIR`·
+  `--work-tree` 기준의 경로, 인터프리터 코드(`python3 -c`, `awk`, 따라간 `python3 w.py` 등) 안의 보호 경로를 검사하고, 그 밖의
+  명령도 읽기만 하는 것으로 알려진 명령(`cat`, `grep`, `diff`, `ls`, `jq`, `git diff/log/show`, `base64`, `openssl dgst`,
+  `zip`·`7z a`의 원본, `gzip -c`/`-k` …)이 아니면 보호 파일을 인자로 받는 것만으로 확인합니다. 심볼릭 링크·하드 링크·`..`·상대 경로·`$HOME`·`cd "$X/..."` 뒤의 이름·일부만 변수인 경로
+  (`~/.config/adhoc/${X}hosts.toml`)로 가리켜도 같고, 읽기는 그대로 허용합니다. `adhoc doctor`의 `Guard inputs` 줄은 이
+  파일 수를 보여 주고, 표 아래에 한 겹 더 막고 싶을 때 `~/.claude/settings.json`에 합칠 `{"permissions": {"deny": [...]}}`
+  객체를 출력합니다(이 파일들과 `Edit(~/.claude/settings.json)`, `Edit(.claude/settings.local.json)`, `Edit(~/.claude.json)`;
+  이미 들어 있는 규칙은
+  빼고, 모두 있으면 출력하지 않음. adhoc은 그 파일을 읽기만 하니 직접 넣으세요).
+- **업그레이드 뒤**: Edit·Write 도구 보호는 업그레이드 **뒤에 시작(또는 suspend 후 다시 표시)한** claude 세션부터
+  적용됩니다. Claude Code는 세션을 시작할 때 플러그인 hook을 읽으므로, 이미 돌던 세션은 예전 `hooks.json`을 계속 씁니다
+  (Bash 검사는 `bin/adhoc`이 새 바이너리를 가리키므로 바로 적용). 오래 돈 세션은 다시 시작하거나 `z`로 suspend했다가
+  다시 표시하세요.
+- 한계: 원격에 이미 있는 스크립트(`ssh gpu1 ./wipe.sh`), 원격 셸의 함수·alias, 문자열을 이어 붙여 만든 인터프리터
+  코드는 일반 호스트에서는 잡지 못합니다(critical 호스트는 확인). `PATH`로 찾는 스크립트(`/` 없는 이름; 같은 줄에서
+  PATH에 넣은 폴더는 예외), makefile의 `include`, `/dev/fd/N`,
+  받은 뒤 실행하는 파일(`curl -o x.sh && bash x.sh`)은 따라가지 않습니다. `find -exec bash {}`·`xargs -I{} bash {}`처럼
+  실행할 파일이 실행 때 정해지면 인벤토리가 있을 때 확인합니다. claude가 `~/.claude/settings.json`(`disableAllHooks`,
+  `enabledPlugins`)을 고쳐 플러그인 hook 자체를 끄는 것은 이 가드가 막지 않습니다. 걱정되면 doctor의 스니펫(이 규칙이
+  들어 있음)을 `permissions.deny`에 넣으세요. 가드는 사고를 막는 안전망이지 권한 경계가 아닙니다.
 
 `config.toml`의 `[guard]`로 조정합니다([설정 레퍼런스](#guard)). 내장 `remote-ops` 에이전트와 skill
 (`/adhoc:remote-ops <작업>`)은 `adhoc exec --json`, 읽기 전용 먼저 → 근거 → 허가된 변경만, 가드를 우회하지 않기를
@@ -852,7 +984,8 @@ claude가 만든 HTML 리포트를 모아 보고 Windows 브라우저로 여는 
 - **열기** (`Enter`, `adhoc report open <번호|경로|제목>`): WSL이면 `wslview <파일>`(wslu 설치 시), 없으면
   `explorer.exe "$(wslpath -w <파일>)"`(5초 제한), 네이티브 리눅스는 `xdg-open`. 다른 프로그램을 쓰려면 tmux 서버
   환경에 `ADHOC_OPENER=<절대 경로>`(그 프로그램을 `<경로> <파일>`로 실행; `adhoc`을 실행한 셸의 값이 서버로 넘어감).
-  브라우저를 띄우지 못하면(wslview·interop·xdg-open 없음) 로컬 서버를 그 자리에서 켜고(기억하지 않음) URL을 보여 줍니다.
+  브라우저를 띄우지 못하면(wslview·interop·xdg-open 없음) 로컬 서버를 그 자리에서 켜고(기억하지 않음), 사이드바는
+  토큰이 든 URL을 클립보드에 복사하고 `http://127.0.0.1:7337/…`만 보여 줍니다. 전체 URL은 `adhoc report open`이 출력합니다.
 - **로컬 서버** (`s`, `adhoc report serve [--stop]`): `127.0.0.1`에만 바인딩하는 정적 서버를 켜고
   `http://127.0.0.1:7337/<토큰>/` 같은 URL을 보여 줍니다(포트가 쓰이면 다음 빈 포트). WSL2의 localhost 전달로
   Windows 브라우저에서도 열립니다. `<토큰>`은 서버를 켤 때마다 새로 만드는 128비트 무작위 값이고, 토큰이 없거나
@@ -931,6 +1064,8 @@ adhoc show|rename <id|name> ...
 adhoc kill <id|name> [--yes] [--worktree keep|remove|force] [--confirm delete]
 adhoc worktree remove [--force [--confirm delete]] <경로>
 adhoc resume [<id|name>]         인자가 없으면 표시 중인 세션
+adhoc suspend <id|name>... | --idle
+                                 idle·done 세션의 claude를 내려 메모리 확보 (표시하면 재개; 거절이 있으면 종료 코드 1)
 adhoc nav next|prev|jump <n>|attention
 adhoc focus sidebar|slot|toggle|hosts|sessions|flows|reports
 adhoc theme [<이름>]             테마 목록 / 실행 중인 adhoc의 테마 바꾸기 (유지됨)
@@ -944,8 +1079,9 @@ adhoc exec [-g|--group G]... [-H|--host H,...] [-t|--tag T] [--timeout 30s] [--p
 adhoc ssh [--close] <host>       호스트의 SSH 창 열기(보여 주기) / 닫기
 adhoc flow new "<목표>" [--cwd D] [--max-par N] [--in-place] [--allow-remote] [--yolo] [--model M]
                [--report] [--verify CMD] [--budget-usd X] [--budget-tokens N] [--budget-hard]
+               [--allow-claude-config]
 adhoc flow list [--json] | show <id> [--json] [--follow [--task T]] | logs <id> [task] [--raw]
-adhoc flow resume <id> [--budget-usd X] [--budget-tokens N] | cancel <id> [--grace 5s]
+adhoc flow resume <id> [--budget-usd X] [--budget-tokens N] [--allow-claude-config] | cancel <id> [--grace 5s]
 adhoc flow approve <id> <task> [--rule R]... | promote <id> <task> [--trust]
 adhoc report|reports list|ls [--json] | open <n|path|title> | serve [--stop]
 adhoc usage [--json] [--since 24h|7d|YYYY-MM-DD|RFC3339]
@@ -953,7 +1089,7 @@ adhoc bg list [--json] [--refresh] | attach <id>
 adhoc self-update [--check] [--version vX.Y.Z]
 adhoc restart-daemon             daemon만 다시 시작 (설정 다시 읽기, 업데이트한 바이너리 쓰기; 세션은 계속 돎)
 adhoc notify test
-adhoc doctor [--json] [--probe]  환경 진단 (실패가 있으면 종료 코드 1)
+adhoc doctor [--json] [--probe]  환경 진단 (실패가 있으면 종료 코드 1; --probe는 claude -p 요청 두 번)
 adhoc setup-wsl [--dry-run] [-y|--yes] [--force]
 adhoc help [--popup] | version
 ```
@@ -966,12 +1102,20 @@ sha256을 확인한 뒤, 실행 중인 바이너리 자리에 임시 파일을 �
 체크섬이 맞지 않으면 바이너리는 그대로이고, 사용자가 쓸 수 없는 위치의 바이너리는 받기 전에 거절합니다. `--check`는
 알려 주기만 합니다. 프록시 환경 변수(`HTTPS_PROXY`)를 따릅니다. `api.github.com`과 `github.com`에 닿아야 하며 미러는
 지원하지 않습니다. GitHub가 막힌 망에서는 `install.sh`를 `ADHOC_BASE_URL=<미러>`로 다시 실행해 업데이트하세요. 끝나면 변경 기록 링크를 보여 주고, 플러그인은 다음
-실행 때 다시 설치되며(세션은 계속 돎), 지금 새 daemon을 쓰려면 `adhoc restart-daemon`.
+실행 때 다시 설치되며(세션은 계속 돎), 지금 새 daemon을 쓰려면 `adhoc restart-daemon`. 이미 돌고 있는 claude 세션은
+시작할 때 읽은 플러그인 hook을 계속 쓰므로, 새 hook(v0.10의 Edit·Write 가드 등)은 다시 시작하거나 suspend 후 다시 표시한
+세션부터 적용됩니다.
 
 ### `adhoc doctor`
 
 환경을 점검해 항목마다 `✓`(정상) `⚠`(경고) `✗`(실패) `–`(건너뜀)과 해결 방법(`→`)을 보여 줍니다. 각 점검은 5초 안에
-끝나며, 멈춘 `wsl.exe`·`/mnt/c`가 있어도 doctor 전체가 멈추지 않습니다. 아무것도 고치지 않습니다.
+끝나며(`--probe`의 claude 요청은 제외), 멈춘 `wsl.exe`·`/mnt/c`가 있어도 doctor 전체가 멈추지 않습니다. 아무것도 고치지
+않습니다. 표 아래에는 가드 설정 파일을 Claude Code 권한 규칙으로 한 겹 더 막을 때 쓸 스니펫을 출력합니다
+(`Suggested extra layer (merge into ~/.claude/settings.json yourself; adhoc never writes it):` 다음에
+`{"permissions": {"deny": ["Edit(~/.config/adhoc/config.toml)", …]}}` 꼴의 JSON 객체). `~/.claude/settings.json`에 이미 있는
+규칙은 빼고 보여 주며, 모두 있으면 스니펫 대신 `Guard inputs` 줄에 `permissions.deny already blocks edits to them`이
+나옵니다. adhoc은 그 파일을 읽기만 하니 필요하면 직접 넣으세요. 힌트가 여러 개면 줄마다 `→`가 붙고, 직접 실행해 볼 명령은
+다음 줄에 들여 써서 보여 줍니다.
 
 화면에는 항목 이름(`WSL version`, `WSL idle timeout`, `Key bindings`, `adhoc plugin` …)이, `--json`에는 아래 id가
 나옵니다.
@@ -986,8 +1130,10 @@ sha256을 확인한 뒤, 실행 중인 바이너리 자리에 임시 파일을 �
 | `memory`, `disk` | 실행 중인 세션의 실제 메모리(프로세스 트리 RSS)로 어림한 세션당 메모리와 남은 메모리, `[limits] max_sessions_warn` 초과, 상태 디렉터리 여유 공간 |
 | `plugin`, `trust`, `leak` | 내장 플러그인 버전, 세션 폴더 신뢰 여부, Claude Code 세션 안에서 실행했는지 |
 | `ssh`, `ssh.control`, `hosts` | OpenSSH 설치, ControlMaster 소켓 디렉터리, 인벤토리(파싱 오류, 호스트 수). 어떤 호스트에도 접속하지 않음 |
+| `guard.inputs` | `Guard inputs`: 가드를 좌우하는 파일 수(config.toml, hosts.toml, ssh 설정과 Include, hosts-cache.json, 플러그인 폴더; [원격 명령 가드](#원격-명령-가드)). 힌트는 위의 `permissions.deny` 스니펫 (`--json`에서는 규칙 목록 JSON) |
 | `keys`, `theme` | `[keys]`의 거부·무시된 항목과 다른 프로그램 단축키와 겹치는 키, 알 수 없는 `ui.theme` |
 | `probe` | `--probe`일 때만: `claude -p`로 아주 짧은 요청 한 번(최대 90초). 인증·모델·네트워크 오류를 분류하고, 성공하면 응답한 모델, Agent·Workflow 도구 유무, Anthropic이 직접 응답했는지(게이트웨이 여부) |
+| `probe.schema` | `Structured output probe`, `--probe`일 때만 (v0.10): flow planner와 같은 호출(`claude -p --output-format json --json-schema <작은 스키마>`)을 `[flow] model`(비어 있으면 `haiku`)로 보냄(최대 60초). `✓ structured output OK; requested haiku, served <모델>; cost reported`. `✗ no structured_output in the result`는 게이트웨이가 `--json-schema`의 도구 스키마를 전달하지 않는다는 뜻으로, flow planner와 reviewer가 동작하지 않습니다. 경고는 `⚠ structured output OK; requested haiku, served <모델>` 줄 아래 힌트(`→`)로 나옵니다: `→ gateway reports no cost: …`는 `total_cost_usd`가 0이라 USD 예산이 어림값이라는 뜻(토큰 예산 권장), `→ the gateway serves <모델> for haiku; …`는 게이트웨이가 모델을 바꿔 보낸다는 뜻이며, 둘 다면 두 줄입니다. `ANTHROPIC_DEFAULT_*_MODEL`로 지정한 모델은 값 대신 `$ANTHROPIC_DEFAULT_HAIKU_MODEL`처럼 보이고 경고하지 않습니다. 자세한 해석은 [WSL 점검표 10번](docs/verification/wsl-checklist.md) |
 
 `--json`은 같은 결과를 JSON으로, `--probe`는 사용자 설정만 읽고(`--setting-sources user`) adhoc 상태 디렉터리에서
 실행하며 오류 메시지의 토큰·비밀번호는 `***`로 가립니다. 종료 코드는 실패가 있을 때만 1입니다.
@@ -1050,7 +1196,7 @@ max_parallel = 6          # 한 메시지에 띄우는 에이전트 수 상한 (
 ```toml
 [flow]
 max_par = 4               # flow 하나의 동시 작업자 수 (0 이하 = 4; flow new --max-par)
-model = ""                # planner·작업자 --model 기본값 (빈 값 = claude 기본)
+model = ""                # planner·작업자 --model 기본값 (빈 값 = claude 기본; doctor --probe의 구조화 출력 점검은 haiku)
 mcp = "none"              # 작업자의 MCP 서버: none | inherit | <mcp json 파일 경로>
 verify = ""               # 병합 뒤 flow worktree에서 돌릴 검사 명령, 예: "go test ./..."
 budget_usd = 0            # 새 flow의 비용 상한(USD, 0 = 없음)
@@ -1087,9 +1233,22 @@ deny = []                 # --disallowedTools: 어떤 모드에서도(--yolo 포
 ```toml
 [git]
 remote = ""               # push 원격 기본값 (git 설정에 없을 때; 빈 값 = 원격이 하나면 그것, 아니면 origin)
-[git.remotes]             # 저장소별 push 원격 (경로 = 원격; 그 저장소의 worktree에도 적용)
+[git.remotes]             # 저장소별 push 원격 (경로 = 원격; 저장소 밖에 둔 것을 포함해 그 저장소의 worktree에도 적용)
 # "~/src/api" = "gerrit"
 ```
+
+### `[worktree]`
+
+```toml
+[worktree]                # worktree 세션과 flow worktree의 위치 (v0.10)
+root = ""                 # 빈 값 = ~/.local/share/adhoc/worktrees (<root>/<저장소>-<해시8>/<이름>)
+                          # "repo" = 저장소 안 <저장소>/.adhoc/worktrees/<이름> (v0.6–v0.9 방식)
+                          # 그 밖의 절대 경로나 "~/..." (상대 경로는 경고 후 기본값)
+```
+
+다음 worktree부터 적용되며(`adhoc`을 다시 실행하면 daemon도 다시 읽음), 이미 있는 worktree는 그 자리에서 계속 씁니다
+([worktree 세션](#worktree-세션)). config.toml을 고친 뒤 `adhoc`을 다시 실행하기 전까지는 새 세션 폼(`M-n`)의 위치 미리보기가
+새 값을 보여 줘도 daemon은 예전 위치에 만듭니다. 바꾼 뒤에는 `adhoc`을 한 번 다시 실행하세요.
 
 ### `[ui]`
 
@@ -1154,7 +1313,12 @@ port = 7337               # 로컬 리포트 서버의 포트 (127.0.0.1; 쓰이
 ```toml
 [limits]
 max_sessions_warn = 20    # 살아 있는 세션이 이 수를 넘으면 새 세션을 만들 때 경고 (0 = 끔; 만들기는 막지 않음)
+suspend_idle_after = "0"  # 이 시간 이상 idle·done이고 화면에 없는 세션을 자동 일시정지 (v0.10; "0" = 끔, 예: "30m")
 ```
+
+`suspend_idle_after`는 기간 문자열(`"30m"`, `"2h"`)로 씁니다. 1분보다 짧으면 경고 후 1분이 되고, 따옴표 없는 숫자는
+나노초로 읽혀 결국 1분이 됩니다. daemon이 약 1분마다 확인하며, 시작할 때 읽으므로 바꾼 뒤 `adhoc restart-daemon`
+([유휴 세션 일시정지](#유휴-세션-일시정지)).
 
 ### `[remote]`
 
@@ -1209,7 +1373,8 @@ target = "linux"                          # all(기본) | linux | switch | 벤�
 
 경로: 설정 `~/.config/adhoc/{config.toml,hosts.toml}`, 상태 DB `~/.local/state/adhoc/adhoc.db`, 로그
 `~/.local/state/adhoc/logs/`, hook 스풀 `~/.local/state/adhoc/spool.jsonl`, 생성된 tmux 설정
-`~/.local/share/adhoc/tmux.conf`, 내장 플러그인 `~/.local/share/adhoc/plugin/`, 제어 소켓
+`~/.local/share/adhoc/tmux.conf`, 내장 플러그인 `~/.local/share/adhoc/plugin/`, worktree(기본)
+`~/.local/share/adhoc/worktrees/`, 호스트 캐시 `~/.local/state/adhoc/hosts-cache.json`, 제어 소켓
 `$XDG_RUNTIME_DIR/adhoc/ctl.sock`(없으면 `~/.local/state/adhoc/run/`).
 
 adhoc은 `~/.claude/settings.json`, `~/.claude.json` 등 Claude 설정을 **절대 수정하지 않고**, claude에 slash 명령을 대신
@@ -1257,8 +1422,9 @@ restart-daemon`). `adhoc notify test`로 확인하세요.
 **리포트가 브라우저로 안 열려요.**
 WSL에서는 `wslview`(패키지 `wslu`)가 있으면 그것을, 없으면 `explorer.exe`를 씁니다. Windows 실행 연동(interop)이 꺼져
 있으면 둘 다 안 됩니다(`adhoc doctor`의 `WSL interop` 줄). 열기에 실패하면 adhoc이 `127.0.0.1` 서버를 그 자리에서 켜고
-(daemon이 끝날 때까지, 다음 실행에는 기억하지 않음) 오류 메시지에 URL(`http://127.0.0.1:7337/...`)을 보여 주니 Windows
-브라우저에 붙여 넣으세요. 다른 브라우저 실행기는 `ADHOC_OPENER`.
+(daemon이 끝날 때까지, 다음 실행에는 기억하지 않음) 토큰이 든 URL을 클립보드에 복사합니다(화면에는
+`http://127.0.0.1:7337/…`만). Windows 브라우저에 붙여 넣으세요. 클립보드(OSC 52)가 안 되면 `adhoc report open <번호>`가
+전체 URL을 출력합니다. 다른 브라우저 실행기는 `ADHOC_OPENER`.
 
 **Reports 탭에 리포트가 안 보여요.**
 `~/reports`, 세션 폴더의 `reports/`, 세션이 Write/Edit 도구로 쓴 `.html`만 찾습니다. 셸 리다이렉트(`cat > x.html`)로 다른
@@ -1269,13 +1435,32 @@ WSL에서는 `wslview`(패키지 `wslu`)가 있으면 그것을, 없으면 `expl
 --refresh`로 확인하세요.
 
 **메모리가 부족해요 / 세션이 많아요.**
-`adhoc doctor`의 `memory`가 실제 세션당 메모리를 보여 줍니다. MCP 서버가 많으면 `mcp = "none"` 프로필을 쓰고,
+`adhoc doctor`의 `memory`가 실제 세션당 메모리를 보여 줍니다. 당분간 안 쓸 세션은 사이드바 `z`(한글 `ㅋ`)나
+`adhoc suspend --idle`로 일시정지하고, `[limits] suspend_idle_after = "30m"`으로 자동 일시정지를 켜 두면 표시할 때만
+다시 뜹니다([유휴 세션 일시정지](#유휴-세션-일시정지)). MCP 서버가 많으면 `mcp = "none"` 프로필을 쓰고,
 `claude.restore = "active"`(기본)를 유지해 재부팅 뒤 안 쓰는 세션은 띄우지 않게 하세요. 안 쓰는 세션은 `x`로 종료해도
 대화는 남습니다.
 
 **daemon만 다시 띄우고 싶어요 / 설정을 다시 읽게 하고 싶어요.**
-`[keys]`와 `ui.theme`은 `adhoc`을 다시 실행하면 적용됩니다. 그 밖의 설정(`[notify]`, `[reports]` 등)은 daemon 재시작:
-`adhoc restart-daemon`(팔레트에는 없고 CLI만). 세션은 영향받지 않습니다.
+`[keys]`, `ui.theme`, `[orchestration]`, `[worktree]`는 `adhoc`을 다시 실행하면 적용됩니다(서버가 떠 있어도 daemon이 다시
+읽음). 그 밖의 설정(`[notify]`, `[reports]`, `[limits]` 등; `[guard]`는 다음 Bash 명령부터, `[flow]`는 다음 `flow new`부터 바로 적용)은 daemon 재시작: `adhoc restart-daemon`(팔레트에는
+없고 CLI만). 세션은 영향받지 않습니다.
+
+**flow가 계획이나 리뷰에서 멈춰요 / planner가 실패해요.**
+`adhoc doctor --probe`의 `Structured output probe` 줄을 보세요. `✗ no structured_output in the result`이면 사내 게이트웨이가
+`--json-schema`(구조화 출력)를 전달하지 않는 것이라 flow의 planner와 reviewer가 동작하지 않습니다. 게이트웨이 담당자에게
+도구 정의 전달(tool use) 지원을 요청하세요. 세션과 `M-a` 오케스트레이션은 영향이 없습니다.
+
+**가드가 `hosts.toml`이나 `~/.ssh/config` 편집을 물어요.**
+v0.10부터 가드가 읽는 파일(설정, 인벤토리, ssh 설정과 Include, 호스트 캐시, 플러그인)은 claude가 바꾸기 전에 확인합니다.
+의도한 변경이면 승인하세요. flow 작업자처럼 아무도 답할 수 없는 실행에서는 거부되므로 대화형 세션에서 고치세요.
+
+**flow 작업이 "flows may not change Claude config"로 실패했어요.**
+작업자가 `.claude/` 아래 파일이나 `.mcp.json`을 바꿔서 커밋(또는 병합)을 거절한 것입니다. `adhoc flow promote <id> <작업>`으로
+남은 worktree를 열어 확인하고, 받아들이려면 `adhoc flow resume <id> --allow-claude-config`, 빼려면 보호 경로를 기준 상태로
+되돌린 뒤(지우기만 하면 안 되고 추적 파일은 복원; 통합에서 걸렸으면 되돌림을 작업 브랜치에 커밋) `adhoc flow resume <id>`.
+작업자 커밋에서 걸린 작업은 어느 쪽이든 작업자를 다시 돌리지 않습니다. 자세한 절차는 [flow 엔진](#flow-엔진)의 "거절된 뒤
+이어 가기".
 
 **`adhoc self-update`가 실패해요.**
 회사망에서 GitHub에 닿지 않으면 `HTTPS_PROXY`를 설정하거나, Releases에서 직접 받아 설치하세요([설치](#설치) 5단계).
@@ -1283,7 +1468,9 @@ WSL에서는 `wslview`(패키지 `wslu`)가 있으면 그것을, 없으면 `expl
 
 **adhoc을 완전히 지우려면?**
 `tmux -L adhoc kill-server`(모든 세션 종료), `rm ~/.local/bin/adhoc`, 필요하면 `~/.config/adhoc`, `~/.local/state/adhoc`,
-`~/.local/share/adhoc`. Claude의 대화 기록(`~/.claude`)은 adhoc이 만든 것이 아니므로 그대로 둡니다.
+`~/.local/share/adhoc`. 단 `~/.local/share/adhoc/worktrees/`에는 worktree 세션과 flow의 작업 사본(커밋하지 않은 작업
+포함)이 있으니 먼저 확인하고, 지운 뒤에는 각 저장소에서 `git worktree prune`을 실행하세요. Claude의 대화 기록(`~/.claude`)은
+adhoc이 만든 것이 아니므로 그대로 둡니다.
 
 ## 개발과 테스트
 
@@ -1292,7 +1479,7 @@ export PATH=$HOME/.local/go/bin:$PATH
 make build                 # bin/adhoc, bin/fakeclaude (CGO_ENABLED=0 정적 빌드)
 make test                  # 단위·통합 테스트 (go test ./...)
 make lint                  # go vet
-make e2e                   # 중첩 tmux 하네스 + 가짜 claude로 실제 키 입력 시나리오 (약 2분)
+make e2e                   # 중첩 tmux 하네스 + 가짜 claude로 실제 키 입력 시나리오 (약 3분)
 make perf                  # v0.9 성능: 세션 20개 + hook 100개/초 (약 2분, 목표를 넘으면 실패)
 go test -race ./...        # 경쟁 검사
 scripts/smoke-real.sh      # 실제 claude(haiku) 스모크 (선택; 토큰 소량)
@@ -1318,7 +1505,9 @@ scripts/release.sh v0.9.0  # dist/에 릴리스 tarball 2개 + checksums.txt
 - `cmd/fakeclaude`는 claude의 플래그·sessions 파일·transcript·hook을 흉내 내는 테스트 대역입니다(`/fake busy`,
   `/fake perm`, `/fake subagents`, `/fake write <경로>`, `agents --json`, `attach <id>`, `-p` flow 작업자 등).
 - 실제 claude 스모크는 격리된 `ADHOC_HOME`과 `--model haiku`로 돌고, 신뢰 대화상자에는 답하지 않으므로 대상 폴더를 미리
-  신뢰해 두어야 합니다. 시나리오와 결과는 [docs/verification/v0.9.md](docs/verification/v0.9.md).
+  신뢰해 두어야 합니다. 시나리오와 결과는 [docs/verification/v0.10.md](docs/verification/v0.10.md)와
+  [v0.9.md](docs/verification/v0.9.md). 실제 회사 PC에서 손으로 확인할 항목은
+  [docs/verification/wsl-checklist.md](docs/verification/wsl-checklist.md).
 - 문서: [아키텍처](docs/architecture.md), [로드맵](docs/roadmap.md), 설계
   [`docs/superpowers/specs/2026-11-28-adhoc-design.md`](docs/superpowers/specs/2026-11-28-adhoc-design.md), 버전별 계획
   `docs/superpowers/plans/`, 실측 자료 `docs/research/spikes/`.
@@ -1345,10 +1534,14 @@ reboot or `wsl --shutdown` the next `adhoc` brings every session back to its con
 5. `adhoc setup-wsl` (adds `[general] instanceIdleTimeout=-1` to `%UserProfile%\.wslconfig` after showing a diff, with a
    backup), then `wsl --shutdown` once in PowerShell. Without it WSL stops, killing the sessions, about 15 s after the
    last terminal closes.
-6. `adhoc doctor` checks everything; `adhoc doctor --probe` sends one tiny `claude -p` request through the gateway and
-   reports the model and whether the Agent and Workflow tools are available.
+6. `adhoc doctor` checks everything; `adhoc doctor --probe` sends two tiny `claude -p` requests through the gateway: a
+   plain one (the model, and whether the Agent and Workflow tools are available) and a structured-output one shaped like
+   the flow planner's `--json-schema` call (whether the gateway passes structured output through, which model actually
+   served the alias, and whether it reports cost; a zero cost means USD budgets are estimates, so prefer token budgets).
 7. Optional, Windows Terminal Shift+Enter newline: add
    `{ "command": { "action": "sendInput", "input": "\u001b\r" }, "keys": "shift+enter" }` to `"actions"`.
+8. Then walk through the manual corporate-PC checklist
+   [docs/verification/wsl-checklist.md](docs/verification/wsl-checklist.md) (Korean, about 30 minutes).
 
 ### Quick start
 
@@ -1363,7 +1556,7 @@ Global (no prefix; every Alt+letter is also bound to its Hangul 2-beolsik jamo, 
 `M-/` or `M-?` help, `M-w` grid of up to 4 sessions, `M-a` orchestration on/off, `M-g` git popup, `M-h` Hosts tab,
 `M-e` Reports tab, `M-r` resume, `M-z` zoom, `M-q` detach. None clashes with Claude Code or Windows Terminal defaults;
 `M-Enter`, `M-[` and `M-]` are never bound. `[keys]` rebinds them by action name. Sidebar: `j`/`k` move, `Enter` show,
-`/` filter, `n` new, `r` rename, `x` kill, `R` resume, `p` pin, `a` orchestration, `J`/`K` reorder, `o` group by
+`/` filter, `n` new, `r` rename, `x` kill, `R` resume, `z` suspend, `p` pin, `a` orchestration, `J`/`K` reorder, `o` group by
 status, `Space` mark for the grid, `w` grid, `l` events, `g` git, `N` new flow, `Tab` cycles Sessions, Hosts, Flows and
 Reports. The full tables are in the Korean [keys section](#전체-단축키) and in [docs/keybindings.md](docs/keybindings.md).
 
@@ -1382,7 +1575,8 @@ Reports. The full tables are in the Korean [keys section](#전체-단축키) and
   in parallel: use it for interactive work you steer. `adhoc flow new "<goal>"` runs a journaled pipeline (plan →
   parallel headless `claude -p` workers in their own worktrees → integrate on `adhoc/flow-<id>` → review → summary) that
   survives reboots, with per-role permission profiles, approvals for denied calls and budgets: use it to hand off a
-  multi-step goal. If your gateway exposes Claude Code's Workflow tool (`doctor --probe` says "Workflow yes"), ultracode
+  multi-step goal (a task that changes `.claude/**` or `.mcp.json` is not committed unless `--allow-claude-config`).
+  If your gateway exposes Claude Code's Workflow tool (`doctor --probe` says "Workflow yes"), ultracode
   works too.
 - **Git and worktrees:** live badges, a git popup (status, diff, log, commit with an optional `claude -p` message
   suggestion, push that never prompts for credentials), and isolated worktree sessions whose removal refuses to lose
@@ -1392,7 +1586,8 @@ Reports. The full tables are in the Korean [keys section](#전체-단축키) and
   `adhoc exec`, and a PreToolUse guard that asks before dangerous remote commands (denies them in unattended runs).
 - **Reports (v0.9):** the Reports tab (`M-e`) lists HTML reports from `~/reports` (`[reports] dirs`), each session's
   `reports/` and every `.html` a session wrote with Write/Edit; `Enter` opens one in the Windows browser (`wslview`, else
-  `explorer.exe`; `xdg-open` on native Linux; `ADHOC_OPENER` overrides), `s` starts a 127.0.0.1-only static server
+  `explorer.exe`; `xdg-open` on native Linux; `ADHOC_OPENER` overrides; if no browser starts, the sidebar copies the
+  served URL to the clipboard and shows only `host:port`), `s` starts a 127.0.0.1-only static server
   (port 7337 or the next free one; every URL carries a fresh 128-bit capability token, requests without it get 403; confined to report roots, no `..` or escaping symlinks), `y` copies the URL via
   OSC 52. The `/adhoc:html-report` skill and the reporter agent write self-contained single-file reports (inline CSS,
   light/dark, Korean font stack, print styles) to `~/reports/<date>-<slug>.html`.
@@ -1404,14 +1599,26 @@ Reports. The full tables are in the Korean [keys section](#전체-단축키) and
   stops, removes or respawns background sessions.
 - **Self-update (v0.9):** `adhoc self-update [--check] [--version vX.Y.Z]` downloads a release, verifies
   `checksums.txt` and atomically replaces the running binary; any failure leaves it untouched.
+- **Hardening (v0.10):** the remote guard follows local scripts (`bash fix.sh`, `./fix.sh`, `source`, `.`, behind
+  wrappers, three levels deep; reasons cite `file:line`, never content), text-scans interpreter scripts, and checks
+  `vim -c '!…'` and `tmux send-keys` (text sent to an adhoc `ssh-<host>` window counts as a command on that host). The
+  guard's own inputs (config.toml, hosts.toml, the ssh config and its Includes, hosts-cache.json, the plugin directory)
+  are protected: Edit/Write/MultiEdit/NotebookEdit and Bash writes to them ask (deny when unattended), and `adhoc doctor`
+  prints a suggested `permissions.deny` snippet it never writes. Flows refuse to commit `.claude/**` or `.mcp.json`
+  unless `adhoc flow new --allow-claude-config`. Worktrees live outside the repository by default
+  (`~/.local/share/adhoc/worktrees/<repo>-<hash8>/<slug>`; `[worktree] root = "repo"` keeps the old in-repo layout, and
+  existing in-repo worktrees keep working), so `git clean -ffdx` in the main checkout no longer destroys them. Idle
+  sessions can be suspended to free memory (sidebar `z`, palette, `adhoc suspend <name>… | --idle`,
+  `[limits] suspend_idle_after`); showing one resumes it with `claude --resume` and no prompt, and suspends survive
+  daemon restarts and reboots.
 - **Performance:** with 20 sessions under 100 hook events/s the daemon stays near 30 MiB RSS, hook-to-sidebar p95 is
   about 74 ms and a sidebar frame renders in under 1 ms ([docs/verification/v0.9.md](docs/verification/v0.9.md)).
 
 ### Configuration and safety
 
 `~/.config/adhoc/config.toml`: `[claude]`, `[profiles.<name>]` (model, permission_mode, mcp, orchestrate,
-max_subagents, extra_args), `[orchestration]`, `[flow]`, `[roles.<role>]`, `[git]`, `[ui]`, `[keys]`, `[notify]`,
-`[env] passthrough`, `[reports]`, `[limits]`, `[remote]`, `[guard]`; every key with its default is in the Korean
+max_subagents, extra_args), `[orchestration]`, `[flow]`, `[roles.<role>]`, `[git]`, `[worktree]`, `[ui]`, `[keys]`,
+`[notify]`, `[env] passthrough`, `[reports]`, `[limits]` (incl. `suspend_idle_after`), `[remote]`, `[guard]`; every key with its default is in the Korean
 [configuration reference](#설정-레퍼런스). Session panes get an allowlisted environment (`CLAUDECODE`, `CLAUDE_CODE_*`
 and `TMUX` are stripped). adhoc never writes Claude's settings (`~/.claude`, `~/.claude.json`), never types slash
 commands into claude, and never touches the default tmux server.
@@ -1422,4 +1629,5 @@ commands into claude, and never touches the default tmux server.
 resource check), `go test -race ./...`, and the opt-in real-claude smokes `scripts/smoke-real.sh` (`--recovery`,
 `--orchestrate`, `--flow`; haiku, isolated `ADHOC_HOME`, private `adhoc-smoke-*` sockets). Tests use only
 `adhoc-test-*`, `adhoc-e2e-*` and `adhoc-smoke-*` tmux sockets. See [docs/architecture.md](docs/architecture.md) for the
-process model and data flow, and [docs/roadmap.md](docs/roadmap.md) for what comes after v0.9.
+process model and data flow, [docs/roadmap.md](docs/roadmap.md) for the open backlog, and
+[docs/verification/v0.10.md](docs/verification/v0.10.md) for the latest verification record.

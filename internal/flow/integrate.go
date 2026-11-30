@@ -29,7 +29,9 @@ func VerdictSchema() string {
 }
 
 // TaskSlug is the worktree slug of a write task: its worktree is
-// <repo>/.adhoc/worktrees/flow-<flow>-<task> on branch
+// <worktree root>/<repo key>/flow-<flow>-<task> (or, in the
+// in-repository layout, <repo>/.adhoc/worktrees/flow-<flow>-<task>; see
+// run.layout) on branch
 // adhoc/flow-<flow>-<task>. (Task branches cannot live under the flow
 // branch's name, adhoc/flow-<flow>/<task>: git cannot store a ref both as
 // a branch and as a directory of branches.)
@@ -60,7 +62,7 @@ func (r *run) taskWorktree(ctx context.Context, id string) (string, error) {
 	// A runner that stopped between creating the worktree and recording
 	// it left it behind, with no commit of its own yet (the worker starts
 	// only after the journal write): adopt it.
-	path, branch, ok, err := gitx.FindWorktree(ctx, r.repo, slug)
+	path, branch, ok, err := gitx.FindWorktree(ctx, r.layout(), r.repo, slug)
 	if err != nil {
 		return "", err
 	}
@@ -68,7 +70,7 @@ func (r *run) taskWorktree(ctx context.Context, id string) (string, error) {
 	if ok {
 		base, err = gitx.Rev(ctx, r.repo, branch)
 	} else if base, err = gitx.Rev(ctx, r.repo, r.flow.Branch); err == nil {
-		path, branch, err = gitx.AddWorktree(ctx, r.repo, slug, base)
+		path, branch, err = gitx.AddWorktree(ctx, r.layout(), r.repo, slug, base)
 	}
 	if err != nil {
 		return "", err
@@ -112,6 +114,15 @@ func (r *run) integrate(ctx context.Context, id string, queued []string) (bool, 
 		return false, ""
 	}
 	t := r.task(id)
+	// A branch that changes Claude configuration (a worker's own commit)
+	// is not merged: the task fails and integrate stops, keeping the
+	// branches and the task worktree.
+	if err := r.mergeGate(ctx, t); err != nil {
+		if ctx.Err() == nil {
+			r.stopIntegrate(ctx, id, err)
+		}
+		return false, ""
+	}
 	r.progress(id, StageIntegrate+": merging "+t.Branch)
 	msg := mergeMessage(r.flow.ID, t)
 	conflicts, err := gitx.Merge(ctx, r.flow.Worktree, t.Branch, msg)
@@ -211,6 +222,11 @@ func (r *run) recoverMerge(ctx context.Context, writes []string) (string, error)
 		return id, nil
 	}
 	r.progress(id, StageIntegrate+": finishing the merge of "+t.Branch+" an earlier run left in progress")
+	// A merge that changes Claude configuration is neither resolved nor
+	// concluded: it stays in progress for the user.
+	if err := r.concludeGate(ctx, id); err != nil {
+		return id, err
+	}
 	conflicts, err := gitx.UnmergedFiles(ctx, wt)
 	if err != nil {
 		return id, err
@@ -261,7 +277,12 @@ func (r *run) stopIntegrate(ctx context.Context, id string, err error) {
 	reason := fmt.Sprintf("integrate stopped: %v; branch %s is kept", err, r.flow.Branch)
 	if id != "" {
 		reason = fmt.Sprintf("integrate stopped at task %s: %v; branches %s and %s are kept", id, err, r.task(id).Branch, r.flow.Branch)
-		r.setTask(ctx, id, TaskFailed, "integrate: "+firstLine(err.Error()), func(t *store.FlowTask) {
+		detail := "integrate: " + firstLine(err.Error())
+		var ce *ClaudeConfigError
+		if errors.As(err, &ce) {
+			detail = "integrate: " + ce.Short()
+		}
+		r.setTask(ctx, id, TaskFailed, detail, func(t *store.FlowTask) {
 			o, _ := DecodeOutcome(t.ResultJSON)
 			o.Note = "integrate: " + err.Error()
 			t.ResultJSON = outcomeJSON(o)
@@ -302,6 +323,11 @@ func (r *run) resolve(ctx context.Context, id string, conflicts []string, msg st
 			why += fmt.Sprintf(" (resolver %s: %s)", res.Class, firstLine(res.Text))
 		}
 		return fmt.Errorf("merge conflict in %s not resolved: %s", strings.Join(conflicts, ", "), why)
+	}
+	// Neither the merged branch nor the resolver may bring Claude
+	// configuration: the merge stays in progress.
+	if err := r.concludeGate(ctx, id); err != nil {
+		return err
 	}
 	if err := gitx.ConcludeMerge(ctx, r.flow.Worktree, msg+"\n\nConflicts resolved by the adhoc resolver: "+strings.Join(conflicts, ", ")); err != nil {
 		return fmt.Errorf("conclude the merge: %w", err)

@@ -134,7 +134,26 @@ func (g *guardRun) rawFallback() {
 // reports whether nothing more is to be done with the command.
 func (g *guardRun) localLauncher(name string, av []eword, ci *cmdInfo, env *evalEnv, depth int) bool {
 	args := av[1:]
+	if interpreters[name] {
+		// python3 fix.py: the script file is scanned (guard_exec.go); the
+		// arguments get the text scan below as well.
+		if i := interpScriptArg(name, args); i >= 0 {
+			g.execFile(args[i], viaInterp, env, depth)
+		}
+		if mod, ok := pythonModule(name, args); ok {
+			g.execModule(mod, env, depth)
+		}
+	}
 	switch {
+	case makeLaunchers[name]:
+		g.makeLaunch(name, args, env, depth)
+		return false
+	case vimLaunchers[name]:
+		g.vimLaunch(name, args, ci, env, depth)
+		return true
+	case name == "tmux":
+		g.tmuxLaunch(args, env, depth)
+		return true
 	case codeRunners[name] || launchers[name]:
 		text := joinText(args)
 		if in := ci.stdin(); in.has && in.kind == stStatic && codeRunners[name] {
@@ -142,6 +161,9 @@ func (g *guardRun) localLauncher(name string, av []eword, ci *cmdInfo, env *eval
 		}
 		if remoteToolRE.MatchString(text) {
 			g.fallback(text)
+		}
+		if codeRunners[name] {
+			g.interpFollow(text, nil, env, depth)
 		}
 		return true
 	case name == "git":

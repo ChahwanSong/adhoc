@@ -889,7 +889,7 @@ func TestLoadsAdhocPlugin(t *testing.T) {
 	for ev, defs := range hooks {
 		want := 1
 		if ev == evPreToolUse {
-			want = 2
+			want = 3 // status, the Bash guard, the file-tool guard (v0.10)
 		}
 		if len(defs) != want {
 			t.Errorf("%s: %d hooks, want %d", ev, len(defs), want)
@@ -899,6 +899,10 @@ func TestLoadsAdhocPlugin(t *testing.T) {
 			g := defs[1]
 			if g.async || g.matcher != "Bash" || !reflect.DeepEqual(g.args, []string{"hook", ev, "guard"}) {
 				t.Errorf("%s guard: %+v", ev, g)
+			}
+			g = defs[2]
+			if g.async || g.matcher != "Edit|Write|MultiEdit|NotebookEdit" || !reflect.DeepEqual(g.args, []string{"hook", ev, "guard"}) {
+				t.Errorf("%s file guard: %+v", ev, g)
 			}
 		}
 		d := defs[0]

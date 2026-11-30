@@ -218,6 +218,8 @@ func (d *Daemon) gridPicks(ctx context.Context, ids []string) ([]*session, error
 				}
 			}
 			switch {
+			case s.suspending:
+				return nil, fmt.Errorf("session %q is being suspended; try again in a moment", s.rec.Name)
 			case s.missing:
 				return nil, fmt.Errorf("session %q is not running; resume it first", s.rec.Name)
 			case s.dead:
@@ -226,7 +228,7 @@ func (d *Daemon) gridPicks(ctx context.Context, ids []string) ([]*session, error
 		}
 		return picks, nil
 	}
-	live := func(s *session) bool { return s != nil && !s.missing && !s.dead }
+	live := func(s *session) bool { return s != nil && !s.missing && !s.dead && !s.suspending }
 	if s := d.shownSession(); live(s) {
 		add(s)
 	}

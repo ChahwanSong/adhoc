@@ -11,6 +11,9 @@ package flow
 //
 //	sleep <ms>             wait
 //	write <path> <text>    write text+"\n" to path (relative to the cwd)
+//	remove <path>          delete path (relative to the cwd), as a Bash rm
+//	commit <message>       `git add -A` and `git commit` in the cwd (a
+//	                       worker that commits by itself)
 //	deny <command>         report a Bash permission denial
 //	error <status>         fail with api_error_status (exit 1)
 //	error-once <status>    the same, only on the first call for task+stage
@@ -347,6 +350,22 @@ func fakeWorker(dir string, c *call, schema string) int {
 			}
 			printJSON(map[string]any{"type": "assistant", "session_id": sid, "message": map[string]any{
 				"content": []map[string]any{{"type": "tool_use", "name": "Write", "id": "toolu_w", "input": map[string]any{"file_path": path}}}}})
+		case "remove":
+			if filepath.IsAbs(rest) || strings.HasPrefix(filepath.Clean(rest), "..") {
+				fmt.Fprintln(os.Stderr, "fake: refusing path", rest)
+				return 2
+			}
+			if err := os.Remove(rest); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+		case "commit":
+			for _, args := range [][]string{{"add", "-A"}, {"commit", "-q", "-m", rest}} {
+				if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+					fmt.Fprintf(os.Stderr, "fake: git %s: %v\n%s", args[0], err, out)
+					return 2
+				}
+			}
 		case "deny":
 			denials = append(denials, map[string]any{"tool_name": "Bash", "tool_use_id": "toolu_d",
 				"tool_input": map[string]any{"command": rest, "description": "fake"}})

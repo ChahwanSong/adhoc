@@ -33,6 +33,9 @@ type eword struct {
 	dynamic bool // contains an expansion the guard could not resolve
 	obfusc  bool // ... produced by a decoder (base64 -d, xxd -r, ...)
 	quoted  bool
+	// placeholder: find -exec's {} or xargs -I's replacement string, a
+	// file chosen when the command runs.
+	placeholder bool
 }
 
 func texts(ws []eword) []string {
@@ -69,7 +72,11 @@ func cmdName(s string) string {
 
 func (g *guardRun) step() bool {
 	g.steps++
-	if g.steps > maxGuardSteps {
+	limit := maxGuardSteps
+	if g.followed > 0 {
+		limit = maxScriptSteps // local scripts: up to 64 KiB of commands
+	}
+	if g.steps > limit {
 		g.exhausted = true
 	}
 	return !g.exhausted
@@ -84,10 +91,22 @@ func (g *guardRun) script(s *shScript, at *target, env *evalEnv, depth int) {
 		g.exhausted = true
 		return
 	}
+	frame := g.frameFor(s)
 	for _, pl := range s.pipes {
+		if frame != nil {
+			frame.setOff(pl.off)
+		}
 		for i, el := range pl.elems {
 			if g.exhausted {
 				return
+			}
+			if el.fn != "" && at == nil && len(g.scripts) > 0 {
+				// Inside a followed local script (a sourced ~/.bashrc, a
+				// library), a function runs only when called: its body is
+				// evaluated then (run). On the typed command line it is
+				// analysed as if it ran, as before.
+				g.defineFunc(el)
+				continue
 			}
 			last := i == len(pl.elems)-1
 			if el.sub != nil {
@@ -97,6 +116,7 @@ func (g *guardRun) script(s *shScript, at *target, env *evalEnv, depth int) {
 						cmd: "( ... ) > file", note: unresolvedNote(at)})
 				}
 				if at == nil {
+					g.protectedRedirs(g.expandRedirs(el.redirs, env, at, depth), "( ... )")
 					g.localEffects(nil, el.redirs, last)
 				}
 				continue
@@ -268,7 +288,10 @@ func (g *guardRun) command1(cmd *shCmd, upstream []shElem, at *target, env, stor
 				store.vars[name] = v
 			}
 		}
-		g.expandRedirs(cmd.redirs, env, at, depth)
+		rs := g.expandRedirs(cmd.redirs, env, at, depth)
+		if at == nil {
+			g.protectedRedirs(rs, "")
+		}
 		return
 	}
 	adhocEnv := false
@@ -295,6 +318,9 @@ func (g *guardRun) command1(cmd *shCmd, upstream []shElem, at *target, env, stor
 		depth: depth, local: at == nil, adhocEnv: adhocEnv, prefix: prefix}
 	if len(upstream) == 0 {
 		ci.inherit = g.inherit
+	}
+	if at == nil {
+		g.protectedRedirs(ci.redirs, joinText(av))
 	}
 	g.run(av, ci, at, env, depth)
 }
@@ -333,6 +359,12 @@ func (g *guardRun) expandWord(w shWord, env *evalEnv, at *target, depth int, spl
 			}
 		case partParam:
 			v, ok := env.vars[p.text]
+			if !ok && at == nil {
+				if val, known := g.localVar(p.text); known {
+					splice(val, p.quoted)
+					continue
+				}
+			}
 			if !ok || v.dynamic || len(v.vals) != 1 {
 				cur.b.WriteString("$" + p.text)
 				cur.dyn = true
@@ -354,6 +386,12 @@ func (g *guardRun) expandWord(w shWord, env *evalEnv, at *target, depth int, spl
 			cur.b.WriteString(p.text)
 			cur.dyn = true
 		default:
+			if at == nil {
+				if val, known := g.localSpecial(p.text); known {
+					splice(val, p.quoted)
+					continue
+				}
+			}
 			cur.b.WriteString(p.text)
 			cur.dyn = true
 		}
@@ -521,6 +559,7 @@ var interpreters = map[string]bool{
 // scripts and remote tools, and checks what is left when it runs remotely.
 func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth int) {
 	stdinArgs := false // xargs/parallel: more arguments arrive on stdin
+	env = prefixEnv(ci, at, env)
 	for len(av) > 0 && !g.exhausted {
 		w0 := av[0]
 		if w0.dynamic {
@@ -532,9 +571,13 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 				g.add(finding{kind: findObfuscated, host: at.label, pattern: pat, cmd: joinText(av)})
 			} else {
 				// A local program the guard cannot name ($x, "$(command
-				// -v ssh)") may be ssh: scan the whole line.
+				// -v ssh)") may be ssh: scan the whole line. "$SHELL"
+				// fix.sh runs a script: it is followed too.
 				g.rawFallback()
 				g.flowFallback(g.raw)
+				if a := av[1:]; len(a) > 0 && !a[0].dynamic && (strings.HasSuffix(a[0].text, ".sh") || strings.HasSuffix(a[0].text, ".bash")) {
+					g.execFile(a[0], viaShell, env, depth)
+				}
 			}
 			return
 		}
@@ -543,12 +586,19 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 		if at == nil && (name == "cd" || name == "pushd" || name == "popd") {
 			// Relative local paths are no longer known (a subshell's cd
 			// would not even last): they count as unreadable from now on.
+			// Local script names are looked up in every directory the cd
+			// may lead to (execDirs).
 			g.cwd, g.cdSeen = "", true
+			g.noteCd(name, args)
 		}
 		if at == nil && g.flowMode {
 			// Every stage of an unwrap (sudo, env, timeout, xargs ...)
 			// comes through here.
 			g.flowLocal(name, args, ci, stdinArgs)
+		}
+		if at == nil {
+			g.protectedWrite(name, args)
+			g.noteCopy(name, args)
 		}
 		if !w0.quoted {
 			switch name {
@@ -594,11 +644,29 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 				g.shellStdin(av, ci, at, env, depth)
 				return
 			}
+			if at == nil && len(args) > 0 {
+				g.execFile(args[0], viaSource, env, depth)
+				return
+			}
+		}
+		if at == nil && strings.Contains(w0.text, "/") && !strings.HasSuffix(w0.text, "/") {
+			// A local script (./fix.sh, dir/x, /abs/x) is followed; the
+			// rules for its name still apply (a /usr/local/bin/ssh wrapper
+			// script is ssh too).
+			g.execFile(w0, viaPath, env, depth)
+		} else if at == nil {
+			g.pathLookup(w0, ci, env, depth)
+		}
+		if at == nil && g.callFunc(w0.text, env, depth) {
+			return
 		}
 		if at == nil && !w0.quoted && g.localLauncher(name, av, ci, env, depth) {
 			return
 		}
 		if rest, ok := g.unwrap(name, args, ci, at, env, depth, &stdinArgs); ok {
+			if name == "env" {
+				env = prefixEnv(ci, at, env) // env NAME=VALUE ...
+			}
 			av = rest
 			continue
 		}
@@ -634,6 +702,30 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 		g.leaf(av, ci, at)
 		return
 	}
+}
+
+// prefixEnv is env with the variables a local command sets for itself
+// (NAME=VALUE before it, env NAME=VALUE) exported, so a script it runs
+// sees them ($HOME of `HOME=. bash run.sh`). PWD is not taken: a shell
+// resets a PWD that does not name its working directory.
+func prefixEnv(ci *cmdInfo, at *target, env *evalEnv) *evalEnv {
+	if at != nil || ci == nil || len(ci.prefix) == 0 {
+		return env
+	}
+	var c *evalEnv
+	for k, v := range ci.prefix {
+		if k == "PWD" {
+			continue
+		}
+		if c == nil {
+			c = env.child()
+		}
+		c.vars[k] = varVal{vals: []string{v.text}, dynamic: v.dynamic}
+	}
+	if c == nil {
+		return env
+	}
+	return c
 }
 
 func hasAnyFlag(args []eword, flags ...string) bool {
@@ -734,14 +826,23 @@ func (g *guardRun) remoteFallback(at *target, text string) {
 func (g *guardRun) shell(name string, args []eword, ci *cmdInfo, at *target, env *evalEnv, depth int) {
 	self := []eword{{text: name}}
 	cmode, smode := false, false
+	var startup []eword // --rcfile/--init-file FILE
 	i := 0
 	for i < len(args) {
 		a := args[i].text
-		if a == "--" || a == "-" {
+		if a == "-" { // the script is stdin; the words are its arguments
+			smode = true
+			i++
+			break
+		}
+		if a == "--" {
 			i++
 			break
 		}
 		if a == "-o" || a == "+o" || a == "-O" || a == "+O" || a == "--rcfile" || a == "--init-file" {
+			if (a == "--rcfile" || a == "--init-file") && i+1 < len(args) {
+				startup = append(startup, args[i+1])
+			}
 			i += 2
 			continue
 		}
@@ -761,6 +862,20 @@ func (g *guardRun) shell(name string, args []eword, ci *cmdInfo, at *target, env
 		}
 		break
 	}
+	if at == nil {
+		// Startup files the shell reads first: --rcfile/--init-file, and
+		// $BASH_ENV / $ENV (followed whenever the line sets them).
+		for _, v := range []string{"BASH_ENV", "ENV"} {
+			if w, set := setVar(v, ci, env); set {
+				startup = append(startup, w)
+			}
+		}
+		for _, f := range startup {
+			if f.text != "" || f.dynamic {
+				g.execFile(f, viaShell, env, depth)
+			}
+		}
+	}
 	switch {
 	case cmode && i < len(args):
 		g.nestedScript(args[i:i+1], at, env, depth)
@@ -769,7 +884,9 @@ func (g *guardRun) shell(name string, args []eword, ci *cmdInfo, at *target, env
 		g.shellStdin(append(self, args...), ci, at, env, depth)
 	case i < len(args) && stdinPaths[args[i].text]: // bash /dev/stdin
 		g.shellStdin(append(self, args...), ci, at, env, depth)
-	case i < len(args): // a script file: its content is unknown
+	case i < len(args) && at == nil: // a local script file: followed
+		g.execFile(args[i], viaShell, env, depth)
+	case i < len(args): // a remote script file: its content is unknown
 		g.leaf(append([]eword{{text: "sh"}}, args...), ci, at)
 	default:
 		g.shellStdin(append(self, args...), ci, at, env, depth)
@@ -832,8 +949,11 @@ func (g *guardRun) findExec(args []eword, at *target, env *evalEnv, depth int, s
 			}
 			sub := append([]eword{}, args[i+1:min(j, len(args))]...)
 			for k := range sub {
-				if sub[k].text == "{}" {
-					sub[k].dynamic = false
+				if strings.Contains(sub[k].text, "{}") {
+					sub[k].placeholder = true
+					if sub[k].text == "{}" {
+						sub[k].dynamic = false
+					}
 				}
 			}
 			g.run(sub, &cmdInfo{g: g, env: env, depth: depth}, at, env, depth+1)
@@ -890,6 +1010,11 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 		rest, mode := skipOpts(args, "ughpCDrtUTR", []string{"--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--role", "--type", "--other-user", "--command-timeout"})
 		if at == nil && (strings.Contains(mode, "D") || hasFlagPrefix(texts(args[:len(args)-len(rest)]), "--chdir")) {
 			g.cwd, g.cdSeen = "", true // sudo -D: relative paths are no longer known
+			if dirs := optArgs(args[:len(args)-len(rest)], []string{"-D"}, []string{"--chdir"}); len(dirs) > 0 {
+				g.chdir(dirs[len(dirs)-1]) // scripts are looked up there too
+			} else {
+				g.dirsUnknown = true
+			}
 		}
 		rest = skipAssignments(rest)
 		switch {
@@ -916,6 +1041,16 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 			a := args[i].text
 			if at == nil && (a == "-C" || strings.HasPrefix(a, "--chdir") || (strings.HasPrefix(a, "-C") && !strings.HasPrefix(a, "--"))) {
 				g.cwd, g.cdSeen = "", true // env -C: relative paths are no longer known
+				switch {
+				case (a == "-C" || a == "--chdir") && i+1 < len(args):
+					g.chdir(args[i+1]) // scripts are looked up there too
+				case strings.HasPrefix(a, "--chdir="):
+					g.chdir(eword{text: strings.TrimPrefix(a, "--chdir="), dynamic: args[i].dynamic})
+				case strings.HasPrefix(a, "-C") && len(a) > 2:
+					g.chdir(eword{text: a[2:], dynamic: args[i].dynamic})
+				default:
+					g.dirsUnknown = true
+				}
 			}
 			switch {
 			case a == "--":
@@ -944,11 +1079,18 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 			break
 		}
 		rest := args[min(i, len(args)):]
-		for len(rest) > 0 && !rest[0].dynamic && assignRE.MatchString(rest[0].text) {
+		for len(rest) > 0 && assignRE.MatchString(rest[0].text) {
 			n, v, _ := strings.Cut(rest[0].text, "=")
 			n = strings.TrimSuffix(n, "+")
-			ci.adhocEnv = ci.adhocEnv || adhocEnvVars[n]
-			g.commandVar(n, eword{text: v}, at, env, depth)
+			val := eword{text: v, dynamic: rest[0].dynamic}
+			if ci != nil {
+				ci.adhocEnv = ci.adhocEnv || adhocEnvVars[n]
+				if ci.prefix == nil {
+					ci.prefix = map[string]eword{}
+				}
+				ci.prefix[n] = val
+			}
+			g.commandVar(n, val, at, env, depth)
 			rest = rest[1:]
 		}
 		return append(pre, rest...), true
@@ -1063,6 +1205,7 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 		if strings.Contains(mode, "x") {
 			return rest, true
 		}
+		defer g.withVia("run by watch")()
 		g.nestedScript(rest, at, env, depth)
 		return nil, true
 	case "script":
@@ -1102,11 +1245,20 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 	case "parallel":
 		rest, _ := skipOpts(args, "jSadInNLX", []string{"--jobs", "--sshlogin", "--arg-file", "--delimiter", "--max-args",
 			"--max-lines", "--colsep", "--joblog", "--results", "--tmpdir", "--timeout", "--delay", "--retries"})
+		var vals []eword // the ::: arguments, each run with the command
+		static := true
 		for i, a := range rest {
 			if a.text == ":::" || a.text == "::::" {
+				vals, static = parallelValues(rest[i:])
 				rest = rest[:i]
 				break
 			}
+		}
+		if static && len(vals) > 0 && len(vals) <= maxParallelValues && len(rest) > 0 {
+			for _, v := range vals {
+				g.run(parallelArgv(rest, v), &cmdInfo{g: g, env: env, depth: depth, local: at == nil, in: &stdinInfo{}}, at, env, depth+1)
+			}
+			return nil, true
 		}
 		*stdinArgs = true
 		ci.in = &stdinInfo{}
@@ -1121,6 +1273,58 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 		return rest, true
 	}
 	return nil, false
+}
+
+// maxParallelValues bounds the parallel ::: arguments evaluated one by
+// one; more are left to the stdin-argument rules.
+const maxParallelValues = 16
+
+// parallelValues returns the arguments of parallel's ::: groups (from the
+// first ::: or ::::); static is false when a :::: file or an unresolved
+// word supplies some.
+func parallelValues(args []eword) (vals []eword, static bool) {
+	static = true
+	files := false
+	for _, a := range args {
+		switch {
+		case a.text == ":::":
+			files = false
+		case a.text == "::::" || a.text == ":::+" || a.text == "::::+":
+			files = a.text != ":::+"
+			if files {
+				static = false
+			}
+		case files:
+		case a.dynamic:
+			static = false
+		default:
+			vals = append(vals, a)
+		}
+	}
+	return vals, static
+}
+
+// parallelArgv is the command parallel runs for the argument v: v in
+// place of {} (other replacement strings stay unresolved), or appended
+// when the command has none.
+func parallelArgv(cmd []eword, v eword) []eword {
+	out := make([]eword, 0, len(cmd)+1)
+	replaced := false
+	for _, w := range cmd {
+		if strings.Contains(w.text, "{") && strings.Contains(w.text, "}") {
+			replaced = true
+			if t := strings.ReplaceAll(w.text, "{}", v.text); !strings.Contains(t, "{") {
+				w.text = t
+			} else {
+				w.dynamic = true
+			}
+		}
+		out = append(out, w)
+	}
+	if !replaced {
+		out = append(out, v)
+	}
+	return out
 }
 
 // feedArgs completes an xargs command line from a static stdin, or marks
@@ -1144,7 +1348,7 @@ func (g *guardRun) feedArgs(argv []eword, repl string, ci *cmdInfo) (out []eword
 		}
 		for i := range out {
 			if strings.Contains(out[i].text, repl) {
-				out[i].dynamic = true
+				out[i].dynamic, out[i].placeholder = true, true
 			}
 		}
 		return out, false

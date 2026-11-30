@@ -281,7 +281,7 @@ func (d *Daemon) hostsLoop(ctx context.Context) {
 		// every hostsCacheRefresh so the guard (which trusts a cache for
 		// a minute) keeps using it instead of loading the files itself.
 		if !wroteOnce || !reflect.DeepEqual(cached, inv.Hosts) || time.Since(wroteAt) >= hostsCacheRefresh {
-			if err := remote.WriteHostsCacheAt(cacheFile, inv.Hosts, started); err != nil {
+			if err := remote.WriteInventoryCache(cacheFile, inv, started); err != nil {
 				d.logOnce("hosts: write %s: %v", cacheFile, err)
 			} else {
 				cached, wroteOnce, wroteAt = inv.Hosts, true, time.Now()

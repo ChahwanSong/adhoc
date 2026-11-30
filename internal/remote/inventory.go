@@ -107,6 +107,11 @@ type Group struct {
 type Inventory struct {
 	Hosts  []Host  // sorted by Group, then Name
 	Groups []Group // sorted by Name; every group a host uses is present
+	// Files are the source files read or looked for: the ssh config,
+	// every file it Includes, and hosts.toml. Globs are the ssh config's
+	// Include patterns (absolute), whose new matches would be read too.
+	Files []string
+	Globs []string
 }
 
 // LoadInventory returns the hosts from the ssh client config at
@@ -213,7 +218,10 @@ func load(sshConfigPath, hostsTOMLPath, home string) (Inventory, error) {
 			groups[h.Group] = Group{Name: h.Group}
 		}
 	}
-	inv := Inventory{Hosts: hosts}
+	inv := Inventory{Hosts: hosts, Files: slices.Clone(sc.files), Globs: slices.Clone(sc.globs)}
+	if hostsTOMLPath != "" {
+		inv.Files = append(inv.Files, hostsTOMLPath)
+	}
 	for _, g := range groups {
 		inv.Groups = append(inv.Groups, g)
 	}

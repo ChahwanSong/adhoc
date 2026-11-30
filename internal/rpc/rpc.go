@@ -62,9 +62,11 @@ const (
 	// MethodSessionRecentDirs lists the directories sessions ran in,
 	// ranked by frecency, for the new-session form and the palette.
 	MethodSessionRecentDirs = "session.recentDirs" // params: RecentDirsParams; result: RecentDirsResult
-	// MethodDaemonReload re-reads config.toml's ui.theme and [keys] (no
-	// params). The launcher calls it after re-sourcing tmux.conf on a
-	// running server, so the daemon's theme and key hints agree with tmux.
+	// MethodDaemonReload re-reads config.toml's ui.theme, [keys],
+	// [orchestration] and [worktree] (no params). The launcher calls it
+	// after re-sourcing tmux.conf on a running server, so the daemon's
+	// theme and key hints agree with tmux; other settings still need a
+	// daemon restart.
 	MethodDaemonReload = "daemon.reload"
 
 	// v0.5 methods.
@@ -138,7 +140,44 @@ const (
 	// NewResult). A background session already attached is shown again.
 	// Background sessions are never stopped or removed by adhoc.
 	MethodBGAttach = "bg.attach"
+
+	// MethodSessionSuspend (v0.10) stops the claude process of idle
+	// sessions to free memory (params SuspendParams, result
+	// SuspendResult). A suspended session keeps its conversation and
+	// starts again (claude --resume, no prompt) when shown. The call
+	// returns once the processes were signalled; the snapshot shows each
+	// session Suspended once its process has gone.
+	MethodSessionSuspend = "session.suspend"
 )
+
+// SuspendParams are the session.suspend parameters: the sessions to
+// suspend (id, name or id prefix), or Idle for every session that can be
+// suspended now (idle or done, not on screen, nothing running). IDs and
+// Idle are mutually exclusive.
+type SuspendParams struct {
+	IDs  []string `json:"ids,omitempty"`
+	Idle bool     `json:"idle,omitempty"`
+}
+
+// SuspendResult is the session.suspend result, by session name:
+// Suspended were signalled now, Already were suspended (or being
+// suspended) before, Refused could not be suspended (busy, on screen,
+// not running, unknown).
+type SuspendResult struct {
+	Suspended []string         `json:"suspended,omitempty"`
+	Already   []string         `json:"already,omitempty"`
+	Refused   []SuspendRefusal `json:"refused,omitempty"`
+}
+
+// SuspendRefusal is one session session.suspend did not suspend, and why
+// (a sentence naming the session). Short says why in a few words without
+// the name (for the sidebar's footer, where the row is selected).
+type SuspendRefusal struct {
+	ID     string `json:"id,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Reason string `json:"reason"`
+	Short  string `json:"short,omitempty"`
+}
 
 // Usage is a token count split like the API reports it (v0.9).
 type Usage struct {
@@ -740,7 +779,8 @@ type NewParams struct {
 	Profile string `json:"profile,omitempty"`
 	Trust   bool   `json:"trust,omitempty"`
 	// Worktree (v0.6) starts the session in a new isolated git worktree of
-	// the repository containing Cwd (<repo>/.adhoc/worktrees/<slug> on
+	// the repository containing Cwd (<worktree root>/<repo>-<hash>/<slug>,
+	// or <repo>/.adhoc/worktrees/<slug> with [worktree] root = "repo", on
 	// branch adhoc/<slug>, slug from Name), created from Base ("" = the
 	// repository's HEAD).
 	Worktree bool   `json:"worktree,omitempty"`

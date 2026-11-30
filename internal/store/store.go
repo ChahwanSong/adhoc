@@ -66,7 +66,8 @@ type Session struct {
 	MaxSubagents int
 
 	// Worktree is the isolated git worktree adhoc created for the session
-	// (v0.6: <repo>/.adhoc/worktrees/<slug>; Cwd is inside it), and Branch
+	// (v0.6: <repo>/.adhoc/worktrees/<slug>; v0.10 by default
+	// <worktree root>/<repo>-<hash>/<slug>; Cwd is inside it), and Branch
 	// its adhoc/<slug> branch; both "" for an ordinary session.
 	Worktree string
 	Branch   string

@@ -1,8 +1,10 @@
 package palette
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -108,7 +110,8 @@ func DefaultEnv(sock string) Env {
 //     while the grid is up, env.Focused) Resume (when it is not running),
 //     Rename, Kill (confirmed), Pin/Unpin, Move up/down, Toggle
 //     orchestration, Events, Git: status/diff/commit/push (the git view)
-//     and Zoom; Grid (while a session runs or the
+//     and Zoom; v0.10 Suspend session per session that can be suspended
+//     and Suspend idle sessions (suspendItems); Grid (while a session runs or the
 //     grid is up), Theme: <each>, with an inventory (v0.7) Hosts and
 //     Exec on group <each>, then Doctor, Help and Detach.
 //   - Flows (v0.8): New flow… (the new-flow form), with flows the Flows
@@ -252,6 +255,9 @@ func Items(s rpc.Snapshot, env Env) []Item {
 			})
 		}
 	}
+	if env.Call != nil {
+		items = append(items, suspendItems(s, env, sep)...)
+	}
 	if env.Call != nil && (running || len(s.Grid) > 0) {
 		sub := "up to 4 sessions side by side"
 		if len(s.Grid) > 0 {
@@ -336,6 +342,54 @@ func Items(s rpc.Snapshot, env Env) []Item {
 				Run:      func() error { return env.NewSession(dir) },
 			})
 		}
+	}
+	return items
+}
+
+// suspendable reports whether v can be suspended as far as the snapshot
+// tells (the daemon checks again): idle or done, running, not shown, not
+// tiled in the grid, no running subagent, not attached to a Claude
+// background session.
+func suspendable(s rpc.Snapshot, v rpc.SessionView) bool {
+	switch {
+	case v.State != string(status.Idle) && v.State != string(status.Done):
+		return false
+	case v.Dead, v.ID == s.Shown, slices.Contains(s.Grid, v.ID), v.Subagents > 0, v.Kind == "bg":
+		return false
+	}
+	return true
+}
+
+// suspendItems (v0.10) are "Suspend session" for every session that can
+// be suspended (the shown one never can, so they are not shown-session
+// actions) and "Suspend idle sessions" for all of them at once. A refusal
+// comes back as the item's error.
+func suspendItems(s rpc.Snapshot, env Env, sep string) []Item {
+	run := func(p rpc.SuspendParams) func() error {
+		return func() error {
+			var res rpc.SuspendResult
+			if err := env.Call(rpc.MethodSessionSuspend, p, &res); err != nil {
+				return err
+			}
+			if len(res.Refused) > 0 {
+				return errors.New(cleanLine(res.Refused[0].Reason))
+			}
+			return nil
+		}
+	}
+	var items []Item
+	for _, v := range s.Sessions {
+		if !suspendable(s, v) {
+			continue
+		}
+		items = append(items, Item{Kind: KindAction, Title: "Suspend session",
+			Subtitle: cleanLine(v.Name) + sep + "frees its memory; showing it resumes it",
+			Run:      run(rpc.SuspendParams{IDs: []string{v.ID}})})
+	}
+	if n := len(items); n > 0 {
+		items = append(items, Item{Kind: KindAction, Title: "Suspend idle sessions",
+			Subtitle: fmt.Sprintf("%d eligible", n) + sep + "idle or done, off screen",
+			Run:      run(rpc.SuspendParams{Idle: true})})
 	}
 	return items
 }

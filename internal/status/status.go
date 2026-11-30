@@ -26,10 +26,16 @@ const (
 	Exited     State = "exited"
 	Restoring  State = "restoring"
 	// Suspended: restored after a restart under the "active" or "none"
-	// policy without a process; claude starts when the session is first
-	// shown (or resumed).
+	// policy without a process, or suspended on purpose (v0.10, Detail
+	// DetailSuspended); claude starts when the session is first shown (or
+	// resumed).
 	Suspended State = "suspended"
 )
+
+// DetailSuspended is the Suspended detail of a session the user (or
+// limits.suspend_idle_after) suspended to free memory (v0.10); a restore
+// leaves the detail empty.
+const DetailSuspended = "suspended — show to resume"
 
 // Info is the derived status of one session. Since is the time State last
 // changed; it is left untouched when a reducer keeps the same State.

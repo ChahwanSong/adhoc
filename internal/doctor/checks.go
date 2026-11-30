@@ -37,11 +37,13 @@ var checks = []checkDef{
 	{id: "ssh", title: "ssh", run: checkSSH},
 	{id: "ssh.control", title: "SSH ControlPath", run: checkControlDir},
 	{id: "hosts", title: "Remote hosts", run: checkHosts},
+	{id: GuardInputsID, title: "Guard inputs", run: checkGuardInputs},
 	{id: "keys", title: "Key bindings", run: checkKeys},
 	{id: "theme", title: "Theme", run: checkTheme},
 	{id: "trust", title: "Folder trust", run: checkTrust},
 	{id: "leak", title: "Env leak", run: checkLeak},
 	{id: "probe", title: "claude -p probe", run: checkProbe, probe: true},
+	{id: "probe.schema", title: "Structured output probe", run: checkSchemaProbe, probe: true},
 }
 
 // Tunables of the resource checks.

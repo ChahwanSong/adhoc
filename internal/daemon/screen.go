@@ -102,7 +102,7 @@ func (d *Daemon) pollScreens(ctx context.Context) {
 func (d *Daemon) screenTargets(now time.Time) []screenTarget {
 	var out []screenTarget
 	for _, s := range d.sessions {
-		if s.dead || s.missing || s.rec.PaneID == "" || s.info.State == status.Exited {
+		if s.dead || s.missing || s.suspending || s.rec.PaneID == "" || s.info.State == status.Exited {
 			continue
 		}
 		need := s.proc == nil
@@ -124,7 +124,7 @@ func (d *Daemon) screenTargets(now time.Time) []screenTarget {
 func (d *Daemon) liveSession(tg screenTarget) *session {
 	for _, s := range d.sessions {
 		if s.rec.ID == tg.sid {
-			if s.dead || s.missing || s.rec.PaneID != tg.pane || s.rec.LaunchCount != tg.launch {
+			if s.dead || s.missing || s.suspending || s.rec.PaneID != tg.pane || s.rec.LaunchCount != tg.launch {
 				return nil
 			}
 			return s

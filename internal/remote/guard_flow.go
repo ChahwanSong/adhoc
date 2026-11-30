@@ -181,13 +181,16 @@ func (g *guardRun) rmDanger(args []eword, stdinArgs bool) string {
 }
 
 // adhocDir is the top directory of gitx.WorktreeDir (".adhoc"): in an
-// in-place flow the worker's cwd is the base checkout, where it holds
-// every flow and task worktree with their unmerged work.
+// in-place flow the worker's cwd is the base checkout, which holds the
+// worktrees made in the in-repository layout (before v0.10, or with
+// [worktree] root = "repo") with their unmerged work. Worktrees under
+// the v0.10 root lie outside every worker's directory, which the
+// outside-the-working-directory rules already protect.
 var adhocDir, _, _ = strings.Cut(gitx.WorktreeDir, "/")
 
 // protectedDir reports whether a path names .git or .adhoc or something
 // inside them (an absolute path counts from the working directory, which
-// may itself lie in .adhoc/worktrees).
+// may itself lie in .adhoc/worktrees or under the worktree root).
 func (g *guardRun) protectedDir(p string) bool {
 	p = filepath.Clean(p)
 	if filepath.IsAbs(p) && g.cwd != "" {

@@ -275,6 +275,16 @@ func (s *scheduler) release() {
 			s.writer = id
 		}
 		s.active[id] = true
+		if gatedBefore(t) {
+			// Its commit was refused for Claude config: commit it now if
+			// the config is gone (or allowed), else it fails again.
+			if r.commitGated(s.ctx, id) {
+				s.enqueue(id)
+			} else {
+				s.settle(id)
+			}
+			continue
+		}
 		if workedBefore(t) {
 			r.setTask(s.ctx, id, TaskRunning, StageWork+": done by an earlier run; integrating", nil)
 			s.enqueue(id)

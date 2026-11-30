@@ -171,6 +171,12 @@ func (d *Daemon) observe(ctx context.Context, procs []claude.ProcStatus) {
 	byPane := procsByPane(procs, panePIDs)
 	nudge := false
 	for _, s := range d.sessions {
+		if s.suspending {
+			// Its claude is being stopped on purpose (suspend.go): a dead
+			// or vanished pane is no exit, and its status stays as it is
+			// until the suspend settles it.
+			continue
+		}
 		before := snapshotOf(s)
 		source := sourceProc
 		p, ok := bySID[s.rec.ID]
@@ -593,6 +599,11 @@ func (d *Daemon) launchWindow(ctx context.Context, s *session, argv []string) er
 // was closed, its cwd is gone) is not started by showing it; it starts
 // again only on an explicit resume.
 func (d *Daemon) show(ctx context.Context, s *session) error {
+	if s.suspending {
+		err := fmt.Errorf("session %q is being suspended; show it again in a moment to resume it", s.rec.Name)
+		d.flash(ctx, err.Error())
+		return err
+	}
 	if s.missing {
 		if !awaitingLaunch(s) {
 			err := fmt.Errorf("session %q is not running; resume it with Enter in the sidebar or 'adhoc resume %s'", s.rec.Name, short(s.rec.ID))
@@ -627,7 +638,7 @@ func (d *Daemon) step(ctx context.Context, delta int) error {
 	var ids []string
 	byID := map[string]*session{}
 	for _, s := range d.sessions {
-		if !s.missing || awaitingLaunch(s) {
+		if (!s.missing || awaitingLaunch(s)) && !s.suspending {
 			ids = append(ids, s.rec.ID)
 			byID[s.rec.ID] = s
 		}
@@ -786,6 +797,8 @@ func (d *Daemon) kill(ctx context.Context, id string) (rpc.KillResult, error) {
 	s.rec.DesiredState = store.DesiredArchived
 	d.deleteKV(ctx, kvRestorePrefix+s.rec.ID)
 	d.deleteKV(ctx, kvInterruptedPrefix+s.rec.ID)
+	d.deleteKV(ctx, kvSuspendedPrefix+s.rec.ID)
+	s.suspending = false
 	d.forgetContext(ctx, s)
 	d.forgetUsage(s.rec.ID)
 	d.save(ctx, s)
@@ -893,7 +906,7 @@ func (d *Daemon) tmuxEvent(ctx context.Context, p rpc.TmuxEventParams) error {
 		return nil
 	}
 	for _, s := range d.sessions {
-		if s.rec.ID == pane.SID {
+		if s.rec.ID == pane.SID && !s.suspending {
 			before := snapshotOf(s)
 			s.dead, s.missing, s.proc = true, false, nil
 			s.info = status.ApplyDeath(s.info, p.Status, p.Signal, time.Now())

@@ -31,16 +31,15 @@ var ErrSnapshotTouched = errors.New("the snapshot has changes or commits made in
 // the commit the snapshot was made at.
 const snapshotMark = "adhoc-snapshot"
 
-// AddSnapshot creates a detached worktree <main work tree>/.adhoc/
-// worktrees/<slug> at commit, replacing a snapshot an earlier call left
-// there. It returns the worktree's path. The path is fixed by slug, so a
-// claude session started in it can be resumed in a later snapshot of the
-// same name.
+// AddSnapshot creates a detached worktree <l's directory for repo>/<slug>
+// at commit, replacing a snapshot an earlier call left there. It returns
+// the worktree's path. The path is fixed by slug, so a claude session
+// started in it can be resumed in a later snapshot of the same name.
 //
 // With force the earlier snapshot is removed whatever is in it. Without,
 // an earlier snapshot that was touched (ErrSnapshotTouched) is not lost:
 // it is moved aside to <slug>.kept<N>, whose path is returned as kept.
-func AddSnapshot(ctx context.Context, repo, slug, commit string, force bool) (path, kept string, err error) {
+func AddSnapshot(ctx context.Context, l Layout, repo, slug, commit string, force bool) (path, kept string, err error) {
 	if !ValidSlug(slug) {
 		return "", "", fmt.Errorf("invalid worktree name %q (use letters, digits, '.', '_', '-')", slug)
 	}
@@ -54,10 +53,11 @@ func AddSnapshot(ctx context.Context, repo, slug, commit string, force bool) (pa
 	}
 	addMu.Lock()
 	defer addMu.Unlock()
-	if err := ensureExclude(ctx, repo); err != nil {
+	dir, err := l.prepare(ctx, repo)
+	if err != nil {
 		return "", "", err
 	}
-	p := filepath.Join(top, filepath.FromSlash(WorktreeDir), slug)
+	p := filepath.Join(dir, slug)
 	err = RemoveSnapshot(ctx, p, force)
 	if errors.Is(err, ErrSnapshotTouched) {
 		kept, err = moveAside(ctx, top, p)
@@ -65,9 +65,17 @@ func AddSnapshot(ctx context.Context, repo, slug, commit string, force bool) (pa
 	if err != nil {
 		return "", "", fmt.Errorf("replace the snapshot %s: %w", p, err)
 	}
+	if !l.InRepo() {
+		// Removing the earlier snapshot may have removed the emptied
+		// <root>/<key> directory with it.
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", kept, fmt.Errorf("create the worktree directory: %w", err)
+		}
+	}
 	if _, err := run(ctx, top, opts{timeout: LongTimeout}, "worktree", "add", "--quiet", "--detach", p, oid); err != nil {
 		return "", kept, err
 	}
+	l.keepMarker(ctx, dir, repo)
 	gitDir, err := run(ctx, p, opts{readOnly: true}, "rev-parse", "--path-format=absolute", "--git-dir")
 	if err == nil {
 		err = os.WriteFile(filepath.Join(gitDir, snapshotMark), []byte(oid+"\n"), 0o644)
@@ -106,12 +114,12 @@ func RemoveSnapshot(ctx context.Context, path string, force bool) error {
 		return err
 	}
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		_, err := removeMissing(ctx, path)
+		_, err := removeMissing(ctx, "", path)
 		return err
 	} else if err != nil {
 		return err
 	}
-	owner, gitDir, err := adhocWorktree(ctx, path)
+	owner, gitDir, keyDir, err := adhocWorktree(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -125,8 +133,11 @@ func RemoveSnapshot(ctx context.Context, path string, force bool) error {
 			return err
 		}
 	}
-	_, err = run(ctx, owner, opts{timeout: LongTimeout}, "worktree", "remove", "--force", path)
-	return err
+	if _, err := run(ctx, owner, opts{timeout: LongTimeout}, "worktree", "remove", "--force", path); err != nil {
+		return err
+	}
+	removeRepoDirIfEmpty(keyDir)
+	return nil
 }
 
 // untouched checks that the snapshot at path (its own git directory

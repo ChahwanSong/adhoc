@@ -96,14 +96,22 @@ type shCmd struct {
 }
 
 // shElem is one element of a pipeline: a simple command or a compound
-// (subshell, brace group, case) whose statements are in sub.
+// (subshell, brace group, case) whose statements are in sub. fn names the
+// function a definition (name() body, function name body) defines; the
+// element is then its body.
 type shElem struct {
 	cmd    *shCmd
 	sub    *shScript
 	redirs []*shRedir // redirections on a compound
+	fn     string
 }
 
-type shPipeline struct{ elems []shElem }
+// shPipeline is a pipeline; off is the byte offset of its first word in
+// the parsed source (for "<file>:<line>" locations of followed scripts).
+type shPipeline struct {
+	elems []shElem
+	off   int
+}
 
 type shScript struct{ pipes []shPipeline }
 
@@ -291,10 +299,12 @@ func (p *shParser) script(stop stopKind) *shScript {
 			p.fail()
 			return s
 		}
+		start := p.pos
 		pl := p.pipeline(stop)
 		if p.err != nil {
 			break
 		}
+		pl.off = start
 		if len(pl.elems) > 0 {
 			s.pipes = append(s.pipes, pl)
 		}
@@ -419,7 +429,9 @@ func (p *shParser) simple(stop stopKind) (shElem, bool) {
 			if len(cmd.words) == 1 && p.peekAt(1) == ')' {
 				p.pos += 2
 				p.skipNewlines()
-				return p.element(stop)
+				name, _ := cmd.words[0].lit()
+				el, ok := p.element(stop)
+				return funcElem(name, el, ok)
 			}
 			p.fail()
 			break
@@ -443,13 +455,14 @@ func (p *shParser) simple(stop stopKind) (shElem, bool) {
 			return p.caseClause()
 		case "function":
 			p.skipBlanks()
-			p.word() // the name
+			name, _ := p.word().lit()
 			p.skipBlanks()
 			if p.has("()") {
 				p.pos += 2
 			}
 			p.skipNewlines()
-			return p.element(stop)
+			el, ok := p.element(stop)
+			return funcElem(name, el, ok)
 		}
 	}
 	if p.err != nil {
@@ -459,6 +472,14 @@ func (p *shParser) simple(stop stopKind) (shElem, bool) {
 		return shElem{}, false
 	}
 	return shElem{cmd: cmd}, true
+}
+
+// funcElem marks el as the body of function name.
+func funcElem(name string, el shElem, ok bool) (shElem, bool) {
+	if ok {
+		el.fn = name
+	}
+	return el, ok
 }
 
 // condWords reads the rest of a [[ ... ]] test, where operators are words.

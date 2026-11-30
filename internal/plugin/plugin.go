@@ -50,7 +50,8 @@ var Events = []string{
 // waits for it). Only SessionStart and UserPromptSubmit are sync
 // (hook.IsSync), so they can return additionalContext (v0.5); every other
 // event's status hook is "async": true. The PreToolUse guard hook
-// (GuardMatcher) is a separate, synchronous entry.
+// (GuardMatcher) and the file-tool guard hook (GuardFileMatcher) are
+// separate, synchronous entries.
 func Sync(event string) bool { return hook.IsSync(event) }
 
 // GuardMatcher is the matcher of the one extra hook group: PreToolUse also
@@ -60,6 +61,14 @@ func Sync(event string) bool { return hook.IsSync(event) }
 // The asynchronous status hook of PreToolUse stays registered for every
 // tool.
 const GuardMatcher = "Bash"
+
+// GuardFileMatcher is the matcher of the second extra hook group (v0.10,
+// plan Task 2): the same synchronous `adhoc hook PreToolUse guard` runs
+// for the file tools, so it can ask before claude edits a file the guard
+// reads (config.toml, hosts.toml, the ssh config and its Includes, the
+// hosts cache, the plugin). The plugin tree is reinstalled by content, so
+// an existing install picks the entry up on the next launch.
+const GuardFileMatcher = "Edit|Write|MultiEdit|NotebookEdit"
 
 // files is the plugin tree. plugin.json carries a placeholder version that
 // Install replaces.

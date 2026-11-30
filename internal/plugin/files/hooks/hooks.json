@@ -1,5 +1,5 @@
 {
-  "description": "adhoc: forward hook events to the adhoc daemon (adhoc hook <Event>) and guard Bash commands that target remote hosts (adhoc hook PreToolUse guard)",
+  "description": "adhoc: forward hook events to the adhoc daemon (adhoc hook <Event>), guard Bash commands that target remote hosts, and ask before a file tool changes the guard's own input files (adhoc hook PreToolUse guard)",
   "hooks": {
     "SessionStart": [
       {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "SessionStart"], "timeout": 5}]}
@@ -9,7 +9,8 @@
     ],
     "PreToolUse": [
       {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PreToolUse"], "async": true, "timeout": 5}]},
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PreToolUse", "guard"], "timeout": 5}]}
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PreToolUse", "guard"], "timeout": 5}]},
+      {"matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PreToolUse", "guard"], "timeout": 5}]}
     ],
     "PermissionRequest": [
       {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/adhoc", "args": ["hook", "PermissionRequest"], "async": true, "timeout": 5}]}

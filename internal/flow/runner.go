@@ -118,6 +118,12 @@ type Options struct {
 	// reached (they resume their sessions after the budget is raised)
 	// instead of letting them finish.
 	BudgetHard bool `json:"budgetHard,omitempty"`
+	// AllowClaudeConfig lets workers create, change or delete Claude
+	// configuration (any .claude/ path, .mcp.json files) and the flow
+	// commit and merge it (`flow new --allow-claude-config`). Without it
+	// workers are denied editing those files (configDeny) and a commit or
+	// merge that would change one is refused (protect.go).
+	AllowClaudeConfig bool `json:"allowClaudeConfig,omitempty"`
 }
 
 // ParseOptions decodes flows.options_json ("" = zero Options).
@@ -215,6 +221,11 @@ const SkipBudget = "budget"
 // not yet verified.
 const OutcomeWorked = "worked"
 
+// OutcomeGated is Outcome.Stage of a write task whose work is done but
+// whose commit was refused because it changes Claude configuration: a
+// resume commits it (checking again) without running its worker again.
+const OutcomeGated = "gated"
+
 // DecodeOutcome parses flow_tasks.result_json ("" = zero Outcome).
 func DecodeOutcome(s string) (Outcome, error) {
 	var o Outcome
@@ -273,6 +284,12 @@ type Engine struct {
 	// holds the guard hook) every worker's init event must list: a worker
 	// without it is stopped at once and the flow fails.
 	RequirePlugin string
+	// Layout is where a new flow's worktree, task worktrees and
+	// snapshots go ([worktree] root; the zero value is the in-repository
+	// layout). A flow whose flow worktree already exists keeps that
+	// worktree's layout (run.layout), so a flow journaled before v0.10
+	// stays inside the repository.
+	Layout gitx.Layout
 
 	// WorkerBudgetUSD, when > 0, is passed to every worker (task workers,
 	// reviewers, resolvers, the reporter) as --max-budget-usd (config
@@ -384,19 +401,22 @@ var readOnlyDeny = []string{"Edit", "Write", "NotebookEdit"}
 var configDeny = []string{"Edit(.claude/**)", "Write(.claude/**)", "Edit(.mcp.json)", "Write(.mcp.json)"}
 
 // profile is the permission profile of a worker of role for a task of
-// kind: the role's plus configDeny, made read-only for a read task (no
-// editing tools, and acceptEdits or --yolo's bypassPermissions becomes
-// default, so a shell command needs an allow rule). A read task runs in
-// the user's checkout or the flow worktree, where no edit may happen
-// outside integrate.
+// kind: the role's plus configDeny (unless o.AllowClaudeConfig), made
+// read-only for a read task (no editing tools, and acceptEdits or
+// --yolo's bypassPermissions becomes default, so a shell command needs an
+// allow rule). A read task runs in the user's checkout or the flow
+// worktree, where no edit may happen outside integrate.
 func (e *Engine) profile(role, kind string, o Options) (mode string, allow, deny []string) {
 	mode, allow, deny = e.role(role, o)
-	extra := configDeny
+	var extra []string
+	if !o.AllowClaudeConfig {
+		extra = configDeny
+	}
 	if kind == KindRead {
 		if mode == config.ModeAcceptEdits || mode == config.ModeBypass {
 			mode = config.ModeDefault
 		}
-		extra = append(slices.Clone(readOnlyDeny), configDeny...)
+		extra = append(slices.Clone(readOnlyDeny), extra...)
 	}
 	for _, d := range extra {
 		if !slices.Contains(deny, d) {
@@ -527,6 +547,18 @@ type run struct {
 	check *checkResult
 	// stop is why integrate stopped the flow ("" = it did not).
 	stop string
+}
+
+// layout is where the flow's worktrees and snapshots go: once the flow
+// worktree exists, the layout it was made in (a flow journaled before
+// v0.10 keeps everything in <repo>/.adhoc/worktrees, where SnapshotDir
+// expects its snapshots), else Engine.Layout. The flow worktree is
+// recorded once, by prepareGit, before any task runs.
+func (r *run) layout() gitx.Layout {
+	if l, ok := gitx.LayoutOf(r.flow.Worktree); ok {
+		return l
+	}
+	return r.e.Layout
 }
 
 func (r *run) run(ctx context.Context) error {
@@ -662,6 +694,10 @@ func (r *run) finish(ctx context.Context, err error) error {
 	}
 	if reason == "" && state == FlowFailed {
 		reason = "some tasks failed or were blocked; see the task states"
+		if ids := r.configRefused(); len(ids) > 0 {
+			reason = fmt.Sprintf("task %s changed Claude config, which flows may not commit; see adhoc flow show %s",
+				strings.Join(ids, ", "), r.flow.ID)
+		}
 	}
 	if reason == "" && state == FlowNeedsApproval {
 		reason = "tasks wait for approval (adhoc flow approve)"
@@ -767,7 +803,7 @@ func (r *run) prepareGit(ctx context.Context) error {
 	slug := flowBranchSlugPref + r.flow.ID
 	// A runner that stopped between creating the flow worktree and
 	// recording it left it behind (nothing merged into it yet): adopt it.
-	path, branch, adopt, err := gitx.FindWorktree(ctx, r.repo, slug)
+	path, branch, adopt, err := gitx.FindWorktree(ctx, r.layout(), r.repo, slug)
 	if err != nil {
 		return fmt.Errorf("look for the flow worktree: %w", err)
 	}
@@ -793,7 +829,7 @@ func (r *run) prepareGit(ctx context.Context) error {
 		}
 	}
 	if !adopt {
-		if path, branch, err = gitx.AddWorktree(ctx, r.repo, slug, base); err != nil {
+		if path, branch, err = gitx.AddWorktree(ctx, r.layout(), r.repo, slug, base); err != nil {
 			return fmt.Errorf("create the flow worktree: %w", err)
 		}
 	}
@@ -1014,6 +1050,24 @@ func lastLogSeq(dir string) int {
 
 // roleNames are the roles a plan may use.
 func roleNames() []string { return orchestrate.Roles() }
+
+// configRefused returns the failed tasks when every failed task failed
+// because its commit or merge would change Claude config (nil otherwise).
+func (r *run) configRefused() []string {
+	var ids []string
+	for _, id := range r.order {
+		t := r.task(id)
+		if t.State != TaskFailed {
+			continue
+		}
+		o, _ := DecodeOutcome(t.ResultJSON)
+		if !strings.Contains(o.Note, ErrClaudeConfig.Error()) {
+			return nil
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
 
 func firstLine(s string) string {
 	s = strings.TrimSpace(s)
@@ -1329,7 +1383,7 @@ func (r *run) cleanTaskWorktrees(ctx context.Context) {
 		if ok, err := gitx.IsAncestor(ctx, r.flow.Worktree, t.Branch, "HEAD"); err != nil || !ok {
 			continue
 		}
-		if _, err := gitx.RemoveWorktree(ctx, t.Worktree, false); err != nil {
+		if _, err := gitx.RemoveWorktreeIn(ctx, r.flow.Cwd, t.Worktree, false); err != nil {
 			r.progress(id, "cleanup: worktree "+t.Worktree+" kept: "+firstLine(err.Error()))
 			continue
 		}

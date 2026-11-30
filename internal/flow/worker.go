@@ -842,6 +842,21 @@ func (r *run) judgeWork(ctx context.Context, id, dir string, res Result) bool {
 	case res.OK:
 		detail := "work done"
 		if t.Kind == KindWrite && !r.inPlace {
+			// Claude configuration is not committed: the task fails and
+			// its worktree (not merged, so cleanup keeps it) holds the
+			// changes for the user.
+			if err := r.workChangesGate(ctx, id, dir, prev.Base); err != nil {
+				out.Note = "commit: " + err.Error()
+				detail := out.Note
+				var ce *ClaudeConfigError
+				if errors.As(err, &ce) {
+					// Kept for a resume: it commits without a new worker
+					// run once the config is gone or allowed.
+					out.Stage, detail = OutcomeGated, "commit: "+ce.Short()
+				}
+				r.setTask(ctx, id, TaskFailed, detail, func(t *store.FlowTask) { t.ResultJSON = outcomeJSON(out) })
+				return false
+			}
 			committed, err := gitx.CommitAll(ctx, dir, commitMessage(r.flow.ID, t))
 			if err != nil {
 				out.Note = "commit: " + err.Error()
@@ -1222,6 +1237,9 @@ func (r *run) taskBrief(t *store.FlowTask, extra string) string {
 			b.WriteString("\n")
 		}
 		b.WriteString("Work only inside the current directory. Do not commit, push, switch branches or change git configuration: adhoc commits and integrates your changes.\n")
+		if !r.opts.AllowClaudeConfig && !r.inPlace {
+			b.WriteString("Do not create, change or delete anything under .claude/ or any .mcp.json file: adhoc does not commit Claude configuration, and the task fails if you do.\n")
+		}
 		if base := r.flow.BaseCommit; base != "" && !r.inPlace {
 			fmt.Fprintf(&b, "This flow started from commit %s; your directory starts from the flow branch, which holds every task merged so far "+
 				"(`git diff %s` shows all of them, plain `git diff` only your own edits).\n", shortSHA(base), shortSHA(base))

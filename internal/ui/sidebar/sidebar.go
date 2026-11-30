@@ -648,6 +648,10 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		if v, ok := m.selected(); ok {
 			return m.call(rpc.MethodSessionResume, rpc.IDParams{ID: v.ID})
 		}
+	case "z": // also ㅋ: suspend (stop claude to free memory; showing resumes it)
+		if v, ok := m.selected(); ok {
+			return m.suspend(v)
+		}
 	case "l": // also ㅣ (keyName maps Hangul jamo)
 		if v, ok := m.selected(); ok {
 			return m.pop.open(popupEvents(v))
@@ -708,6 +712,37 @@ func (m *model) grid() tea.Cmd {
 	}
 	m.marked = nil
 	return m.call(rpc.MethodGridToggle, rpc.GridParams{IDs: ids})
+}
+
+// suspend is 'z' (v0.10): session.suspend for v, which stops its claude
+// to free memory (showing it resumes it). A refusal (busy, shown, in the
+// grid, not running) is flashed like a failed call, in its short form that
+// fits the footer; success and "already suspended" are flashed too.
+func (m *model) suspend(v rpc.SessionView) tea.Cmd {
+	c, id := m.client, v.ID
+	return func() tea.Msg {
+		if c == nil {
+			return actionErrMsg{errors.New("daemon not connected")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+		defer cancel()
+		var res rpc.SuspendResult
+		if err := c.Call(ctx, rpc.MethodSessionSuspend, rpc.SuspendParams{IDs: []string{id}}, &res); err != nil {
+			return actionErrMsg{err}
+		}
+		if len(res.Refused) > 0 {
+			r := res.Refused[0]
+			why := r.Short
+			if why == "" {
+				why = r.Reason
+			}
+			return actionErrMsg{errors.New(cleanLine(why))}
+		}
+		if len(res.Already) > 0 {
+			return infoMsg{"already suspended · Enter resumes"}
+		}
+		return infoMsg{"suspended · Enter resumes"}
+	}
 }
 
 // activate is Enter on a row: resume restarts an exited session (or one

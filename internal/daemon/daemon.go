@@ -17,7 +17,8 @@
 // reachability probes and the guard's hosts cache), remote_ssh.go (SSH
 // windows), flows.go (v0.8: flow runner windows, flow.update, restarting
 // running flows), perf.go (v0.9: snapshot coalescing, list-panes over the
-// control-mode client, the buffered event log).
+// control-mode client, the buffered event log), suspend.go (v0.10: the
+// idle-session suspend and suspend_idle_after).
 //
 // Concurrency: d.mu serialises every tmux mutation and all in-memory state;
 // RPC handlers, the status loop, the hook ingest worker and the screen
@@ -44,6 +45,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -228,6 +230,21 @@ type Daemon struct {
 	reports *reportsState
 	usage   *usageState
 	bg      *bgState
+
+	// v0.10 idle-session suspend (suspend.go). now, after, signal and
+	// procAlive are the clock, the timers, the signal sender and the
+	// /proc liveness check (time.Now, time.After, syscall.Kill,
+	// procRunning; tests replace them before Run). runCtx is Run's
+	// context, which a suspend's wait outlives the RPC by; suspendWG
+	// tracks those waits. lastIdleCheck is the last suspend_idle_after
+	// pass (guarded by d.mu).
+	now           func() time.Time
+	after         func(time.Duration) <-chan time.Time
+	signal        func(pid int, sig syscall.Signal) error
+	procAlive     func(pid int, procStart string) bool
+	runCtx        context.Context
+	suspendWG     sync.WaitGroup
+	lastIdleCheck time.Time
 }
 
 // session is the in-memory view of one non-archived store row.
@@ -251,6 +268,13 @@ type session struct {
 	// offOwed: the orchestration off notice of this session is stored
 	// (kvOrchOffPrefix) and not yet delivered.
 	offOwed bool
+	// suspending: a suspend stopped claude and waits to kill the pane
+	// (suspend.go); the process's death is not an exit.
+	suspending bool
+	// lastOnScreen is when the status loop last saw the session in the
+	// slot or the grid (zero: not since the daemon started): an
+	// auto-suspend counts idle time from when it left the screen.
+	lastOnScreen time.Time
 }
 
 var _ rpc.Handler = (*Daemon)(nil)
@@ -318,6 +342,10 @@ func New(p paths.Paths, cfg config.Config, version string, adhocBin string) (*Da
 		flowPollIdle:    flowPollIdle,
 		reports:         newReportsState(reports.ExpandDirs(cfg.Reports.Dirs, p.Home), cfg.Reports.Port),
 		usage:           newUsageState(),
+		now:             time.Now,
+		after:           time.After,
+		signal:          syscall.Kill,
+		procAlive:       procRunning,
 	}
 	d.bg = newBGState(d.claudeBin)
 	d.git = newGitPoller(d.kickTick, d.log.Printf)
@@ -351,8 +379,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.started = true
 	ctx, cancel := context.WithCancelCause(ctx)
 	d.stop = cancel
+	d.runCtx = ctx
 	d.mu.Unlock()
 	defer d.close()
+	defer d.suspendWG.Wait() // after cancel: a cancelled wait returns at once
 	defer cancel(nil)
 
 	if err := d.startup(ctx); err != nil {
@@ -538,6 +568,7 @@ func (d *Daemon) tick(ctx context.Context) {
 		return
 	}
 	d.observe(ctx, procs)
+	d.autoSuspend(ctx)
 	d.reapSSH(ctx)
 	d.reapFlows(ctx)
 	d.reconcileGrid(ctx)
@@ -781,6 +812,12 @@ func (d *Daemon) handleLocked(ctx context.Context, method string, params json.Ra
 			return nil, err
 		}
 		return nil, d.resumeByID(ctx, p.ID)
+	case rpc.MethodSessionSuspend:
+		p, err := decode[rpc.SuspendParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.suspendRPC(ctx, p)
 	case rpc.MethodSessionRename:
 		p, err := decode[rpc.RenameParams](params)
 		if err != nil {

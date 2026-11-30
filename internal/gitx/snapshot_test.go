@@ -21,7 +21,7 @@ func TestSnapshotIsolatedFromMerge(t *testing.T) {
 	commitFile(t, repo, "c.txt", "c\n", "add c")
 	second := g(t, repo, "rev-parse", "HEAD")
 
-	p, kept, err := AddSnapshot(ctx, repo, "snap.v", first, true)
+	p, kept, err := AddSnapshot(ctx, Layout{}, repo, "snap.v", first, true)
 	if err != nil || kept != "" {
 		t.Fatalf("AddSnapshot = %q, %v", kept, err)
 	}
@@ -44,7 +44,7 @@ func TestSnapshotIsolatedFromMerge(t *testing.T) {
 	}
 
 	write(t, filepath.Join(p, "junk.txt"), "x\n")
-	p2, kept, err := AddSnapshot(ctx, repo, "snap.v", second, true)
+	p2, kept, err := AddSnapshot(ctx, Layout{}, repo, "snap.v", second, true)
 	if err != nil || kept != "" {
 		t.Fatalf("AddSnapshot = %q, %v", kept, err)
 	}
@@ -66,7 +66,7 @@ func TestSnapshotIsolatedFromMerge(t *testing.T) {
 		t.Errorf("removing a removed snapshot: %v", err)
 	}
 
-	wt, _, err := AddWorktree(ctx, repo, "real", "")
+	wt, _, err := AddWorktree(ctx, Layout{}, repo, "real", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestSnapshotKeepsTouched(t *testing.T) {
 	base := g(t, repo, "rev-parse", "HEAD")
 
 	// Untouched (an ignored file does not count): removed.
-	p, _, err := AddSnapshot(ctx, repo, "snap.v", base, false)
+	p, _, err := AddSnapshot(ctx, Layout{}, repo, "snap.v", base, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestSnapshotKeepsTouched(t *testing.T) {
 	}
 	for name, f := range touch {
 		t.Run(name, func(t *testing.T) {
-			p, _, err := AddSnapshot(ctx, repo, "snap-"+name+".v", base, false)
+			p, _, err := AddSnapshot(ctx, Layout{}, repo, "snap-"+name+".v", base, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +116,7 @@ func TestSnapshotKeepsTouched(t *testing.T) {
 			if err := RemoveSnapshot(ctx, p, false); !errors.Is(err, ErrSnapshotTouched) || !exists(p) {
 				t.Fatalf("RemoveSnapshot of a touched snapshot = %v (exists %v)", err, exists(p))
 			}
-			p2, kept, err := AddSnapshot(ctx, repo, "snap-"+name+".v", base, false)
+			p2, kept, err := AddSnapshot(ctx, Layout{}, repo, "snap-"+name+".v", base, false)
 			if err != nil {
 				t.Fatal(err)
 			}
