@@ -126,6 +126,9 @@ var (
 	// :w[rite][!] [>>] FILE, :sav[eas][!] FILE, :up[date][!] FILE,
 	// :wq[!] FILE, :x[it][!] FILE, :exi[t][!] FILE (after a range).
 	vimWriteRE = regexp.MustCompile(`^\s*:*\s*[%.$,0-9'<>]*\s*(?:w(?:r(?:i(?:te?)?)?)?|sav(?:e(?:as?)?)?|up(?:d(?:a(?:te?)?)?)?|wq|x(?:it?)?|exi(?:t)?)!?(?:\s*>>\s*|\s+)([^!|\s][^|\s]*)`)
+	// :e[dit][!] FILE, :sp[lit], :vs[plit], :new, :vne[w], :tabe[dit],
+	// :tabnew, :bad[d] FILE: a file opened for editing.
+	vimEditRE = regexp.MustCompile(`^\s*:*\s*(?:e(?:d(?:it?)?)?|sp(?:l(?:it?)?)?|vs(?:p(?:l(?:it?)?)?)?|new|vne(?:w)?|tabe(?:d(?:it?)?)?|tabnew|bad(?:d)?)!?\s+(?:\+\S*\s+)?([^!|\s][^|\s]*)`)
 	// :norm[al][!] {keys}: the rest of the line is keys.
 	vimNormalRE = regexp.MustCompile(`^\s*:*\s*[%.$,0-9'<>]*\s*norm(?:al?)?!?\s+(.*)$`)
 	// feedkeys("keys")
@@ -286,6 +289,10 @@ func vimAnalyze(cmd string, depth int, r *vimRun) {
 		}
 		if wm != nil {
 			r.writes = append(r.writes, wm[1]) // :w! FILE writes FILE; it runs no command
+		}
+		if em := vimEditRE.FindStringSubmatch(rest); em != nil {
+			// :e FILE opens FILE for a later :w / :wq, like a FILE operand
+			r.writes = append(r.writes, em[1])
 		}
 		i := strings.IndexByte(rest, '|')
 		if i < 0 {

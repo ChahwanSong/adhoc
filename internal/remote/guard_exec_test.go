@@ -341,7 +341,7 @@ func TestParseShebang(t *testing.T) {
 		"#!/usr/bin/env -S perl ": scriptInterp,
 		"echo hi\n":               scriptShell,
 		"\x7fELF...":              scriptBinary,
-		"a\x00b":                  scriptBinary,
+		"a\x00b":                  scriptShell, // NUL bytes alone do not make a binary: shells still run it
 	}
 	for text, want := range kinds {
 		if got := classifyScript(text); got != want {

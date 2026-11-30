@@ -253,8 +253,13 @@ type guardRun struct {
 	copies        map[string]string // cp/mv/ln/install destination -> source, for scripts run after
 	funcs         map[string]shElem // functions defined in followed local scripts, evaluated when called
 	inFunc        map[string]bool   // functions being evaluated (recursion)
+	funcMemo      map[string]bool   // function calls already evaluated (name and argument values)
+	makeStack     []string          // make runs being evaluated (makefile, targets, variables)
+	makeDry       bool              // recipes of make -n are being evaluated (MAKEFLAGS: nested makes are dry too)
+	remoteCopies  map[string]string // host:path a local file was copied to (scp, rsync) -> the local source
 
 	protected  *ProtectedFiles // CheckOptions.Protected (nil = none)
+	scriptArgs string          // the arguments of the interpreter script about to be followed (scriptFrame.args)
 	via        string          // the launcher whose text is being evaluated (finding.via)
 	unattended bool            // decide's argument (reason wording)
 }
@@ -774,7 +779,7 @@ func (g *guardRun) findingText(f finding, hostList string) string {
 			maxGuardInput>>10, cmd)
 	}
 	if f.pattern == PatternTooComplex {
-		return fmt.Sprintf("the command is too complex for the guard to finish checking in time and it uses a remote tool: %s", cmd)
+		return fmt.Sprintf("the command is too complex for the guard to finish checking in time, and it uses a remote tool or runs local scripts that may: %s", cmd)
 	}
 	return fmt.Sprintf("%s: critical host and the guard cannot read what runs there: %s", hostList, cmd)
 }
@@ -948,6 +953,12 @@ func (g *guardRun) fallback(raw string) {
 	if !remoteToolRE.MatchString(raw) {
 		return
 	}
+	g.fallbackScan(raw)
+}
+
+// fallbackScan is fallback without its remote-tool precondition: the
+// hosts raw names (or an unresolved one) are matched against raw.
+func (g *guardRun) fallbackScan(raw string) {
 	g.sawRemote = true
 	text := strings.Join(strings.Fields(raw), " ")
 	lower := strings.ToLower(raw)
@@ -973,7 +984,10 @@ func (g *guardRun) fallback(raw string) {
 // rsync, pdsh, ansible, adhoc, ...) as a word.
 func MentionsRemoteTool(text string) bool { return remoteToolRE.MatchString(text) }
 
-var remoteToolRE = regexp.MustCompile(`(?i)(?:^|[^\w.-])(?:ssh|scp|sftp|rsync|pdsh|pdcp|clush|ansible(?:-playbook|-console|-pull)?|adhoc|mosh|autossh|sshpass|ipmitool)(?:$|[^\w-])`)
+// remoteToolRE finds a remote tool's name as a word. A name followed by
+// "/" is a directory (~/.config/adhoc/, ~/workspace/adhoc/go.mod), never
+// a command (round 1: program text reading a file there asked).
+var remoteToolRE = regexp.MustCompile(`(?i)(?:^|[^\w.-])(?:ssh|scp|sftp|rsync|pdsh|pdcp|clush|ansible(?:-playbook|-console|-pull)?|adhoc|mosh|autossh|sshpass|ipmitool)(?:$|[^\w/-])`)
 
 // mentions reports whether word appears in s delimited by non-name
 // characters.

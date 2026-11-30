@@ -62,7 +62,7 @@ func (g *guardRun) pathLookup(w0 eword, ci *cmdInfo, env *evalEnv, depth int) {
 // pythonModule returns the module of python's -m MODULE (also -mMODULE
 // and after other options), ok false when there is none.
 func pythonModule(name string, args []eword) (eword, bool) {
-	if strings.TrimRight(name, "0123456789.") != "python" {
+	if interpFamily(name) != "python" {
 		return eword{}, false
 	}
 	for i := 0; i < len(args); i++ {

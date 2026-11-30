@@ -183,6 +183,23 @@ func wordHasSubst(w shWord) bool {
 	return false
 }
 
+// addSubsts appends the commands of the substitutions in w to s; it
+// reports false when w holds a substitution only as opaque text.
+func addSubsts(s *shScript, w shWord) bool {
+	for _, part := range w.parts {
+		switch {
+		case part.kind == partCmdSubst || part.kind == partProcSubst:
+			if part.sub == nil {
+				return false
+			}
+			s.pipes = append(s.pipes, part.sub.pipes...)
+		case hasSubst(part.text):
+			return false
+		}
+	}
+	return true
+}
+
 func (p *shParser) fail() {
 	p.pos = min(p.pos, len(p.src))
 	if p.err == nil {
@@ -260,6 +277,22 @@ func (p *shParser) skipNewlines() {
 // reservedAhead reports whether the unquoted reserved word w starts at pos.
 func (p *shParser) reservedAhead(w string) bool {
 	return p.has(w) && isDelim(p.peekAt(len(w)))
+}
+
+// leadReserved are the reserved words that may come before a command on
+// the same line (if cmd, then cmd, do cmd, ...).
+var leadReserved = map[string]bool{
+	"if": true, "then": true, "else": true, "elif": true, "do": true, "while": true, "until": true,
+}
+
+// reservedAheadAny reports whether one of the reserved words ws starts at pos.
+func (p *shParser) reservedAheadAny(ws map[string]bool) bool {
+	for w := range ws {
+		if p.reservedAhead(w) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *shParser) atStop(stop stopKind) bool {
@@ -448,7 +481,21 @@ func (p *shParser) simple(stop stopKind) (shElem, bool) {
 		if len(cmd.words) != 1 {
 			continue
 		}
-		switch first, _ := w.plain(); first {
+		first, _ := w.plain()
+		if leadReserved[first] {
+			// do/then/else/... are kept as words of the command after them
+			// (run skips them), but a compound command that is only
+			// recognised as a first word (case, [[, function), another
+			// reserved word or a negation starts a command of its own:
+			// `do case $a in ...) ;; esac; done`.
+			p.skipBlanks()
+			if p.reservedAhead("case") || p.reservedAhead("[[") || p.reservedAhead("function") ||
+				p.reservedAhead("!") || p.peek() == '(' || p.reservedAheadAny(leadReserved) {
+				return shElem{cmd: cmd}, true
+			}
+			continue
+		}
+		switch first {
 		case "[[":
 			cmd.words = append(cmd.words, p.condWords()...)
 		case "case":
@@ -519,7 +566,10 @@ func (p *shParser) condWords() []shWord {
 // "case" word; the lists become one compound element.
 func (p *shParser) caseClause() (shElem, bool) {
 	p.skipBlanks()
-	if w := p.word(); len(w.parts) == 0 || wordHasSubst(w) { // case $(cmd) in … runs cmd
+	all := &shScript{}
+	// case $(cmd) in … runs cmd: its commands are evaluated as part of the
+	// case (a substitution hidden in opaque text cannot be).
+	if w := p.word(); len(w.parts) == 0 || !addSubsts(all, w) {
 		p.fail()
 		return shElem{}, false
 	}
@@ -529,7 +579,6 @@ func (p *shParser) caseClause() (shElem, bool) {
 		return shElem{}, false
 	}
 	p.pos += 2
-	all := &shScript{}
 	for p.err == nil {
 		p.skipNewlines()
 		if p.eof() {
@@ -553,7 +602,7 @@ func (p *shParser) caseClause() (shElem, bool) {
 				p.pos++
 				continue
 			}
-			if w := p.word(); len(w.parts) == 0 || wordHasSubst(w) { // patterns are expanded too
+			if w := p.word(); len(w.parts) == 0 || !addSubsts(all, w) { // patterns are expanded too
 				p.fail()
 			}
 		}
@@ -710,7 +759,11 @@ func (p *shParser) word() shWord {
 			p.pos += end + 2
 		case c == '"':
 			p.pos++
+			n := len(w.parts)
 			p.dquote(add)
+			if len(w.parts) == n && n == 0 {
+				add(partLit, "", true, nil) // "": an empty word, not no word
+			}
 		case c == '\\':
 			switch {
 			case p.peekAt(1) == '\n':

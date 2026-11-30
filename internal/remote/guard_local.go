@@ -134,16 +134,20 @@ func (g *guardRun) rawFallback() {
 // reports whether nothing more is to be done with the command.
 func (g *guardRun) localLauncher(name string, av []eword, ci *cmdInfo, env *evalEnv, depth int) bool {
 	args := av[1:]
-	if interpreters[name] {
+	if isInterpreter(name) {
 		// python3 fix.py: the script file is scanned (guard_exec.go); the
-		// arguments get the text scan below as well.
+		// arguments get the text scan below as well, and hosts named in
+		// the script's own arguments count for its text scan.
 		if i := interpScriptArg(name, args); i >= 0 {
+			g.scriptArgs = joinText(args[i+1:])
 			g.execFile(args[i], viaInterp, env, depth)
+			g.scriptArgs = ""
 		}
 		if mod, ok := pythonModule(name, args); ok {
 			g.execModule(mod, env, depth)
 		}
 	}
+	runsCode := isCodeRunner(name)
 	switch {
 	case makeLaunchers[name]:
 		g.makeLaunch(name, args, env, depth)
@@ -154,15 +158,23 @@ func (g *guardRun) localLauncher(name string, av []eword, ci *cmdInfo, env *eval
 	case name == "tmux":
 		g.tmuxLaunch(args, env, depth)
 		return true
-	case codeRunners[name] || launchers[name]:
+	case runsCode || launchers[name]:
 		text := joinText(args)
-		if in := ci.stdin(); in.has && in.kind == stStatic && codeRunners[name] {
+		if in := ci.stdin(); in.has && in.kind == stStatic && runsCode {
 			text += "\n" + in.text
+		}
+		if runsCode {
+			text = programText(name, args, text)
 		}
 		if remoteToolRE.MatchString(text) {
 			g.fallback(text)
+			if runsCode {
+				// send "reload\r" (expect), send_command('reload'): each
+				// string literal as a command of its own.
+				g.textScan(&scriptFrame{text: text, shown: name})
+			}
 		}
-		if codeRunners[name] {
+		if runsCode {
 			g.interpFollow(text, nil, env, depth)
 		}
 		return true

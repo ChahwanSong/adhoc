@@ -7,8 +7,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 )
@@ -68,6 +70,10 @@ type scriptFrame struct {
 	root    *shScript // the parsed script (nil for a text scan)
 	line    int       // line of the command being evaluated (1-based, 0 = unknown)
 	lineOff int       // byte offset line was computed for
+	args    string    // an interpreter script's arguments (hosts named there count for textScan)
+
+	funcs       []string // functions this script defined (defineFunc)
+	unnamedCall bool     // it ran a program the guard cannot name: its functions count as called
 }
 
 // setOff moves the frame's current line to the byte offset off of its
@@ -112,7 +118,7 @@ type readKind uint8
 const (
 	readText    readKind = iota // content to evaluate (at most maxLocalScript bytes)
 	readScan                    // a larger text file: text scan only
-	readBinary                  // NUL bytes or an ELF header
+	readBinary                  // an ELF header (a compiled program)
 	readMissing                 // no such file
 	readBudget                  // the per-check byte budget ran out
 	readUnknown                 // anything else (why says what)
@@ -227,13 +233,18 @@ func (g *guardRun) readExecDisk(abs string) execRead {
 	} else {
 		g.localBytes += n
 	}
-	return execRead{text: string(head) + string(rest), kind: kind, real: real}
+	// Shells skip NUL bytes (dash) or refuse only a NUL on the first line
+	// (bash): a NUL anywhere must not hide the rest of the script, so the
+	// text is evaluated without them.
+	text := strings.ReplaceAll(string(head)+string(rest), "\x00", "")
+	return execRead{text: text, kind: kind, real: real}
 }
 
-// isBinary reports whether the start of a file looks like a program
-// rather than a script: a NUL byte or an ELF header.
+// isBinary reports whether the start of a file is a compiled program (an
+// ELF header). NUL bytes alone do not count: a script padded with them
+// still runs.
 func isBinary(head []byte) bool {
-	return bytes.HasPrefix(head, []byte("\x7fELF")) || bytes.IndexByte(head, 0) >= 0
+	return bytes.HasPrefix(head, []byte("\x7fELF"))
 }
 
 // parseShebang splits a "#!" line into the interpreter and its arguments,
@@ -339,6 +350,22 @@ func (g *guardRun) candidateDirs() []string {
 		}
 	}
 	return dirs
+}
+
+// dirState is what a cd changes (a child shell's cd does not last).
+type dirState struct {
+	cwd                 string
+	cdSeen, dirsUnknown bool
+	execDirs            []string
+}
+
+func (g *guardRun) saveDirs() dirState {
+	return dirState{cwd: g.cwd, cdSeen: g.cdSeen, dirsUnknown: g.dirsUnknown, execDirs: append([]string(nil), g.execDirs...)}
+}
+
+func (g *guardRun) restoreDirs(s dirState) {
+	g.cwd, g.cdSeen, g.dirsUnknown = s.cwd, s.cdSeen, s.dirsUnknown
+	g.execDirs = append([]string(nil), s.execDirs...)
 }
 
 // singleDir is the working directory when the guard knows it exactly.
@@ -464,8 +491,20 @@ func (g *guardRun) execFile(w eword, via execVia, env *evalEnv, depth int) bool 
 		g.unknownScript()
 		handled := false
 		if tail := literalTail(w.text); tail != "" {
+			// Also in the directories of the scripts being followed and
+			// the hook's cwd: "${BASH_SOURCE%/*}/lib.sh", "${0%/*}/lib.sh",
+			// "$SCRIPT_DIR/lib.sh" name the script's own directory.
+			dirs := g.candidateDirs()
+			for _, f := range g.scripts {
+				if f.path != "" {
+					dirs = append(dirs, filepath.Dir(f.path))
+				}
+			}
+			if g.hookCwd != "" {
+				dirs = append(dirs, g.hookCwd)
+			}
 			var cands []string
-			for _, d := range g.candidateDirs() {
+			for _, d := range dirs {
 				if c := filepath.Join(d, tail); !contains(cands, c) {
 					cands = append(cands, c)
 				}
@@ -486,6 +525,8 @@ func (g *guardRun) execFile(w eword, via execVia, env *evalEnv, depth int) bool 
 // script word w; it reports whether one was handled as a script.
 func (g *guardRun) followCandidates(cands []string, w eword, via execVia, env *evalEnv, depth int) bool {
 	handled := false
+	args := g.scriptArgs // for this script only, not the ones it runs
+	g.scriptArgs = ""
 	for _, abs := range cands {
 		if g.exhausted {
 			break
@@ -533,13 +574,13 @@ func (g *guardRun) followCandidates(cands []string, w eword, via execVia, env *e
 		if g.onStack(real) {
 			continue // a cycle: the file is already being evaluated
 		}
-		frame := &scriptFrame{abs: real, path: abs, shown: g.shownScript(w.text, abs), text: r.text, line: 1}
+		frame := &scriptFrame{abs: real, path: abs, shown: g.shownScript(w.text, abs), text: r.text, line: 1, args: args}
 		g.followed++
 		switch {
 		case kind == scriptInterp && r.kind == readText && len(g.scripts) < maxScriptDepth:
 			g.withFrame(frame, func() { g.interpScript(frame, env, depth) })
 		case kind == scriptInterp, r.kind == readScan, len(g.scripts) >= maxScriptDepth:
-			g.withFrame(frame, func() { g.textScan(frame) })
+			g.withFrame(frame, func() { g.textScan(frame); g.deepFinding(frame.text) })
 		default:
 			g.evalScript(frame, via, env, depth)
 		}
@@ -576,10 +617,17 @@ func (g *guardRun) execProcSubst(inner string, via execVia, env *evalEnv, depth 
 
 // noteCopy remembers that cp, mv, ln or install with one literal source
 // and destination puts the source at the destination, so a script run
-// from there later on the line is read from the source.
+// from there later on the line is read from the source; scp and rsync to
+// a host: noteRemoteCopy.
 func (g *guardRun) noteCopy(name string, args []eword) {
 	var ops []eword
 	switch name {
+	case "scp":
+		g.noteRemoteCopy(operands(args, "cDFiJlloPSX", nil, true))
+		return
+	case "rsync":
+		g.noteRemoteCopy(operands(args, "eBTfM", rsyncArgLong, true))
+		return
 	case "cp", "mv", "ln":
 		ops = operandsWith(args, "St", []string{"--suffix", "--target-directory"})
 	case "install":
@@ -613,6 +661,92 @@ func (g *guardRun) noteCopy(name string, args []eword) {
 	}
 }
 
+// noteRemoteCopy remembers the local files scp or rsync puts on a host
+// (host:path, or host:DIR/ + the source's base name), so a command run
+// there later on the line that runs that path (ssh h bash /tmp/w.sh, ssh
+// h /tmp/w.sh) is checked against the local file's text.
+func (g *guardRun) noteRemoteCopy(ops []eword) {
+	if len(ops) < 2 {
+		return
+	}
+	dest, srcs := ops[len(ops)-1], ops[:len(ops)-1]
+	host, p, ok := remoteSpec(dest.text, false)
+	if !ok || dest.dynamic || host == "" {
+		return
+	}
+	for _, s := range srcs {
+		if s.dynamic || strings.HasSuffix(s.text, "/") {
+			continue
+		}
+		if _, _, remote := remoteSpec(s.text, false); remote {
+			continue
+		}
+		local, known := g.execCandidates(s.text)
+		if !known || len(local) == 0 {
+			continue
+		}
+		at := p
+		if p == "" || strings.HasSuffix(p, "/") || len(srcs) > 1 || g.remoteDirLike(p) {
+			at = strings.TrimSuffix(p, "/") + "/" + filepath.Base(s.text)
+			if p == "" {
+				at = filepath.Base(s.text)
+			}
+		}
+		if g.remoteCopies == nil {
+			g.remoteCopies = map[string]string{}
+		}
+		g.remoteCopies[remoteCopyKey(host, at)] = local[0]
+	}
+}
+
+// remoteDirLike reports a remote destination path that is a directory
+// by convention (/tmp, ~, .).
+func (g *guardRun) remoteDirLike(p string) bool {
+	switch strings.TrimSuffix(p, "/") {
+	case "/tmp", "/var/tmp", "~", ".", "/dev/shm":
+		return true
+	}
+	return false
+}
+
+// remoteCopyKey normalises host:path for noteRemoteCopy: the host without
+// a user, lower case; the path without ./ or ~/ (both are the login
+// directory).
+func remoteCopyKey(host, p string) string {
+	if i := strings.LastIndexByte(host, '@'); i >= 0 {
+		host = host[i+1:]
+	}
+	if p = strings.TrimPrefix(strings.TrimPrefix(p, "~/"), "./"); p != "" {
+		p = path.Clean(p)
+	}
+	return strings.ToLower(host) + ":" + p
+}
+
+// remoteCopied evaluates, as a remote script for at, the local file the
+// command line copied to the remote path p earlier (noteRemoteCopy); it
+// reports whether there was one.
+func (g *guardRun) remoteCopied(at *target, p string, env *evalEnv, depth int) bool {
+	if len(g.remoteCopies) == 0 || at == nil || p == "" {
+		return false
+	}
+	src, ok := g.remoteCopies[remoteCopyKey(at.label, p)]
+	if !ok && at.known {
+		src, ok = g.remoteCopies[remoteCopyKey(at.host.Name, p)]
+	}
+	if !ok {
+		return false
+	}
+	r := g.readExec(src)
+	if r.kind != readText {
+		if g.critical(at) {
+			g.add(finding{kind: findOpaque, host: at.label, pattern: PatternOpaque, cmd: p + " (script)", note: unresolvedNote(at)})
+		}
+		return true
+	}
+	g.scriptText(r.text, at, env, depth+1)
+	return true
+}
+
 // shortFlag reports whether a short option cluster in args holds c.
 func shortFlag(args []eword, c byte) bool {
 	for _, a := range args {
@@ -626,12 +760,84 @@ func shortFlag(args []eword, c byte) bool {
 	return false
 }
 
-// defineFunc records a function a followed local script defines.
-func (g *guardRun) defineFunc(el shElem) {
+// defineFunc records a function a followed local script defines (and in
+// which script). After a call in that script the guard could not name, a
+// function the script defines later is evaluated at once: the unnamed
+// call (in a loop, or "$1" dispatch) may reach it.
+func (g *guardRun) defineFunc(el shElem, env *evalEnv, depth int) {
 	if g.funcs == nil {
 		g.funcs = map[string]shElem{}
 	}
 	g.funcs[el.fn] = el
+	if n := len(g.scripts); n > 0 {
+		f := g.scripts[n-1]
+		f.funcs = append(f.funcs, el.fn)
+		if f.unnamedCall {
+			g.callFunc(el.fn, env, depth)
+		}
+	}
+}
+
+// unnamedProgram handles a local command whose program the guard cannot
+// name ($x, "$1", "$(command -v ssh)"): it may be ssh, or any function the
+// script defined. On the typed line the whole line gets the conservative
+// text scan. Inside a followed script that scan would look at the wrong
+// text (the typed line), so the script line of the command gets it
+// instead (also when it names an inventory host but no remote tool:
+// "$X" stor1 'zpool destroy tank'), and every function that script
+// defines counts as called. Only that script's own functions: a sourced
+// library's (bash_completion's hundreds) are evaluated when called.
+func (g *guardRun) unnamedProgram(env *evalEnv, depth int) {
+	n := len(g.scripts)
+	if n == 0 {
+		g.rawFallback()
+		g.flowFallback(g.raw)
+		return
+	}
+	f := g.scripts[n-1]
+	if line := f.commandLine(); line != "" {
+		if remoteToolRE.MatchString(line) || len(g.mentionedHosts(line)) > 0 {
+			g.fallbackScan(line)
+		}
+		if g.flowMode && flowFallbackRE.MatchString(line) {
+			g.add(finding{kind: findLocal, host: "", pattern: PatternLocal + "unreadable command with a destructive part", cmd: f.shown})
+		}
+	}
+	if f.unnamedCall {
+		return
+	}
+	f.unnamedCall = true
+	// A copy: callFunc may define more functions meanwhile.
+	for _, name := range append([]string(nil), f.funcs...) {
+		if g.exhausted {
+			break
+		}
+		g.callFunc(name, env, depth)
+	}
+}
+
+// commandLine is the text of the frame's current line, with the lines a
+// trailing backslash continues it onto (at most maxContinued).
+func (f *scriptFrame) commandLine() string {
+	const maxContinued = 20
+	if f.line <= 0 {
+		return ""
+	}
+	lines := strings.Split(f.text, "\n")
+	if f.line > len(lines) {
+		return ""
+	}
+	var b strings.Builder
+	for i := f.line - 1; i < len(lines) && i < f.line-1+maxContinued; i++ {
+		l := lines[i]
+		cont := strings.HasSuffix(l, "\\")
+		b.WriteString(strings.TrimSuffix(l, "\\"))
+		b.WriteByte(' ')
+		if !cont {
+			break
+		}
+	}
+	return b.String()
 }
 
 // callFunc evaluates the body of a function a followed script defined
@@ -645,6 +851,16 @@ func (g *guardRun) callFunc(name string, env *evalEnv, depth int) bool {
 	if g.inFunc[name] {
 		return true
 	}
+	// A function called again with the same variables (a dispatch
+	// function called in a loop) does the same: once is enough.
+	key := name + "\x00" + envPrint(env)
+	if g.funcMemo[key] {
+		return true
+	}
+	if g.funcMemo == nil {
+		g.funcMemo = map[string]bool{}
+	}
+	g.funcMemo[key] = true
 	if g.inFunc == nil {
 		g.inFunc = map[string]bool{}
 	}
@@ -658,6 +874,24 @@ func (g *guardRun) callFunc(name string, env *evalEnv, depth int) bool {
 		g.command(el.cmd, nil, nil, env, depth+1)
 	}
 	return true
+}
+
+// envPrint is a fingerprint of the variables of env.
+func envPrint(env *evalEnv) string {
+	if env == nil {
+		return ""
+	}
+	keys := make([]string, 0, len(env.vars))
+	for k := range env.vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		v := env.vars[k]
+		fmt.Fprintf(&b, "%s=%q/%v;", k, v.vals, v.dynamic)
+	}
+	return b.String()
 }
 
 // onStack reports whether the file real is already being evaluated.
@@ -684,18 +918,17 @@ func (g *guardRun) evalScript(f *scriptFrame, via execVia, env *evalEnv, depth i
 	g.withFrame(f, func() {
 		s, err := parseShellDepth(f.text, depth/2)
 		if err != nil {
-			g.textScan(f)
+			g.unparsedScript(f, env, depth)
 			return
 		}
 		f.root = s
-		e, dirs, unknown := env, g.execDirs, g.dirsUnknown
+		e, saved := env, g.saveDirs()
 		if via != viaSource {
 			e = env.child()
-			g.execDirs = append([]string(nil), dirs...)
 		}
 		g.script(s, nil, e, depth+1)
 		if via != viaSource {
-			g.execDirs, g.dirsUnknown = dirs, unknown
+			g.restoreDirs(saved)
 		}
 		if g.exhausted && !g.overBudget {
 			// The step budget ran out inside this file: scan it as text so
@@ -703,7 +936,8 @@ func (g *guardRun) evalScript(f *scriptFrame, via execVia, env *evalEnv, depth i
 			// next (another script) was never looked at, ask when there
 			// are hosts to protect.
 			g.textScan(f)
-			if len(g.hosts) > 0 {
+			if len(g.hosts) > 0 && (usesRemote(f.text) || cmdScriptRE.MatchString(f.text) ||
+				runsMakeRE.MatchString(f.text) || interpScriptRE.MatchString(f.text)) {
 				g.add(finding{kind: findOpaque, host: "?", pattern: PatternTooComplex, cmd: g.raw, loc: f.shown})
 			}
 		}
@@ -728,24 +962,63 @@ func (g *guardRun) shownScript(typed, abs string) string {
 // sshLibRE names ssh libraries of interpreter languages.
 var sshLibRE = regexp.MustCompile(`(?i)\b(?:paramiko|fabric|asyncssh|netmiko|pxssh|Net::SSH|Net::OpenSSH|ssh2)\b`)
 
+// sshCallRE finds a call that sends a command over an ssh library
+// connection (netmiko's send_command, paramiko's exec_command, pexpect's
+// sendline, expect's send): such lines count as using the remote tool.
+var sshCallRE = regexp.MustCompile(`\b(?:send_command\w*|send_config\w*|send_multiline\w*|exec_command|sendline|invoke_shell)\s*\(|^\s*(?:exp_)?send\s`)
+
 // heredocRE finds a here-document start on a line (its delimiter word).
 var heredocRE = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
+
+// strLitRE is a quoted string literal of program text.
+var strLitRE = regexp.MustCompile(`"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'`)
+
+// lineLiterals returns the string literals of a line of program text,
+// with \r, \n and \t escapes turned into spaces (send "reload\r").
+func lineLiterals(l string) []string {
+	var out []string
+	for _, m := range strLitRE.FindAllStringSubmatch(l, 32) {
+		v := m[1]
+		if v == "" {
+			v = m[2]
+		}
+		v = strings.TrimSpace(strings.NewReplacer(`\r`, " ", `\n`, " ", `\t`, " ", `\"`, `"`, `\'`, "'").Replace(v))
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
 
 // textScan is the conservative scan of a local script the guard does not
 // evaluate (an interpreter script, a shell script too large or nested too
 // deep, or one whose step budget ran out). Nothing happens unless the file
 // uses a remote tool or an ssh library. Then every line is matched
-// against the dangerous patterns of each inventory host the file names;
-// when it names none, the lines that use a remote tool (and the
+// against the dangerous patterns of each inventory host the file (or the
+// arguments it was run with) names; when it names none, the lines that
+// use a remote tool or send a command over an ssh library (and the
 // here-documents they start) are matched against every vendor's patterns
-// for an unresolved host. A critical host the file names asks in any case
-// (PatternOpaque): the guard cannot tell what runs there.
+// for an unresolved host. Each line is matched as it is, and each string
+// literal on it, and its literals joined (an argument list), as a command
+// of its own: send_command('reload') and ['ssh', 'h', 'zpool', 'destroy'].
+// A critical host the file names asks in any case (PatternOpaque): the
+// guard cannot tell what runs there.
 func (g *guardRun) textScan(f *scriptFrame) {
+	g.textScanNames(f, nil)
+}
+
+// textScanNames is textScan where the lines using one of names (bound to
+// a local module that uses a remote tool) count as remote-tool lines.
+func (g *guardRun) textScanNames(f *scriptFrame, names []string) {
 	text := f.text
 	if !g.spend(2 * len(text)) {
 		return
 	}
-	if !remoteToolRE.MatchString(text) && !sshLibRE.MatchString(text) {
+	var nameRE *regexp.Regexp
+	if len(names) > 0 {
+		nameRE = regexp.MustCompile(`\b(?:` + strings.Join(names, "|") + `)\b`)
+	}
+	if nameRE == nil && !remoteToolRE.MatchString(text) && !sshLibRE.MatchString(text) {
 		return
 	}
 	g.sawRemote = true
@@ -761,7 +1034,7 @@ func (g *guardRun) textScan(f *scriptFrame) {
 			}
 			continue
 		}
-		if remoteToolRE.MatchString(l) || sshLibRE.MatchString(l) {
+		if remoteToolRE.MatchString(l) || sshLibRE.MatchString(l) || sshCallRE.MatchString(l) || (nameRE != nil && nameRE.MatchString(l)) {
 			near[i] = true
 			if first < 0 {
 				first = i
@@ -771,16 +1044,17 @@ func (g *guardRun) textScan(f *scriptFrame) {
 			}
 		}
 	}
-	targets := g.mentionedHosts(text)
+	targets := g.mentionedHosts(text + "\n" + f.args)
 	unresolved := len(targets) == 0
 	if unresolved {
 		targets = []*target{{label: "?", dynamic: true, kind: tkUnknown}}
 	}
 	saved := f.line
 	defer func() { f.line = saved }()
+	doc := docstringLines(lines) // prose: "Write an HTML report of adhoc's inventory."
 	for _, t := range targets {
 		for i, l := range lines {
-			if unresolved && !near[i] {
+			if (unresolved && !near[i]) || doc[i] {
 				continue
 			}
 			l = strings.TrimSpace(l)
@@ -789,6 +1063,14 @@ func (g *guardRun) textScan(f *scriptFrame) {
 			}
 			f.line = i + 1
 			g.matchRules(t, collapse(l), false, "")
+			if lits := lineLiterals(l); len(lits) > 0 {
+				for _, v := range lits {
+					g.matchRules(t, collapse(v), false, "")
+				}
+				if len(lits) > 1 {
+					g.matchRules(t, collapse(strings.Join(lits, " ")), false, "")
+				}
+			}
 			if g.overBudget {
 				return
 			}
@@ -839,16 +1121,14 @@ var interpCode = map[string]struct {
 	"php":    {code: []string{"-r"}, value: []string{"-c", "-d", "-z"}},
 	"lua":    {value: []string{"-e", "-l"}},
 	"tclsh":  {},
+	"expect": {code: []string{"-c"}, value: []string{"-D"}},
 }
 
 // interpScriptArg returns the index of the script operand of an
 // interpreter's arguments, or -1 when it runs program text (-c, -e) or
 // reads stdin.
 func interpScriptArg(name string, args []eword) int {
-	fam := strings.TrimRight(name, "0123456789.")
-	if fam == "nodejs" {
-		fam = "node"
-	}
+	fam := interpFamily(name)
 	spec := interpCode[fam]
 	for i := 0; i < len(args); i++ {
 		a := args[i].text
@@ -864,7 +1144,7 @@ func interpScriptArg(name string, args []eword) int {
 			return -1
 		case !strings.HasPrefix(a, "-"):
 			return i
-		case fam == "php" && a == "-f":
+		case (fam == "php" || fam == "expect") && a == "-f":
 			if i+1 < len(args) {
 				return i + 1
 			}

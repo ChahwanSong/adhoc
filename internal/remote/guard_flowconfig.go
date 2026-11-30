@@ -1,6 +1,8 @@
 package remote
 
 import (
+	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -91,13 +93,68 @@ func CheckFlowFileWrite(path, cwd string) Decision {
 // flowPathRE finds absolute paths in program text.
 var flowPathRE = regexp.MustCompile(`/[^\s'"(),;]+`)
 
+// flowHomeRE finds a reference to the home directory in a line of
+// program text (Path.home(), os.path.expanduser, $HOME, os.homedir()).
+var flowHomeRE = regexp.MustCompile(`(?i)\bhome\b|homedir|expanduser|\bHOME\b|~`)
+
 // flowConfigText checks interpreter program text (python3 -c, awk, sed
-// scripts) of a flow worker for the same paths.
+// scripts, a followed interpreter script) of a flow worker for the same
+// paths: absolute paths anywhere outside comment lines, and, when the
+// text may write (writeIntentRE), relative spellings (.git/hooks/x) and
+// string literals joined as path components (Path.home() / '.claude' /
+// 'settings.json').
 func (g *guardRun) flowConfigText(name, text string) {
-	for _, p := range flowPathRE.FindAllString(text, 32) {
+	var code []string
+	for _, l := range strings.Split(text, "\n") {
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "#") || strings.HasPrefix(t, "//") {
+			continue
+		}
+		code = append(code, l)
+	}
+	report := func(pat string) {
+		g.add(finding{kind: findLocal, pattern: PatternLocal + pat, cmd: strings.TrimSpace(name + " " + excerpt(text))})
+	}
+	for _, p := range flowPathRE.FindAllString(strings.Join(code, "\n"), 32) {
 		if pat := g.flowConfigPath(p); pat != "" {
-			g.add(finding{kind: findLocal, pattern: PatternLocal + pat, cmd: strings.TrimSpace(name + " " + excerpt(text))})
+			report(pat)
 			return
 		}
 	}
+	// A relative or joined spelling counts in a statement that may write
+	// it (or through a variable assigned from it): reading .git/HEAD and
+	// writing version.go is no write into .git.
+	home, _ := os.UserHomeDir()
+	if pat, _, ok := writtenMention(text, func(stmt string) (string, bool) {
+		lits := lineLiterals(stmt)
+		if len(lits) == 0 {
+			return "", false
+		}
+		cands := append([]string{path.Clean(strings.Join(lits, "/"))}, lits...)
+		for _, c := range cands {
+			if !flowConfigName(c) {
+				continue
+			}
+			if !filepath.IsAbs(c) && home != "" && flowHomeRE.MatchString(stmt) {
+				c = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(c, "~"), "/"))
+			}
+			if pat := g.flowConfigWrite(eword{text: c}); pat != "" {
+				return pat, true
+			}
+		}
+		return "", false
+	}); ok {
+		report(pat)
+	}
+}
+
+// flowConfigName reports whether a path has a .git or .claude component
+// or names .mcp.json or .claude.json.
+func flowConfigName(p string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(p), "/") {
+		switch strings.ToLower(part) {
+		case ".git", ".claude", ".mcp.json", ".claude.json", ".claude.json.backup":
+			return true
+		}
+	}
+	return false
 }

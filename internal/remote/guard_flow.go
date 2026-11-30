@@ -193,8 +193,8 @@ var adhocDir, _, _ = strings.Cut(gitx.WorktreeDir, "/")
 // may itself lie in .adhoc/worktrees or under the worktree root).
 func (g *guardRun) protectedDir(p string) bool {
 	p = filepath.Clean(p)
-	if filepath.IsAbs(p) && g.cwd != "" {
-		if r, err := filepath.Rel(filepath.Clean(g.cwd), p); err == nil {
+	if filepath.IsAbs(p) && g.workDir() != "" {
+		if r, err := filepath.Rel(filepath.Clean(g.workDir()), p); err == nil {
 			p = r
 		}
 	}
@@ -386,11 +386,13 @@ func (g *guardRun) anyOutside(ops []eword, dynamicCounts bool) bool {
 		case strings.HasPrefix(t, "~"):
 			return true
 		case filepath.IsAbs(t):
-			if g.cwd == "" || !under(filepath.Clean(t), g.cwd) {
+			if g.workDir() == "" || !under(filepath.Clean(t), g.workDir()) {
 				return true
 			}
 		case g.cdSeen:
-			return true
+			if !g.relInside(t) {
+				return true
+			}
 		default:
 			c := filepath.Clean(t)
 			if c == ".." || strings.HasPrefix(c, "../") {
@@ -399,6 +401,31 @@ func (g *guardRun) anyOutside(ops []eword, dynamicCounts bool) bool {
 		}
 	}
 	return false
+}
+
+// workDir is the flow worker's working directory (the hook's cwd; a cd
+// on the line does not change which tree the worker may touch).
+func (g *guardRun) workDir() string {
+	if g.hookCwd != "" {
+		return g.hookCwd
+	}
+	return g.cwd
+}
+
+// relInside reports whether the relative path t, after a cd on the line,
+// lies inside the working directory (and outside the protected
+// directories) in every directory the cd may have led to.
+func (g *guardRun) relInside(t string) bool {
+	if g.dirsUnknown || g.hookCwd == "" || len(g.execDirs) == 0 {
+		return false
+	}
+	for _, d := range g.execDirs {
+		p := filepath.Join(d, t)
+		if !under(p, g.hookCwd) || g.protectedDir(p) {
+			return false
+		}
+	}
+	return true
 }
 
 // under reports whether path p is dir or inside it.

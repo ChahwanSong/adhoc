@@ -892,16 +892,32 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   `source fix.sh`, `. fix.sh`, `./fix.sh`, `scripts/fix.sh`, `/절대/경로`로 실행해도(감싸기 뒤여도) 그 파일을 읽어 직접 친
   명령과 같은 규칙으로 검사합니다. 상대 경로는 hook의 작업 폴더 기준이고 `cd scripts && ./fix.sh`도 따라갑니다. 스크립트가
   다른 스크립트를 부르면 3단계까지 따라가고(순환은 한 번만), 사유는 내용 대신 위치를 적습니다(`fix.sh:3 → lib/inner.sh:7`).
-  `python3`·`perl`·`ruby`·`node`·`php`·`lua` 스크립트(인자나 shebang)는 텍스트로 검사해, 인벤토리 호스트 이름이나
-  `ssh`·`scp`·`rsync`·`paramiko`·`fabric`·`asyncssh`·`netmiko`가 나오면 호스트의 위험 패턴(벤더 표 포함)과 비교하고,
-  critical 호스트를 ssh로 다루면 확인합니다. 64 KiB~1 MiB 스크립트와 3단계보다 깊은 스크립트는 텍스트 검사, 1 MiB를 넘거나
+  `python3`(`python3.11`·`pypy3` 같은 버전 이름 포함)·`perl`·`ruby`·`node`·`php`·`lua`·`expect` 스크립트(인자,
+  `expect -f`나 shebang; `uv run`·`poetry run`·`pipenv run`·`pdm run`·`hatch run`·`conda run`·`rye run` 뒤도 같음)는
+  텍스트로 검사해, 인벤토리 호스트 이름(스크립트에 준 인자 `python3 r.py gpu1`의 이름 포함)이나 `ssh`·`scp`·`rsync`·`paramiko`·`fabric`·`asyncssh`·`netmiko`가 나오면 호스트의 위험 패턴(벤더 표 포함)과
+  비교하고, critical 호스트를 ssh로 다루면 확인합니다. 줄마다 그 줄 자체, 따옴표 안 문자열 하나하나, 문자열을 이은 것을
+  각각 명령으로 비교하므로 netmiko의 `send_command('reload')`, expect의 `send "reload\r"`, `['ssh', 'h', 'zpool',
+  'destroy', 'tank']`도 잡힙니다. 64 KiB~1 MiB 스크립트와 3단계보다 깊은 스크립트는 텍스트 검사, 1 MiB를 넘거나
   바이너리·FIFO·장치·읽을 수 없는 파일은 예전처럼 알 수 없는 프로그램으로 다룹니다. 없는 파일은 아무것도 실행하지
-  않으므로 통과합니다. `make`/`just`는 요청한 대상(없으면 기본 대상)과 그 선행 대상의 레시피를 직접 친 명령처럼 검사하고
-  (`-f`/`-C`는 `-sf x.mk`처럼 묶여도 인식, 레시피의 `./fix.sh`도 따라감) 파일 전체는 텍스트로 검사합니다. 같은 줄에서
+  않으므로 통과합니다. `make`/`just`는 요청한 대상(없으면 `.DEFAULT_GOAL`이나 기본 대상)과 그 선행 대상의 레시피만 직접 친
+  명령처럼 검사합니다(`-f`/`-C`는 `-sf x.mk`처럼 묶여도 인식, 레시피의 `./fix.sh`도 따라감, 레시피 줄마다 새 셸이라 한 줄의
+  `cd`는 다음 줄에 이어지지 않음). 실행되지 않는 대상의 레시피는 보지 않으므로, 배포 대상이 호스트를 다뤄도 `make test`는
+  묻지 않습니다. 명령줄 변수(`make restart HOST=gpu1`)는 makefile의 값보다 우선하고(`override` 제외), 환경 변수
+  (`HOST=gpu1 make`)가 makefile에서도 정해지면 어느 값일지 모르는 것으로 봅니다(`make -e`는 환경 값). `ifeq`/`ifdef` 안의
+  레시피 줄(두 갈래 모두), `$(Q)`처럼 변수에서 온 `@`·`-`, 글자 그대로인 `include`/`-include`(2단계, 8개까지)와 just의
+  `import`, `define`과 `$(call …)`, just의 `name := "값"`과 `{{name}}`(레시피 인자는 알 수 없는 값)도 반영합니다.
+  `-j$(nproc)`나 `V=$(cmd)`는 대상이 아니므로 모든 레시피를 보지는 않습니다. 어느 규칙에도 속하지 않는 줄만 텍스트로
+  검사하고, 변수 펼침은 makefile마다 256 KiB까지라 넘으면 끝까지 확인하지 못한 것으로 확인을 묻습니다. 같은 줄에서
   `PATH=.:$PATH fix.sh`·`export PATH=...`로 PATH에 넣은 폴더의 스크립트, `~+/fix.sh`, `parallel bash ::: fix.sh`도
   따라가고, `HOME=. bash run.sh`·`env HOME=... bash run.sh`처럼 줄에서 정한 변수는 따라간 스크립트에도 전달됩니다.
   인터프리터 스크립트와 인라인 코드(`python3 -c`, `perl -e`, `awk`)가 `os.system("…")`·`subprocess.run(…)` 등에 넘기는
-  셸 명령은 직접 친 명령처럼, 따옴표 안의 셸 스크립트 이름(`['bash', 'fix.sh']`)은 따라가서 검사합니다.
+  셸 명령은 직접 친 명령처럼, 따옴표 안의 셸 스크립트 이름(`['bash', 'fix.sh']`)은 따라가서 검사합니다. 인자 목록으로
+  프로그램을 띄우는 호출(`subprocess.run(['ssh', h, 'cmd'])`, `spawnSync('ssh', [...])`, `system('ssh', h, 'cmd')`,
+  `os.execvp`)은 그 목록을 명령 줄로 보고 검사하며, 문자열이 아닌 인자(`sys.argv[1]`, `a.host`)는 알 수 없는 값입니다
+  (critical 호스트가 있으면 `ssh "$1"`처럼 확인). 스크립트 폴더를 가리키는 `$(dirname "$0")`, `${BASH_SOURCE%/*}`,
+  `${0%/*}`, `$SCRIPT_DIR`류 뒤의 이름은 따라가는 스크립트의 폴더에서도 찾습니다. 파서가 이해하지 못한 셸 스크립트는
+  텍스트로 검사하고, 명령 자리의 스크립트 이름(`./x`, `x.sh`)을 따라가며, 원격 도구를 쓰고 critical 호스트가 있으면
+  확인합니다.
 - **실행기 (v0.10)**: `vim`/`vi`/`nvim`/`view`/`ex` 등의 `-c CMD`, `+CMD`, `--cmd CMD`, `-S`/`-u` 스크립트, `-s` 키 입력
   파일이 셸을 실행하면(`!…`, `:!…`, `system(…)`, `:r !…`, Ex 수식어 `silent`·`noautocmd`·`keepalt` 등이 앞에 붙어도,
   `:normal`·`feedkeys()`로 입력한 `:!…`도) 그 셸 명령을 검사하고, `:w FILE`·`:saveas FILE`은 그 파일에 대한 쓰기로
@@ -932,9 +948,14 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   (`rsync SRC/ DIR`는 폴더 전체), 하드 링크(`ln`, `cp -l`)와 심볼릭 링크의 원본(같은 줄에서 만든 링크로 쓰는 것 포함),
   `rm`/`unlink`/`truncate`/`shred`, `chmod`/`chown`, `dd of=`, `curl -o`, `wget -O`, `sort -o`, `tar -x -C`, `unzip -d`,
   `find -delete/-exec`, 편집기 실행과 vim의 `:w FILE`, `git config -f/--file`(`--get`·`--list` 제외), `git -C DIR`·
-  `--work-tree` 기준의 경로, 인터프리터 코드(`python3 -c`, `awk`, 따라간 `python3 w.py` 등) 안의 보호 경로를 검사하고, 그 밖의
+  `--work-tree` 기준의 경로, 인터프리터 코드(`python3 -c`, `awk` 프로그램, 따라간 `python3 w.py` 등) 안의 보호 경로
+  (`Path.home() / '.ssh' / 'config'`, `os.path.join(os.environ['HOME'], '.ssh', 'config')`처럼 한 줄의 문자열을 이은
+  경로 포함; 그 경로를 쓰는 문장에서만 — 같은 문장에 쓰기 모드나 쓰기·이름 바꾸기·지우기 호출이 있거나, 그 경로를 담은
+  변수(`HOSTS = …`)를 쓰는 뒤 문장이 쓸 때. 주석과 docstring은 보지 않으므로 `awk '/^Host /{print $2}' ~/.ssh/config`,
+  hosts.toml을 읽기만 하는 스크립트, `~/.ssh/config`를 읽고 다른 파일에 쓰는 paramiko 수집기는 통과), `yq -i`, vim
+  `-c 'e FILE'`로 연 파일, `scp`의 대상(폴더면 `cp`처럼 그 안의 파일 이름)을 검사하고, 그 밖의
   명령도 읽기만 하는 것으로 알려진 명령(`cat`, `grep`, `diff`, `ls`, `jq`, `git diff/log/show`, `base64`, `openssl dgst`,
-  `zip`·`7z a`의 원본, `gzip -c`/`-k` …)이 아니면 보호 파일을 인자로 받는 것만으로 확인합니다. 심볼릭 링크·하드 링크·`..`·상대 경로·`$HOME`·`cd "$X/..."` 뒤의 이름·일부만 변수인 경로
+  `zip`·`7z a`의 원본, `gzip -c`/`-k` …, 읽기 전용 편집기 `vim -R`·`view`·`nano -v`)이 아니면 보호 파일을 인자로 받는 것만으로 확인합니다. 심볼릭 링크·하드 링크·`..`·상대 경로·`$HOME`·`cd "$X/..."` 뒤의 이름·일부만 변수인 경로
   (`~/.config/adhoc/${X}hosts.toml`)로 가리켜도 같고, 읽기는 그대로 허용합니다. `adhoc doctor`의 `Guard inputs` 줄은 이
   파일 수를 보여 주고, 표 아래에 한 겹 더 막고 싶을 때 `~/.claude/settings.json`에 합칠 `{"permissions": {"deny": [...]}}`
   객체를 출력합니다(이 파일들과 `Edit(~/.claude/settings.json)`, `Edit(.claude/settings.local.json)`, `Edit(~/.claude.json)`;
@@ -944,10 +965,29 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   적용됩니다. Claude Code는 세션을 시작할 때 플러그인 hook을 읽으므로, 이미 돌던 세션은 예전 `hooks.json`을 계속 씁니다
   (Bash 검사는 `bin/adhoc`이 새 바이너리를 가리키므로 바로 적용). 오래 돈 세션은 다시 시작하거나 `z`로 suspend했다가
   다시 표시하세요.
-- 한계: 원격에 이미 있는 스크립트(`ssh gpu1 ./wipe.sh`), 원격 셸의 함수·alias, 문자열을 이어 붙여 만든 인터프리터
+- **가드가 볼 수 없는 것**: 원격에 이미 있는 스크립트(`ssh gpu1 ./wipe.sh`), 원격 셸의 함수·alias, 문자열을 이어 붙여 만든 인터프리터
   코드는 일반 호스트에서는 잡지 못합니다(critical 호스트는 확인). `PATH`로 찾는 스크립트(`/` 없는 이름; 같은 줄에서
-  PATH에 넣은 폴더는 예외), makefile의 `include`, `/dev/fd/N`,
-  받은 뒤 실행하는 파일(`curl -o x.sh && bash x.sh`)은 따라가지 않습니다. `find -exec bash {}`·`xargs -I{} bash {}`처럼
+  PATH에 넣은 폴더는 예외), `/dev/fd/N`, 받은 뒤 실행하는 파일(`curl -o x.sh && bash x.sh`)은 따라가지 않습니다.
+  make는 `MAKEFLAGS='-f x.mk'`·`MAKEFILES`·`make -f -`(here-doc)·`-I` 폴더, 변수가 든 `include`나 3단계 이상 중첩된
+  include, `$(eval …)`·`$(foreach …)`·`$(wildcard …)`·`$(if …)` 같은 함수(펼치지 않은 채로 둠)를 따라가지 않습니다
+  (`$(shell CMD)`는 셸의 `$(CMD)`로, `$(dir …)`·`$(abspath …)`·`$(patsubst …)` 같은 문자열 함수와 `$(CURDIR)`은 계산함).
+  `ifeq`·`ifdef`는 그 시점에 아는 값으로 판단하고(환경에만 있는 변수는 비어 있는 것으로 봄), 판단할 수 없으면 그 안에서
+  대입한 변수를 모르는 값으로 봅니다. `make -n`/`-q`/`-t`는 `$(MAKE)`나 `+`가 붙은 줄만, `just --dry-run`/`--list`/`--show`는
+  아무 레시피도 실행하지 않는 것으로 봅니다. 대상이 변수(`make $(x)`)이면 모든 레시피를 보며, 큰 makefile에서는 끝까지
+  보지 못해 확인할 수 있습니다. 3단계보다 깊이 중첩된 스크립트나 makefile은 텍스트로만 검사하며, 그것이 다시 스크립트나
+  make를 부르면 인벤토리가 있을 때 확인합니다. Python 스크립트가 `import`하는 같은 폴더의 모듈은 따라가서, 원격 도구를
+  쓰는 모듈의 이름을 부르는 줄(`run('stor1', 'zpool destroy tank')`)을 원격 명령 줄로 봅니다. 모듈 함수가 실행하는
+  명령은 그 줄의 인자로만 판단하고, node의 `require('./x')`는 따라가지 않습니다. 같은 줄에서 `scp`·`rsync`로 올린 로컬
+  파일을 그 경로로 실행하면(`scp w.sh h:/tmp/ && ssh h bash /tmp/w.sh`) 그 파일을 원격 스크립트로 검사하지만, 원격에서
+  `cd` 뒤의 상대 경로로 실행하거나 변수로 올린 경로는 알지 못합니다.
+  `nvim -l`, vim의 `:w !sh`, `tmux source-file`, `screen -X stuff`, `ls x | xargs bash`, 확장자 없는 스크립트 이름을
+  문자열 하나로 넘기는 호출도 따라가지 않습니다. `cd ~/.ssh && git stash`·`git pull`처럼 보호 파일이 든 dotfiles 저장소의
+  작업 트리를 경로 없이 바꾸는 git 명령은 보지 못합니다. 인터프리터 코드의 보호 경로는 한 문장 안의 문자열과 쓰기
+  호출, 그리고 그 경로를 바로 담은 변수로만 판단하므로, 여러 문장에 걸쳐 조립하거나(변수를 다시 다른 변수에 담는 것
+  포함) 설정에서 읽은 경로로 쓰는 것은 놓칠 수 있습니다. 반대로 보수적으로 묻는 경우도
+  있습니다: 보호 파일이 들어 있는 폴더 전체에 대한 `tar -x -C ~/.local`·`unzip -d ~/`·홈에서의 `find . -delete`, SSH 창이
+  아닌 pane에 `tmux send-keys`로 보내는 `rm -rf build`, 호스트 이름과 `ssh`가 함께 나오는 인터프리터 스크립트의 다른 줄
+  (로컬 `rm -rf`를 출력하는 `print`도 그 호스트의 명령으로 비교). `find -exec bash {}`·`xargs -I{} bash {}`처럼
   실행할 파일이 실행 때 정해지면 인벤토리가 있을 때 확인합니다. claude가 `~/.claude/settings.json`(`disableAllHooks`,
   `enabledPlugins`)을 고쳐 플러그인 hook 자체를 끄는 것은 이 가드가 막지 않습니다. 걱정되면 doctor의 스니펫(이 규칙이
   들어 있음)을 `permissions.deny`에 넣으세요. 가드는 사고를 막는 안전망이지 권한 경계가 아닙니다.

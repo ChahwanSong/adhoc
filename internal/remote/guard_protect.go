@@ -608,7 +608,8 @@ var wrapperNames = setOf("sudo", "doas", "env", "nice", "nohup", "setsid", "chro
 	"toybox", "catchsegv", "torsocks", "tsocks", "builtin", "caffeinate", "proxychains", "proxychains4",
 	"stdbuf", "ionice", "chrt", "taskset", "numactl", "time", "timeout", "command", "exec", "sshpass",
 	"strace", "ltrace", "nsenter", "chroot", "systemd-run", "flock", "watch", "script", "pkexec", "firejail",
-	"fakeroot", "unshare", "faketime", "su", "runuser", "sg", "xargs", "parallel", "ip")
+	"fakeroot", "unshare", "faketime", "su", "runuser", "sg", "xargs", "parallel", "ip", "uv", "poetry", "pipenv",
+	"pdm", "hatch", "rye", "conda", "mamba", "micromamba", "pixi")
 
 // gitReaders are git subcommands that do not write the paths they name.
 var gitReaders = setOf("diff", "show", "log", "blame", "annotate", "status", "ls-files", "grep", "cat-file",
@@ -622,18 +623,334 @@ func (g *guardRun) protectedWrite(name string, args []eword) {
 		return
 	}
 	g.checkWriteTargets(g.writeTargets(name, args))
-	if codeRunners[name] || name == "sed" {
-		text := joinText(args)
-		if name == "sed" {
-			text = sedScripts(args)
-		}
+	if !isCodeRunner(name) && name != "sed" {
+		return
+	}
+	text, cmd := joinText(args), strings.TrimSpace(name+" "+joinText(args))
+	switch i := interpScriptArg(name, args); {
+	case name == "sed":
+		text = sedScripts(args)
 		if shown, ok := g.protected.MentionedPath(text); ok {
-			g.protect(shown, strings.TrimSpace(name+" "+joinText(args)))
+			g.protect(shown, cmd)
 		}
-		if g.flowMode {
-			g.flowConfigText(name, text)
+	case isInterpreter(name) && i >= 0:
+		// python3 tool.py ARGS: the script's text decides (interpScript);
+		// a protected path among its arguments asks only when the script
+		// may write (or cannot be read).
+		if g.scriptMayWrite(args[i]) {
+			g.checkWriteTargets(argTargets(args[i+1:], cmd))
+		}
+		text = joinText(args[:i])
+	default:
+		text = programText(name, args, text)
+		g.programProtected(text, cmd, nil)
+		switch fam := interpFamily(name); {
+		case fam == "awk" || fam == "gawk" || fam == "mawk" || fam == "nawk":
+			// the input files are read (gawk -i inplace: writeTargets)
+		case !isInterpreter(name) || mayWrite(text):
+			// python3 -c CODE FILE that may write; a code runner whose
+			// script the guard does not read (deno, Rscript ...): any
+			// path argument, as for any other program.
+			g.checkWriteTargets(argTargets(args, cmd))
 		}
 	}
+	if g.flowMode {
+		g.flowConfigText(name, text)
+	}
+}
+
+// argTargets are the path arguments of a command as write targets.
+func argTargets(args []eword, cmd string) []writeTarget {
+	var out []writeTarget
+	for _, w := range pathArgs(args) {
+		out = append(out, writeTarget{w: w, cmd: cmd})
+	}
+	return out
+}
+
+// programProtected asks when program text (python3 -c, awk, a followed
+// interpreter script f, nil for inline text) names a protected file, by
+// its path or as joined path components (Path.home() / '.ssh' /
+// 'config'), in a statement that may write it, or in an assignment whose
+// variable a later statement that may write uses (HOSTS = ...;
+// HOSTS.write_text(...)). Reading hosts.toml or ~/.ssh/config and writing
+// another file stays allowed; the reason names the writing statement.
+func (g *guardRun) programProtected(text, cmd string, f *scriptFrame) {
+	if g.protected == nil {
+		return
+	}
+	shown, line, ok := writtenMention(text, func(stmt string) (string, bool) {
+		if s, ok := g.protected.MentionedPath(stmt); ok {
+			return s, true
+		}
+		return g.protected.MentionedJoined(stmt)
+	})
+	if !ok {
+		return
+	}
+	if f != nil {
+		saved := f.line
+		f.line = line
+		defer func() { f.line = saved }()
+	}
+	g.protect(shown, cmd)
+}
+
+// codeStmt is a statement of program text and the line it starts on.
+type codeStmt struct {
+	line int
+	text string
+}
+
+// docStartRE is a line that starts a Python docstring (or any
+// triple-quoted string standing as a statement of its own).
+var docStartRE = regexp.MustCompile(`^\s*[rRuU]?("""|''')`)
+
+// docstringLines marks the lines of program text that belong to a
+// triple-quoted string standing alone as a statement (a docstring): its
+// prose ("Requires: pip install paramiko") is no code.
+func docstringLines(lines []string) []bool {
+	doc := make([]bool, len(lines))
+	for i := 0; i < len(lines); i++ {
+		m := docStartRE.FindStringSubmatchIndex(lines[i])
+		if m == nil {
+			continue
+		}
+		q := lines[i][m[2]:m[3]]
+		doc[i] = true
+		if strings.Contains(lines[i][m[3]:], q) {
+			continue // """one line"""
+		}
+		for i+1 < len(lines) {
+			i++
+			doc[i] = true
+			if strings.Contains(lines[i], q) {
+				break
+			}
+		}
+	}
+	return doc
+}
+
+// codeStatements splits program text into statements: comment lines (#,
+// //) and docstrings dropped, lines joined while a bracket is open (a call
+// over several lines), and ; outside quotes and brackets ending one.
+func codeStatements(text string) []codeStmt {
+	lines := strings.Split(text, "\n")
+	doc := docstringLines(lines)
+	var out []codeStmt
+	var cur strings.Builder
+	start, depth := 0, 0
+	flush := func() {
+		if t := strings.TrimSpace(cur.String()); t != "" {
+			out = append(out, codeStmt{line: start + 1, text: t})
+		}
+		cur.Reset()
+	}
+	for i, l := range lines {
+		t := strings.TrimSpace(l)
+		if doc[i] || (depth == 0 && (strings.HasPrefix(t, "#") || strings.HasPrefix(t, "//"))) {
+			continue
+		}
+		if cur.Len() == 0 {
+			start = i
+		}
+		var quote byte
+		for j := 0; j < len(l); j++ {
+			c := l[j]
+			switch {
+			case quote != 0:
+				if c == '\\' {
+					j++
+				} else if c == quote {
+					quote = 0
+				}
+				cur.WriteByte(c)
+				continue
+			case c == '"' || c == '\'' || c == '`':
+				quote = c
+			case c == '(' || c == '[' || c == '{':
+				depth++
+			case c == ')' || c == ']' || c == '}':
+				if depth > 0 {
+					depth--
+				}
+			case c == ';' && depth == 0:
+				flush()
+				start = i
+				continue
+			}
+			cur.WriteByte(c)
+		}
+		if depth > 0 && cur.Len() < 8192 {
+			cur.WriteByte('\n')
+			continue
+		}
+		depth = 0
+		flush()
+	}
+	flush()
+	return out
+}
+
+// stmtAssignRE is an assignment statement and the variable it assigns
+// (HOSTS = ..., const p = ..., my $p = ..., X: Path = ...).
+var stmtAssignRE = regexp.MustCompile(`^(?:(?:const|let|var|my|our|local|export)\s+)?[$@]?([A-Za-z_]\w*)\s*(?::\s*[\w.\[\]]+\s*)?=[^=]`)
+
+// readCallRE is a call that reads a file or parses its content: a
+// variable assigned from it holds content, not the path.
+var readCallRE = regexp.MustCompile(`\b(?:open|read\w*|load\w*|from_\w+|parse\w*|safe_load|check_output|getoutput)\s*\(`)
+
+// writtenMention walks the statements of program text and returns the
+// first path mention(stmt) names in a statement that may write
+// (stmtMayWrite), directly or through a variable assigned from it in an
+// earlier statement, with the line of the writing statement.
+func writtenMention(text string, mention func(stmt string) (string, bool)) (string, int, bool) {
+	type tainted struct {
+		re    *regexp.Regexp
+		shown string
+	}
+	var vars []tainted
+	for _, st := range codeStatements(text) {
+		shown, hit := mention(st.text)
+		writes := stmtMayWrite(st.text)
+		if hit && writes {
+			return shown, st.line, true
+		}
+		if writes {
+			for _, v := range vars {
+				if v.re.MatchString(st.text) {
+					return v.shown, st.line, true
+				}
+			}
+		}
+		if hit && len(vars) < 16 {
+			if m := stmtAssignRE.FindStringSubmatch(st.text); m != nil {
+				if _, rhs, _ := strings.Cut(st.text, "="); !readCallRE.MatchString(rhs) {
+					vars = append(vars, tainted{re: regexp.MustCompile(`\b` + m[1] + `\b`), shown: shown})
+				}
+			}
+		}
+	}
+	return "", 0, false
+}
+
+// shellWriteRE is a writing shell command at the start of a string
+// literal (os.system('cp x ~/.ssh/config'), ['tee', path]).
+var shellWriteRE = regexp.MustCompile(`^(?:sudo\s+)?(?:cp|mv|rm|ln|tee|install|sponge|truncate|sed\s+-i)\s|[;&|]\s*(?:sudo\s+)?(?:cp|mv|rm|ln|tee|install|sponge|truncate)\s`)
+
+// stmtMayWrite reports whether one statement of program text may write a
+// file: a write mode, a write/rename/remove call (codeWriteRE), or a
+// string literal (or the literals of an argument list joined) that is a
+// writing shell command.
+func stmtMayWrite(stmt string) bool {
+	if codeWriteRE.MatchString(stmt) {
+		return true
+	}
+	lits := lineLiterals(stmt)
+	for _, l := range lits {
+		if shellWriteRE.MatchString(l) {
+			return true
+		}
+	}
+	return len(lits) > 1 && shellWriteRE.MatchString(strings.Join(lits, " "))
+}
+
+// mayWrite reports whether program text may write a file: one of its
+// statements may (comments and docstrings do not count).
+func mayWrite(text string) bool {
+	for _, st := range codeStatements(text) {
+		if stmtMayWrite(st.text) {
+			return true
+		}
+	}
+	return false
+}
+
+// scriptMayWrite reports whether the interpreter script w may write
+// files: its text has a write call, or it cannot be read.
+func (g *guardRun) scriptMayWrite(w eword) bool {
+	if w.dynamic {
+		return true
+	}
+	cands, known := g.execCandidates(w.text)
+	if !known {
+		return true
+	}
+	for _, c := range cands {
+		r := g.readExec(c)
+		switch r.kind {
+		case readMissing:
+			continue
+		case readText, readScan:
+			if mayWrite(r.text) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// codeWriteRE finds program text that may write a file: a write mode
+// string, a write/rename/remove call of the common languages, a
+// redirection to a path, sed -i. A writing shell command counts only in a
+// string literal (stmtMayWrite), so prose ("pip install paramiko") does
+// not.
+var codeWriteRE = regexp.MustCompile(`(?i)` + strings.Join([]string{
+	`,\s*(?:mode\s*=\s*)?[rbu]?['"][rbt]*[wax+]`,
+	`['"]\+?>{1,2}`,
+	`>>?\s*['"]?(?:[~/$]|\w+/)`,
+	`\bwrite(?:_text|_bytes|lines|FileSync|File|Sync|v)?\s*\(`,
+	`\bappendFile(?:Sync)?\b`, `\bcreateWriteStream\b`, `\bcopyFile(?:Sync)?\b`, `\bfile_put_contents\b`,
+	`\bf(?:write|puts)\s*\(`, `\bshutil\.`, `\bFileUtils\.`, `\bFile\.(?:write|open|delete|unlink|rename|symlink|chmod)`,
+	`\bIO\.write`, `\bos\.(?:remove|unlink|rename|replace|chmod|chown|symlink|link|truncate|rmdir|removedirs)\b`,
+	`\.(?:unlink|rename|touch|chmod|symlink_to|hardlink_to|rmdir)\s*\(`,
+	`\b(?:unlink|rename|rmSync|unlinkSync|renameSync|rmdirSync|truncateSync|sysopen|truncate|chmod)\b`,
+	`\bsed\s+-i`, `\bopen\s+\S+\s+[wa]\b`,
+}, "|"))
+
+// MentionedJoined reports a protected file or directory under the home
+// directory whose home-relative path appears in program text when the
+// string literals of a line are joined as path components:
+// Path.home() / '.config' / 'adhoc' / 'hosts.toml',
+// os.path.join(os.environ['HOME'], '.ssh', 'config').
+func (p *ProtectedFiles) MentionedJoined(text string) (string, bool) {
+	if p == nil || p.home == "" || p.home == "/" {
+		return "", false
+	}
+	var joined []string
+	for _, l := range strings.Split(text, "\n") {
+		if lits := lineLiterals(l); len(lits) > 0 {
+			joined = append(joined, path.Clean("/"+strings.Join(lits, "/")))
+		}
+	}
+	if len(joined) == 0 {
+		return "", false
+	}
+	all := strings.Join(joined, "\n") + "\n"
+	for _, e := range p.entries() {
+		if e.kind == protGlob {
+			continue
+		}
+		rel, ok := strings.CutPrefix(e.path, p.home+"/")
+		if !ok || rel == "" {
+			continue
+		}
+		for i := 0; ; {
+			j := strings.Index(all[i:], "/"+rel)
+			if j < 0 {
+				break
+			}
+			end := i + j + 1 + len(rel)
+			if c := all[end]; c == '/' || c == '\n' || !(c == '.' || c == '_' || c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
+				return e.shown, true
+			}
+			i = end
+		}
+	}
+	return "", false
 }
 
 // checkWriteTargets records the protected and (flow) Claude-config
@@ -731,7 +1048,17 @@ func (g *guardRun) writeTargets(name string, args []eword) []writeTarget {
 			}
 		}
 	case editors[name]:
-		add(editorFiles(args), false)
+		if !readOnlyEditor(name, args) {
+			add(editorFiles(args), false)
+		}
+	case name == "yq" && (hasOpt(args, "--inplace") || shortFlag(args, 'i')):
+		add(pathArgs(args), false) // yq -i EXPR FILE rewrites FILE
+	case (name == "awk" || name == "gawk") && awkInPlace(args):
+		add(awkInputs(args), false)
+	case isCodeRunner(name):
+		// python3 tool.py FILE, perl -e CODE FILE: whether FILE is written
+		// depends on the program, which protectedWrite checks
+		// (programProtected, scriptMayWrite).
 	case name == "curl":
 		add(optArgs(args, nil, []string{"--output", "--cookie-jar", "--dump-header", "--trace", "--trace-ascii", "--stderr"}), false)
 		add(clusterOpts(args, "ocD"), false)
@@ -785,9 +1112,25 @@ func (g *guardRun) writeTargets(name string, args []eword) []writeTarget {
 			add(findRoots(args), true)
 		}
 	case name == "scp":
-		if ops := operandsWith(args, "cFiJlPoS", nil); len(ops) > 1 {
-			if _, _, remote := remoteSpec(ops[len(ops)-1].text, false); !remote {
-				add(ops[len(ops)-1:], true)
+		// Like cp: into a directory, scp writes DIR/<base name of each
+		// source> (with -r that tree), else the destination itself.
+		if ops := operandsWith(args, "cFiJlPoSDX", nil); len(ops) > 1 {
+			dest, srcs := ops[len(ops)-1], ops[:len(ops)-1]
+			if _, _, remote := remoteSpec(dest.text, false); !remote {
+				rec := shortFlag(args, 'r')
+				if !dest.dynamic && (strings.HasSuffix(dest.text, "/") || g.isLocalDir(dest.text)) {
+					var bases []eword
+					for _, src := range srcs {
+						p := src.text
+						if _, rp, ok := remoteSpec(src.text, false); ok {
+							p = rp
+						}
+						bases = append(bases, eword{text: p, dynamic: src.dynamic})
+					}
+					add(joinBases(dest, bases), rec)
+				} else {
+					add([]eword{dest}, rec)
+				}
 			}
 		}
 	case name == "git":
@@ -1114,6 +1457,12 @@ func (g *guardRun) copyDests(name string, args []eword, ops []eword) []eword {
 	if _, _, remote := remoteSpec(dest.text, false); name == "rsync" && remote {
 		return nil
 	}
+	if dest.dynamic && literalTail(dest.text) != "" {
+		// "$XDG_CONFIG_HOME/adhoc/", "$X/adhoc": DIR/<base> may be a
+		// protected file (its literal tail adhoc/hosts.toml is matched);
+		// so may DIR. A bare "$D/" has no tail to match.
+		return append(joinBases(dest, srcs), dest)
+	}
 	if !dest.dynamic && (strings.HasSuffix(dest.text, "/") || g.isLocalDir(dest.text)) {
 		out := joinBases(dest, srcs)
 		if name == "rsync" {
@@ -1258,6 +1607,29 @@ func editorFiles(args []eword) []eword {
 		}
 	}
 	return out
+}
+
+// readOnlyEditor reports an editor started read-only (vim -R/-M, view,
+// nano -v) with no commands that could write (-c, +cmd other than a line
+// number, --cmd, -s/-S scripts).
+func readOnlyEditor(name string, args []eword) bool {
+	ro := false
+	for _, a := range args {
+		t := a.text
+		switch {
+		case a.dynamic:
+			return false
+		case t == "--":
+			return ro
+		case t == "-R" || t == "-M" || (name == "nano" && (t == "-v" || t == "--view")):
+			ro = true
+		case t == "-c" || t == "--cmd" || t == "-s" || t == "-S" || t == "-W" || t == "-w":
+			return false
+		case strings.HasPrefix(t, "+") && !isDigits(t[1:]):
+			return false
+		}
+	}
+	return ro
 }
 
 // protectedFallback is the text check for a command line the parser

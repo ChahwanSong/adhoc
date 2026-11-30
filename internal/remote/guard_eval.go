@@ -105,7 +105,7 @@ func (g *guardRun) script(s *shScript, at *target, env *evalEnv, depth int) {
 				// library), a function runs only when called: its body is
 				// evaluated then (run). On the typed command line it is
 				// analysed as if it ran, as before.
-				g.defineFunc(el)
+				g.defineFunc(el, env, depth)
 				continue
 			}
 			last := i == len(pl.elems)-1
@@ -552,7 +552,32 @@ var shells = map[string]bool{
 
 var interpreters = map[string]bool{
 	"python": true, "python2": true, "python3": true, "perl": true, "ruby": true, "node": true,
-	"nodejs": true, "php": true, "lua": true, "tclsh": true,
+	"nodejs": true, "php": true, "lua": true, "tclsh": true, "expect": true,
+}
+
+// interpFamily is the interpreter family of a program name: python3.11,
+// pypy3 and ipython are python, nodejs is node, perl5.36 is perl.
+func interpFamily(name string) string {
+	fam := strings.TrimRight(name, "0123456789.")
+	switch fam {
+	case "pypy", "ipython":
+		return "python"
+	case "nodejs":
+		return "node"
+	}
+	return fam
+}
+
+// isInterpreter reports whether name runs a script file given as its
+// operand (python3 fix.py), versioned names included.
+func isInterpreter(name string) bool {
+	return interpreters[name] || (name != "" && interpreters[interpFamily(name)])
+}
+
+// isCodeRunner reports whether name runs program text from its command
+// line or stdin (codeRunners), versioned names included.
+func isCodeRunner(name string) bool {
+	return codeRunners[name] || (name != "" && codeRunners[interpFamily(name)])
 }
 
 // run evaluates an expanded command: it strips wrappers, follows nested
@@ -571,10 +596,10 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 				g.add(finding{kind: findObfuscated, host: at.label, pattern: pat, cmd: joinText(av)})
 			} else {
 				// A local program the guard cannot name ($x, "$(command
-				// -v ssh)") may be ssh: scan the whole line. "$SHELL"
-				// fix.sh runs a script: it is followed too.
-				g.rawFallback()
-				g.flowFallback(g.raw)
+				// -v ssh)") may be ssh: scan the whole line, or inside a
+				// followed script the whole script and every function it
+				// defined. "$SHELL" fix.sh runs a script: it is followed too.
+				g.unnamedProgram(env, depth)
 				if a := av[1:]; len(a) > 0 && !a[0].dynamic && (strings.HasSuffix(a[0].text, ".sh") || strings.HasSuffix(a[0].text, ".bash")) {
 					g.execFile(a[0], viaShell, env, depth)
 				}
@@ -590,6 +615,9 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 			// may lead to (execDirs).
 			g.cwd, g.cdSeen = "", true
 			g.noteCd(name, args)
+			if d, ok := g.singleDir(); ok {
+				g.cwd = d // a cd the guard resolves exactly
+			}
 		}
 		if at == nil && g.flowMode {
 			// Every stage of an unwrap (sudo, env, timeout, xargs ...)
@@ -649,18 +677,26 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 				return
 			}
 		}
+		if at != nil && strings.Contains(w0.text, "/") && !strings.HasSuffix(w0.text, "/") {
+			g.remoteCopied(at, w0.text, env, depth) // ssh h /tmp/w.sh after scp w.sh h:/tmp/
+		}
 		if at == nil && strings.Contains(w0.text, "/") && !strings.HasSuffix(w0.text, "/") {
 			// A local script (./fix.sh, dir/x, /abs/x) is followed; the
 			// rules for its name still apply (a /usr/local/bin/ssh wrapper
 			// script is ssh too).
+			g.scriptArgs = joinText(args)
 			g.execFile(w0, viaPath, env, depth)
+			g.scriptArgs = ""
 		} else if at == nil {
 			g.pathLookup(w0, ci, env, depth)
 		}
 		if at == nil && g.callFunc(w0.text, env, depth) {
 			return
 		}
-		if at == nil && !w0.quoted && g.localLauncher(name, av, ci, env, depth) {
+		// Quoting a command name ('make', \make, an argument list's
+		// program) only suppresses aliases and reserved words: the
+		// program still runs.
+		if at == nil && g.localLauncher(name, av, ci, env, depth) {
 			return
 		}
 		if rest, ok := g.unwrap(name, args, ci, at, env, depth, &stdinArgs); ok {
@@ -674,7 +710,7 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 			g.shell(name, args, ci, at, env, depth)
 			return
 		}
-		if interpreters[name] && at != nil && interpreterReadsStdin(args) {
+		if isInterpreter(name) && at != nil && interpreterReadsStdin(args) {
 			in := ci.stdin()
 			switch {
 			case in.kind == stStatic && in.has:
@@ -857,7 +893,9 @@ func (g *guardRun) shell(name string, args []eword, ci *cmdInfo, at *target, env
 			if a[0] == '-' && strings.Contains(a[1:], "s") {
 				smode = true
 			}
-			i++
+			// Each o/O in a cluster takes the next word as its value
+			// (bash -euo pipefail FILE).
+			i += 1 + strings.Count(a[1:], "o") + strings.Count(a[1:], "O")
 			continue
 		}
 		break
@@ -886,6 +924,8 @@ func (g *guardRun) shell(name string, args []eword, ci *cmdInfo, at *target, env
 		g.shellStdin(append(self, args...), ci, at, env, depth)
 	case i < len(args) && at == nil: // a local script file: followed
 		g.execFile(args[i], viaShell, env, depth)
+	case i < len(args) && !args[i].dynamic && g.remoteCopied(at, args[i].text, env, depth):
+		// a file the line copied there (scp w.sh h:/tmp/ && ssh h bash /tmp/w.sh)
 	case i < len(args): // a remote script file: its content is unknown
 		g.leaf(append([]eword{{text: "sh"}}, args...), ci, at)
 	default:
@@ -1272,7 +1312,36 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 		}
 		return rest, true
 	}
+	if spec, ok := envRunners[name]; ok && len(args) > 0 && !args[0].dynamic && args[0].text == "run" {
+		// uv run, poetry run, conda run -n X ...: the rest is a command
+		// run in a Python environment (uv run w.py runs python w.py).
+		rest, _ := skipOpts(args[1:], spec.short, spec.long)
+		if len(rest) > 0 && !rest[0].dynamic && (strings.HasSuffix(rest[0].text, ".py") || strings.HasSuffix(rest[0].text, ".pyw")) {
+			rest = append([]eword{{text: "python"}}, rest...)
+		}
+		return rest, true
+	}
 	return nil, false
+}
+
+// envRunners run a command in a Python environment ("NAME run [opts]
+// CMD..."): the options taking a value, short and long.
+var envRunners = map[string]struct {
+	short string
+	long  []string
+}{
+	"uv": {short: "pw", long: []string{"--with", "--with-editable", "--with-requirements", "--python", "--project",
+		"--directory", "--package", "--extra", "--group", "--only-group", "--no-group", "--env-file", "--index",
+		"--default-index", "--index-url", "--extra-index-url", "--find-links", "--cache-dir", "--config-file", "--script"}},
+	"poetry":     {short: "C", long: []string{"--directory", "--project"}},
+	"pipenv":     {},
+	"pdm":        {short: "p", long: []string{"--project", "--venv"}},
+	"hatch":      {short: "e", long: []string{"--env"}},
+	"rye":        {short: "", long: []string{"--pyproject"}},
+	"conda":      {short: "np", long: []string{"--name", "--prefix", "--cwd"}},
+	"mamba":      {short: "np", long: []string{"--name", "--prefix", "--cwd"}},
+	"micromamba": {short: "np", long: []string{"--name", "--prefix", "--cwd"}},
+	"pixi":       {short: "e", long: []string{"--environment", "--manifest-path"}},
 }
 
 // maxParallelValues bounds the parallel ::: arguments evaluated one by
