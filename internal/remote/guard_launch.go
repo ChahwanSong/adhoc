@@ -352,6 +352,15 @@ func vimStrings(expr, sep string) ([]string, bool) {
 // extract (:execute of an expression) get the unknown-script policy.
 func (g *guardRun) vimLaunch(name string, args []eword, ci *cmdInfo, env *evalEnv, depth int) {
 	defer g.withVia("run by " + name)()
+	if env != nil {
+		// VIMINIT / EXINIT set on the command line are Ex commands run
+		// at startup, like -c.
+		for _, k := range []string{"VIMINIT", "EXINIT"} {
+			if v, ok := env.vars[k]; ok {
+				g.vimLines(strings.Join(v.vals, " "), v.dynamic, false, k, nil, env, depth)
+			}
+		}
+	}
 	for _, c := range vimCommands(args) {
 		g.vimLines(c.text, c.dynamic, c.obfusc, name+" -c", nil, env, depth)
 	}

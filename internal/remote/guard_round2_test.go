@@ -112,18 +112,25 @@ func TestRound2MakeConditionals(t *testing.T) {
 		{"ifeq prod picks the critical host", map[string]string{"Makefile": mk}, "", "make restart ENV=prod", ActionAsk},
 		{"ifeq dev picks the normal host", map[string]string{"Makefile": mk}, "", "make restart", ActionAllow},
 		{"ifdef", map[string]string{"Makefile": "ifdef PROD\nH = gpu1\nelse\nH = stor1\nendif\nrestart:\n\tssh $(H) sudo systemctl restart nginx\n"}, "", "make restart PROD=1", ActionAsk},
-		{"ifdef not given", map[string]string{"Makefile": "ifdef PROD\nH = gpu1\nelse\nH = stor1\nendif\nrestart:\n\tssh $(H) sudo systemctl restart nginx\n"}, "", "make restart", ActionAllow},
+		// v0.10.1 (F5): PROD may come from the environment make imports,
+		// so either branch may hold.
+		{"ifdef not given", map[string]string{"Makefile": "ifdef PROD\nH = gpu1\nelse\nH = stor1\nendif\nrestart:\n\tssh $(H) sudo systemctl restart nginx\n"}, "", "make restart", ActionAsk},
+		{"ifdef given empty by the prefix env", map[string]string{"Makefile": "ifdef PROD\nH = gpu1\nelse\nH = stor1\nendif\nrestart:\n\tssh $(H) sudo systemctl restart nginx\n"}, "", "PROD=0 make restart", ActionAsk},
 		{"undecidable: either host", map[string]string{"Makefile": "ifeq ($(shell hostname),ci)\nH = stor1\nelse\nH = gpu1\nendif\nrestart:\n\tssh $(H) sudo systemctl restart nginx\n"}, "", "make restart", ActionAsk},
 		{"else ifeq chain", map[string]string{"Makefile": "ifeq ($(ENV),dev)\nH = stor1\nelse ifeq ($(ENV),prod)\nH = gpu1\nendif\nrestart:\n\tssh $(H) sudo systemctl restart nginx\n"}, "", "make restart ENV=prod", ActionAsk},
 	})
 	mf := parseMakefile("A = 1\nifeq ($(A),1)\nB = yes\nelse ifeq ($(A),2)\nB = two\nelse\nB = no\nendif\nifneq \"$(A)\" \"1\"\nC = x\nendif\nifndef NOPE\nD = d\nendif\n", false)
-	for k, want := range map[string]string{"B": "yes", "D": "d"} {
+	for k, want := range map[string]string{"B": "yes"} {
 		if got := mf.vars[k]; got != want {
 			t.Errorf("%s = %q, want %q", k, got, want)
 		}
 	}
 	if _, ok := mf.vars["C"]; ok {
 		t.Errorf("C is assigned in a branch not taken")
+	}
+	// v0.10.1 (F5): NOPE may be set in the environment.
+	if !mf.unres["D"] {
+		t.Errorf("D (assigned under ifndef of an environment variable) = %q, want unknown", mf.vars["D"])
 	}
 }
 

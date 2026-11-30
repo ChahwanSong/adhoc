@@ -625,7 +625,7 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 			g.flowLocal(name, args, ci, stdinArgs)
 		}
 		if at == nil {
-			g.protectedWrite(name, args)
+			g.protectedWrite(name, args, env)
 			g.noteCopy(name, args)
 		}
 		if !w0.quoted {

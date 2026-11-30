@@ -768,6 +768,14 @@ func (g *guardRun) defineFunc(el shElem, env *evalEnv, depth int) {
 	if g.funcs == nil {
 		g.funcs = map[string]shElem{}
 	}
+	// A new function or a new body changes what any function may do, not
+	// only the redefined one (outer(){ inner; } after inner is redefined,
+	// a sourced site.sh overriding defaults.sh's cleanup): earlier calls'
+	// memo entries do not cover it. The same body again (a definition in
+	// a loop or a function called repeatedly) changes nothing.
+	if old, ok := g.funcs[el.fn]; !ok || old.sub != el.sub || old.cmd != el.cmd || len(old.redirs) != len(el.redirs) {
+		g.funcDefs++
+	}
 	g.funcs[el.fn] = el
 	if n := len(g.scripts); n > 0 {
 		f := g.scripts[n-1]
@@ -851,9 +859,13 @@ func (g *guardRun) callFunc(name string, env *evalEnv, depth int) bool {
 	if g.inFunc[name] {
 		return true
 	}
-	// A function called again with the same variables (a dispatch
-	// function called in a loop) does the same: once is enough.
-	key := name + "\x00" + envPrint(env)
+	// A function called again with the same definition, variables and
+	// working directory (a dispatch function called in a loop) does the
+	// same: once is enough. A (re)definition of any function since (f(){ :; };
+	// f; f(){ ssh ...; }; f, also of a function f calls) or a cd between the
+	// calls (./w.sh in its body) is evaluated again.
+	key := fmt.Sprintf("%s\x00%d\x00%s\x00%s\x00%v\x00%v\x00%s", name, g.funcDefs, g.cwd,
+		strings.Join(g.execDirs, "\x01"), g.dirsUnknown, g.cdSeen, envPrint(env))
 	if g.funcMemo[key] {
 		return true
 	}
@@ -1051,7 +1063,12 @@ func (g *guardRun) textScanNames(f *scriptFrame, names []string) {
 	}
 	saved := f.line
 	defer func() { f.line = saved }()
-	doc := docstringLines(lines) // prose: "Write an HTML report of adhoc's inventory."
+	// Prose: "Write an HTML report of adhoc's inventory." Only Python has
+	// docstrings: in a shell script """cmd""" runs cmd.
+	doc := make([]bool, len(lines))
+	if strings.HasSuffix(f.path, ".py") || strings.HasSuffix(f.shown, ".py") || strings.Contains(firstLine(text), "python") {
+		doc = docstringLines(lines)
+	}
 	for _, t := range targets {
 		for i, l := range lines {
 			if (unresolved && !near[i]) || doc[i] {

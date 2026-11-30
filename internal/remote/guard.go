@@ -253,7 +253,8 @@ type guardRun struct {
 	copies        map[string]string // cp/mv/ln/install destination -> source, for scripts run after
 	funcs         map[string]shElem // functions defined in followed local scripts, evaluated when called
 	inFunc        map[string]bool   // functions being evaluated (recursion)
-	funcMemo      map[string]bool   // function calls already evaluated (name and argument values)
+	funcMemo      map[string]bool   // function calls already evaluated (name, definition, variables, directory)
+	funcDefs      int               // function definitions with a new body so far (part of the memo key)
 	makeStack     []string          // make runs being evaluated (makefile, targets, variables)
 	makeDry       bool              // recipes of make -n are being evaluated (MAKEFLAGS: nested makes are dry too)
 	remoteCopies  map[string]string // host:path a local file was copied to (scp, rsync) -> the local source

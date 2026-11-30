@@ -618,11 +618,11 @@ var gitReaders = setOf("diff", "show", "log", "blame", "annotate", "status", "ls
 // protectedWrite checks a local command (at each unwrap stage) for writes
 // to protected files and, in a flow worker, to Claude configuration and
 // git internals (writeTargets).
-func (g *guardRun) protectedWrite(name string, args []eword) {
+func (g *guardRun) protectedWrite(name string, args []eword, env *evalEnv) {
 	if g.protected == nil && !g.flowMode {
 		return
 	}
-	g.checkWriteTargets(g.writeTargets(name, args))
+	g.checkWriteTargets(g.writeTargets(name, args, env))
 	if !isCodeRunner(name) && name != "sed" {
 		return
 	}
@@ -636,9 +636,10 @@ func (g *guardRun) protectedWrite(name string, args []eword) {
 	case isInterpreter(name) && i >= 0:
 		// python3 tool.py ARGS: the script's text decides (interpScript);
 		// a protected path among its arguments asks only when the script
-		// may write (or cannot be read).
-		if g.scriptMayWrite(args[i]) {
-			g.checkWriteTargets(argTargets(args[i+1:], cmd))
+		// may write (or cannot be read, or uses its arguments in a way
+		// not known to be read-only).
+		if ts := argTargets(args[i+1:], cmd); g.anyWriteTarget(ts) && g.scriptMayWrite(args[i]) {
+			g.checkWriteTargets(ts)
 		}
 		text = joinText(args[:i])
 	default:
@@ -647,7 +648,7 @@ func (g *guardRun) protectedWrite(name string, args []eword) {
 		switch fam := interpFamily(name); {
 		case fam == "awk" || fam == "gawk" || fam == "mawk" || fam == "nawk":
 			// the input files are read (gawk -i inplace: writeTargets)
-		case !isInterpreter(name) || mayWrite(text):
+		case !isInterpreter(name) || mayWrite(text) || argvMayWrite(text):
 			// python3 -c CODE FILE that may write; a code runner whose
 			// script the guard does not read (deno, Rscript ...): any
 			// path argument, as for any other program.
@@ -671,20 +672,20 @@ func argTargets(args []eword, cmd string) []writeTarget {
 // programProtected asks when program text (python3 -c, awk, a followed
 // interpreter script f, nil for inline text) names a protected file, by
 // its path or as joined path components (Path.home() / '.ssh' /
-// 'config'), in a statement that may write it, or in an assignment whose
-// variable a later statement that may write uses (HOSTS = ...;
-// HOSTS.write_text(...)). Reading hosts.toml or ~/.ssh/config and writing
-// another file stays allowed; the reason names the writing statement.
+// 'config'), in a statement that is not known to be read-only, directly
+// or through what is derived from it (unsafeProgramUse, v0.10.1:
+// fail-closed). Reading hosts.toml or ~/.ssh/config and writing another
+// file stays allowed; the reason names the statement.
 func (g *guardRun) programProtected(text, cmd string, f *scriptFrame) {
 	if g.protected == nil {
 		return
 	}
-	shown, line, ok := writtenMention(text, func(stmt string) (string, bool) {
+	shown, line, ok := unsafeProgramUse(text, func(stmt string) (string, bool) {
 		if s, ok := g.protected.MentionedPath(stmt); ok {
 			return s, true
 		}
 		return g.protected.MentionedJoined(stmt)
-	})
+	}, "")
 	if !ok {
 		return
 	}
@@ -707,27 +708,96 @@ type codeStmt struct {
 var docStartRE = regexp.MustCompile(`^\s*[rRuU]?("""|''')`)
 
 // docstringLines marks the lines of program text that belong to a
-// triple-quoted string standing alone as a statement (a docstring): its
-// prose ("Requires: pip install paramiko") is no code.
+// triple-quoted string standing alone as a statement (a docstring, or any
+// such no-op string): its prose ("Requires: pip install paramiko") is no
+// code. Only one that starts a statement counts: not inside brackets
+// (an argument, a parenthesised value), not after a line that continues
+// (a trailing backslash, =, an operator, a comma), and with nothing but a
+// comment after its closing quotes (""".format(...) is a value). The
+// other triple-quoted strings are followed through, so a closing """ is
+// never taken for an opening one (v0.10.1).
 func docstringLines(lines []string) []bool {
 	doc := make([]bool, len(lines))
+	depth := 0    // open brackets
+	cont := false // the previous line continues onto this one
+	var tq string // the closing quotes of a triple-quoted string that is code, being read
+	var b []byte  // the code of the current line outside strings (for cont)
 	for i := 0; i < len(lines); i++ {
-		m := docStartRE.FindStringSubmatchIndex(lines[i])
-		if m == nil {
-			continue
-		}
-		q := lines[i][m[2]:m[3]]
-		doc[i] = true
-		if strings.Contains(lines[i][m[3]:], q) {
-			continue // """one line"""
-		}
-		for i+1 < len(lines) {
-			i++
-			doc[i] = true
-			if strings.Contains(lines[i], q) {
-				break
+		l := lines[i]
+		j := 0
+		if tq != "" {
+			k := strings.Index(l, tq)
+			if k < 0 {
+				continue // still inside the string
+			}
+			j, tq = k+len(tq), ""
+		} else if m := docStartRE.FindStringSubmatchIndex(l); m != nil && depth == 0 && !cont {
+			q := l[m[2]:m[3]]
+			end, last := -1, i
+			if k := strings.Index(l[m[3]:], q); k >= 0 {
+				end = m[3] + k + len(q)
+			} else {
+				for last = i + 1; last < len(lines); last++ {
+					if k := strings.Index(lines[last], q); k >= 0 {
+						end = k + len(q)
+						break
+					}
+				}
+			}
+			if end >= 0 && last < len(lines) {
+				if rest := strings.TrimSpace(lines[last][end:]); rest == "" || strings.HasPrefix(rest, "#") {
+					for k := i; k <= last; k++ {
+						doc[k] = true
+					}
+					i = last
+					cont = false
+					continue
+				}
 			}
 		}
+		// Code: follow strings, brackets and comments to the end of the line.
+		b = b[:0]
+		for ; j < len(l); j++ {
+			c := l[j]
+			switch {
+			case c == '#':
+				j = len(l)
+				continue
+			case c == '"' || c == '\'':
+				if strings.HasPrefix(l[j:], strings.Repeat(string(c), 3)) {
+					q := strings.Repeat(string(c), 3)
+					k := strings.Index(l[j+3:], q)
+					if k < 0 {
+						tq = q
+						j = len(l)
+						continue
+					}
+					j += 3 + k + 2
+					b = append(b, 's')
+					continue
+				}
+				for j++; j < len(l) && l[j] != c; j++ {
+					if l[j] == '\\' {
+						j++
+					}
+				}
+				b = append(b, 's')
+				continue
+			case c == '(' || c == '[' || c == '{':
+				depth++
+			case c == ')' || c == ']' || c == '}':
+				if depth > 0 {
+					depth--
+				}
+			}
+			if c != ' ' && c != '\t' && c != '\r' {
+				b = append(b, c)
+			}
+		}
+		if tq != "" {
+			continue
+		}
+		cont = len(b) > 0 && strings.IndexByte(`\=+-*/%,|&<>`, b[len(b)-1]) >= 0
 	}
 	return doc
 }
@@ -883,7 +953,10 @@ func (g *guardRun) scriptMayWrite(w eword) bool {
 		case readMissing:
 			continue
 		case readText, readScan:
-			if mayWrite(r.text) {
+			// A write anywhere, or the arguments used in a way not known
+			// to be read-only (open(sys.argv[1], mode), a helper of a
+			// local module given them).
+			if mayWrite(r.text) || argvMayWrite(r.text) {
 				return true
 			}
 		default:
@@ -953,6 +1026,21 @@ func (p *ProtectedFiles) MentionedJoined(text string) (string, bool) {
 	return "", false
 }
 
+// anyWriteTarget reports whether checkWriteTargets would record one of ts.
+func (g *guardRun) anyWriteTarget(ts []writeTarget) bool {
+	for _, t := range ts {
+		if g.protected != nil {
+			if _, ok := g.protectedTarget(t.w, t.tree); ok {
+				return true
+			}
+		}
+		if g.flowMode && g.flowConfigWrite(t.w) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // checkWriteTargets records the protected and (flow) Claude-config
 // writes among ts.
 func (g *guardRun) checkWriteTargets(ts []writeTarget) {
@@ -983,7 +1071,7 @@ func (g *guardRun) checkWriteTargets(ts []writeTarget) {
 // not known to only read (fileReaders) every path argument (patch, sponge,
 // touch, mkdir, a program of its own). A destination the guard cannot
 // resolve ($b) only counts when its literal parts name a protected file.
-func (g *guardRun) writeTargets(name string, args []eword) []writeTarget {
+func (g *guardRun) writeTargets(name string, args []eword, env *evalEnv) []writeTarget {
 	cmd := strings.TrimSpace(name + " " + joinText(args))
 	var out []writeTarget
 	add := func(ws []eword, tree bool) {
@@ -1047,9 +1135,12 @@ func (g *guardRun) writeTargets(name string, args []eword) []writeTarget {
 				add([]eword{{text: v, dynamic: a.dynamic}}, false)
 			}
 		}
-	case editors[name]:
-		if !readOnlyEditor(name, args) {
-			add(editorFiles(args), false)
+	case editors[name] || name == "view" || name == "rview":
+		if !readOnlyEditor(name, args) || editorEnv(env) {
+			add(editorFiles(name, args), false)
+		}
+		if vimLaunchers[name] {
+			add(vimOptionWrites(args), false)
 		}
 	case name == "yq" && (hasOpt(args, "--inplace") || shortFlag(args, 'i')):
 		add(pathArgs(args), false) // yq -i EXPR FILE rewrites FILE
@@ -1128,6 +1219,9 @@ func (g *guardRun) writeTargets(name string, args []eword) []writeTarget {
 						bases = append(bases, eword{text: p, dynamic: src.dynamic})
 					}
 					add(joinBases(dest, bases), rec)
+					if remoteBaseExpands(srcs) {
+						add(g.remoteNamed(dest, rec), rec)
+					}
 				} else {
 					add([]eword{dest}, rec)
 				}
@@ -1465,6 +1559,10 @@ func (g *guardRun) copyDests(name string, args []eword, ops []eword) []eword {
 	}
 	if !dest.dynamic && (strings.HasSuffix(dest.text, "/") || g.isLocalDir(dest.text)) {
 		out := joinBases(dest, srcs)
+		if name == "rsync" && remoteBaseExpands(srcs) {
+			// The remote side picks the names.
+			out = append(out, g.remoteNamed(dest, shortFlag(args, 'r') || shortFlag(args, 'a') || hasOpt(args, "--recursive", "--archive"))...)
+		}
 		if name == "rsync" {
 			for _, s := range srcs {
 				if strings.HasSuffix(s.text, "/") {
@@ -1477,6 +1575,52 @@ func (g *guardRun) copyDests(name string, args []eword, ops []eword) []eword {
 		return out
 	}
 	return []eword{dest}
+}
+
+// remoteBaseExpands reports a remote source (host:path) whose base name
+// is not a literal file name: the remote shell expands globs, braces,
+// variables, command substitutions and quotes in it (scp -O/-T, rsync's
+// remote shell), so the copy may land under any name in the local
+// directory, which then counts as written as a whole.
+func remoteBaseExpands(srcs []eword) bool {
+	for _, s := range srcs {
+		_, rp, ok := remoteSpec(s.text, false)
+		if !ok {
+			continue
+		}
+		if s.dynamic || strings.ContainsAny(path.Base(strings.TrimSuffix(rp, "/")), "*?[]{}$`\\'\" \t~") {
+			return true
+		}
+	}
+	return false
+}
+
+// remoteNamed is what a copy into directory dir writes when the remote
+// side picks the names: recursive, the whole tree under dir (a tree write
+// target); else any file directly in dir, so each protected file (or
+// Include pattern) whose directory is dir.
+func (g *guardRun) remoteNamed(dir eword, recursive bool) []eword {
+	if recursive || dir.dynamic {
+		return []eword{dir}
+	}
+	if g.protected == nil {
+		return nil
+	}
+	cands, _ := g.execCandidates(dir.text)
+	var out []eword
+	for _, c := range cands {
+		c = filepath.Clean(c)
+		r := resolvePath(c)
+		for _, e := range g.protected.entries() {
+			if e.kind == protDir {
+				continue
+			}
+			if d := filepath.Dir(e.path); d == c || (r != "" && d == r) {
+				out = append(out, eword{text: e.path})
+			}
+		}
+	}
+	return out
 }
 
 func joinBases(dir eword, srcs []eword) []eword {
@@ -1591,14 +1735,24 @@ func perlInPlaceFiles(args []eword) []eword {
 }
 
 // editorFiles are an editor's file operands (vim's -c/--cmd/-S/-u/-i/-T
-// values and +commands skipped).
-func editorFiles(args []eword) []eword {
+// values and +commands skipped). In Ex mode (ex, -e, -E, -es, -Es) vim's
+// -s is the silent flag, not "-s SCRIPTIN": the next word is the file
+// (ex -s FILE <<EOF ... wq), so it is not skipped there.
+func editorFiles(name string, args []eword) []eword {
+	exMode := name == "ex"
+	for _, a := range args {
+		switch a.text {
+		case "-e", "-E", "-es", "-Es":
+			exMode = true
+		}
+	}
 	var out []eword
 	for i := 0; i < len(args); i++ {
 		a := args[i].text
 		switch {
 		case a == "--":
 			return append(out, args[i+1:]...)
+		case a == "-s" && exMode:
 		case a == "-c" || a == "--cmd" || a == "-S" || a == "-u" || a == "-U" || a == "-i" || a == "-T" || a == "-w" || a == "-W" || a == "-s" || a == "-t" || a == "-q" || a == "--eval" || a == "-l" || a == "--load":
 			i++
 		case strings.HasPrefix(a, "+"), strings.HasPrefix(a, "-") && a != "-":
@@ -1610,10 +1764,17 @@ func editorFiles(args []eword) []eword {
 }
 
 // readOnlyEditor reports an editor started read-only (vim -R/-M, view,
-// nano -v) with no commands that could write (-c, +cmd other than a line
-// number, --cmd, -s/-S scripts).
+// nano -v) with nothing else that could run commands or write: every
+// option is one known to be harmless (an allowlist: -R, -M, -m, -n, +N
+// line numbers, --; nano -v), so -u/-U/-i/-e/-E/-y/-q/-t/--remote, any
+// option the guard does not know and ex (Ex commands on stdin) are not
+// read-only, nor is an editor whose startup commands the environment
+// sets (VIMINIT, EXINIT, MYVIMRC on the command line: editorEnv).
 func readOnlyEditor(name string, args []eword) bool {
-	ro := false
+	ro := name == "view" || name == "rview"
+	if name == "ex" {
+		return false
+	}
 	for _, a := range args {
 		t := a.text
 		switch {
@@ -1623,13 +1784,36 @@ func readOnlyEditor(name string, args []eword) bool {
 			return ro
 		case t == "-R" || t == "-M" || (name == "nano" && (t == "-v" || t == "--view")):
 			ro = true
-		case t == "-c" || t == "--cmd" || t == "-s" || t == "-S" || t == "-W" || t == "-w":
-			return false
-		case strings.HasPrefix(t, "+") && !isDigits(t[1:]):
+		case t == "-m" || t == "-n" || t == "+" || (strings.HasPrefix(t, "+") && isDigits(t[1:])):
+		case strings.HasPrefix(t, "-") || strings.HasPrefix(t, "+"):
 			return false
 		}
 	}
 	return ro
+}
+
+// vimEnvVars are environment variables that give vim startup commands.
+var vimEnvVars = []string{"VIMINIT", "EXINIT", "MYVIMRC", "GVIMINIT", "MYGVIMRC"}
+
+// editorEnv reports whether env (the variables the command line sets)
+// gives vim startup commands.
+func editorEnv(env *evalEnv) bool {
+	if env == nil {
+		return false
+	}
+	for _, k := range vimEnvVars {
+		if _, ok := env.vars[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// vimOptionWrites are the files a vi-family command line writes through
+// its options: -i VIMINFO (the viminfo file is written on exit) and
+// -w/-W SCRIPTOUT (typed keys are recorded there).
+func vimOptionWrites(args []eword) []eword {
+	return optArgs(args, []string{"-i", "-w", "-W"}, nil)
 }
 
 // protectedFallback is the text check for a command line the parser

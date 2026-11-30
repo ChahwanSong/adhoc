@@ -59,7 +59,8 @@ type makeCmd struct {
 	env      map[string]eword // variables in the environment make starts with
 	envFirst bool             // make -e: the environment wins over the makefile
 	dry      bool             // make -n/-q/-t: only $(MAKE) and + recipe lines run
-	noRun    bool             // just --dry-run/--list/--show ...: no recipe runs
+	noRun    bool             // just --dry-run/--show/--evaluate: no recipe runs (assignments are evaluated)
+	noEval   bool             // just --list/--help ...: the justfile's assignments are not evaluated either
 }
 
 // key identifies a make run for the recursion check: the same makefile
@@ -79,6 +80,9 @@ func (mc makeCmd) key(real string) string {
 	}
 	if mc.dry {
 		flags += " dry"
+	}
+	if mc.noRun {
+		flags += " norun"
 	}
 	return strings.Join([]string{real, strings.Join(t, " "), strings.Join(vs, " "), flags}, "\x00")
 }
@@ -111,8 +115,8 @@ func (g *guardRun) makeLaunch(name string, args []eword, env *evalEnv, depth int
 		}
 	}
 	mc := makeTargets(args, just)
-	if mc.noRun {
-		return // just --list, --show, --dry-run ...: no recipe runs
+	if mc.noEval {
+		return // just --list, --help ...: nothing runs
 	}
 	mc.dry = mc.dry || g.makeDry // MAKEFLAGS of make -n reach nested makes
 	mc.env = makeEnv(env)
@@ -228,6 +232,7 @@ func makeEnv(env *evalEnv) map[string]eword {
 type makeSrc struct {
 	abs, path, shown, text string
 	dropped                []int // lines the parser attributes to no rule (1-based)
+	defines                []int // lines of define ... endef bodies (1-based)
 	frame                  *scriptFrame
 }
 
@@ -282,35 +287,93 @@ func (g *guardRun) makeFile(abs, typed string, just bool, mc makeCmd, env *evalE
 		main := &makeSrc{abs: real, path: abs, shown: f.shown, text: r.text, frame: f}
 		mf.parse(main)
 		g.makeIncludes(mf, main, 0)
-		recipes := mf.selectRecipes(mc.targets, mc.any)
+		// $(eval ...) defines rules the parser does not see: a requested
+		// target without a rule the parser sees (or no target named: the
+		// first rule may be an eval'd one), or one an eval argument may
+		// give a rule line (test: wipe; also any rule the parser sees: it
+		// may be in the requested chain), may get recipes or prerequisites
+		// from it, and then every recipe may run. Otherwise a requested
+		// target selects its own chain; what eval adds is seen by the text
+		// scan of the define bodies and of the eval arguments, expanded
+		// (scanDropped).
+		evals := map[*makeSrc]map[int]string{}
+		evalAll := false
+		if mf.hasEval {
+			evalAll = !mf.ruled(mc.targets)
+			for _, src := range mf.srcs {
+				lines, targets := mf.evalLines(src)
+				evals[src] = lines
+				for _, t := range targets {
+					// A rule the parser sees (one in the requested chain may
+					// get a prerequisite), .DEFAULT or a name not known.
+					_, seen := mf.rules[t]
+					evalAll = evalAll || seen || contains(mc.targets, t) || t == ".DEFAULT" || strings.ContainsAny(t, "%$")
+				}
+			}
+		}
+		recipes := mf.selectRecipes(mc.targets, mc.any || evalAll)
 		if mf.missing && mf.unreadInclude {
 			g.unknownScript() // a target only an unread include may define
 		}
+		// A define body runs where the guard does not expand it: through
+		// $(eval ...), or through a function it does not compute
+		// ($(foreach ...), $(if ...)) in a recipe that runs.
+		defines := mf.hasEval
+		for _, rc := range recipes {
+			defines = defines || makeUncomputedRE.MatchString(rc.text)
+		}
 		for _, src := range mf.srcs {
-			g.scanDropped(src, src == main)
+			g.scanDropped(src, src == main, defines, evals[src])
 		}
 		base := g.saveDirs()
 		savedDry := g.makeDry
 		g.makeDry = mc.dry
 		defer func() { g.makeDry = savedDry }()
-		for _, rc := range recipes {
+		// run evaluates text as commands make runs at line of src, in
+		// make's directory (each in a shell of its own: a cd in one does
+		// not carry over).
+		run := func(src *makeSrc, line int, text string) {
+			g.restoreDirs(base)
+			if src == nil || src == main {
+				f.line = line
+				g.scriptText(text, nil, env, depth+1)
+				return
+			}
+			sf := src.frame
+			sf.line = line
+			g.withFrame(sf, func() { g.scriptText(text, nil, env, depth+1) })
+		}
+		// What make runs while reading the makefile comes first, for any
+		// target and under make -n (just: --dry-run, --show, --evaluate).
+		for _, pc := range mf.parseCmds {
 			if g.exhausted {
 				break
 			}
-			if mc.dry && !rc.always {
-				continue // make -n prints it; only $(MAKE) and + lines run
+			text := pc.text
+			if !just {
+				text = mf.expand(text, nil, 0)
+				if len(text) > maxMakeRecipe {
+					mf.over = true
+					text = text[:maxMakeRecipe]
+				}
 			}
-			// Each recipe line runs in a shell of its own, in make's
-			// directory: a cd in one does not carry over.
-			g.restoreDirs(base)
-			if rc.src == nil || rc.src == main {
-				f.line = rc.line
-				g.scriptText(rc.text, nil, env, depth+1)
+			if strings.TrimSpace(text) != "" {
+				run(pc.src, pc.line, text)
+			}
+		}
+		for _, rc := range recipes {
+			if g.exhausted || mc.noRun {
+				break
+			}
+			if mc.dry && !rc.always {
+				// make -n prints it; only $(MAKE) and + lines run, but the
+				// $(shell ...) commands in it run while it is expanded.
+				for _, sh := range rc.shells {
+					run(rc.src, rc.line, sh)
+				}
 				continue
 			}
-			sf := rc.src.frame
-			sf.line = rc.line
-			g.withFrame(sf, func() { g.scriptText(rc.text, nil, env, depth+1) })
+			run(rc.src, rc.line, rc.text)
 		}
 		g.restoreDirs(base)
 		if mf.over {
@@ -391,18 +454,34 @@ func (g *guardRun) makeIncludes(mf *makefile, src *makeSrc, level int) {
 	}
 }
 
+// makeUncomputedRE is a reference to a make function the guard does not
+// compute, left in an expanded recipe: what it expands to (a define body
+// through $(foreach ...) or $(call ...) of an unknown name) is not seen.
+var makeUncomputedRE = regexp.MustCompile(`\$[({](?:foreach|if|or|and|value|let|call|eval|file|guile|intcmp)[ \t]`)
+
 // scanDropped gives the lines of a makefile that the parser attributes to
 // no rule (a directive it does not know, text outside any rule) the
-// interpreter text scan, with their line numbers. top: src's frame is the
-// innermost one.
-func (g *guardRun) scanDropped(src *makeSrc, top bool) {
-	if len(src.dropped) == 0 || src.frame == nil {
+// interpreter text scan, with their line numbers; the define bodies with
+// defines (one may run where the guard does not expand it), and the
+// lines of evals (the $(eval ...) lines, with what their arguments expand
+// to). top: src's frame is the innermost one.
+func (g *guardRun) scanDropped(src *makeSrc, top, defines bool, evals map[int]string) {
+	if src.frame == nil || (len(src.dropped) == 0 && len(evals) == 0 && (!defines || len(src.defines) == 0)) {
 		return
 	}
 	lines := strings.Split(src.text, "\n")
 	keep := make([]string, len(lines))
-	for _, n := range src.dropped {
+	for n, t := range evals {
 		if n-1 < len(lines) {
+			keep[n-1] = t
+		}
+	}
+	scan := src.dropped
+	if defines {
+		scan = append(append([]int(nil), scan...), src.defines...)
+	}
+	for _, n := range scan {
+		if n-1 < len(lines) && keep[n-1] == "" {
 			keep[n-1] = lines[n-1]
 		}
 	}
@@ -415,6 +494,76 @@ func (g *guardRun) scanDropped(src *makeSrc, top bool) {
 		return
 	}
 	g.withFrame(f, func() { g.textScan(f) })
+}
+
+// ruled reports whether every requested target (at least one) has a rule
+// the parser sees.
+func (mf *makefile) ruled(targets []string) bool {
+	for _, t := range targets {
+		if _, ok := mf.rules[t]; !ok {
+			return false
+		}
+	}
+	return len(targets) > 0
+}
+
+// makeEvalRE is the start of a $(eval ...) (${eval ...}) call.
+var makeEvalRE = regexp.MustCompile(`\$[({]eval[ \t]`)
+
+// evalLines returns, per line of src that calls $(eval ...), the line
+// followed by what each eval argument expands to with the makefile's
+// variables ($(eval $(call TPL,wipe,stor1)) is the template's text with
+// the arguments in place; its lines joined with " ; "), for the text scan,
+// and the targets of the rule lines in those expansions (an argument the
+// guard cannot expand counts as "$": any target).
+func (mf *makefile) evalLines(src *makeSrc) (map[int]string, []string) {
+	out := map[int]string{}
+	var targets []string
+	lines := strings.Split(src.text, "\n")
+	for i, l := range lines {
+		locs := makeEvalRE.FindAllStringIndex(l, 8)
+		if len(locs) == 0 {
+			continue
+		}
+		parts := []string{l}
+		for _, loc := range locs {
+			open, close := l[loc[0]+1], byte(')')
+			if open == '{' {
+				close = '}'
+			}
+			level, j := 0, loc[0]+1
+			for ; j < len(l); j++ {
+				if l[j] == open {
+					level++
+				} else if l[j] == close {
+					level--
+					if level == 0 {
+						break
+					}
+				}
+			}
+			if j >= len(l) {
+				continue
+			}
+			x := mf.expand(l[loc[1]:j], nil, 0)
+			if len(x) > maxMakeRecipe {
+				x = x[:maxMakeRecipe]
+			}
+			for _, xl := range strings.Split(x, "\n") {
+				if strings.HasPrefix(xl, "\t") {
+					continue // a recipe line of the eval'd text
+				}
+				if ts, _, _, ok := makeRuleLine(xl); ok {
+					targets = append(targets, ts...)
+				} else if strings.Contains(xl, "$") && !makeAssignRE.MatchString(strings.TrimSpace(xl)) {
+					targets = append(targets, "$") // not expanded: it may be any rule
+				}
+			}
+			parts = append(parts, strings.ReplaceAll(x, "\n", " ; "))
+		}
+		out[i+1] = strings.Join(parts, " ; ")
+	}
+	return out, targets
 }
 
 // makeTargets parses a make (just) command line: the targets (just:
@@ -445,6 +594,19 @@ func makeTargets(args []eword, just bool) makeCmd {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		t := a.text
+		if just && (len(mc.targets) > 0 || mc.any) {
+			// just reads options only before the first recipe: later words
+			// are that recipe's arguments (just wipe -n runs wipe with
+			// "-n", and NAME=VALUE there is no variable override). A word
+			// that may be another recipe still counts as one.
+			switch {
+			case a.dynamic:
+				mc.any = true
+			case !strings.HasPrefix(t, "-") && !strings.Contains(t, "="):
+				mc.targets = append(mc.targets, t)
+			}
+			continue
+		}
 		switch {
 		case t == "--" && !a.dynamic:
 			for _, b := range args[i+1:] {
@@ -454,6 +616,8 @@ func makeTargets(args []eword, just bool) makeCmd {
 		case strings.HasPrefix(t, "--"):
 			n, _, eq := strings.Cut(t, "=")
 			switch {
+			case just && justNoEval[n]:
+				mc.noEval = true
 			case just && justNoRun[n]:
 				mc.noRun = true
 			case eq:
@@ -483,8 +647,11 @@ func makeTargets(args []eword, just bool) makeCmd {
 				if !just && (c == 'n' || c == 'q' || c == 't') {
 					mc.dry = true // -n, -q, -t: make runs no recipe (but $(MAKE) and + lines)
 				}
-				if just && (c == 'n' || c == 'l' || c == 's' || c == 'h' || c == 'V') {
-					mc.noRun = true // --dry-run, --list, --show, --help, --version
+				if just && (c == 'n' || c == 's') {
+					mc.noRun = true // --dry-run, --show: assignments are still evaluated
+				}
+				if just && (c == 'l' || c == 'h' || c == 'V') {
+					mc.noEval = true // --list, --help, --version
 				}
 				if !just && c == 'O' {
 					break // -O[TYPE]: the rest is its value
@@ -509,9 +676,13 @@ func makeTargets(args []eword, just bool) makeCmd {
 	return mc
 }
 
-// justNoRun are just's options that run no recipe.
-var justNoRun = setOf("--dry-run", "--show", "--list", "--summary", "--dump", "--evaluate", "--variables", "--fmt",
-	"--groups", "--help", "--version", "--init", "--completions", "--changelog")
+// justNoRun are just's options that run no recipe but still evaluate the
+// justfile's assignments (backticks, shell()).
+var justNoRun = setOf("--dry-run", "--show", "--evaluate")
+
+// justNoEval are just's options that evaluate nothing.
+var justNoEval = setOf("--list", "--summary", "--dump", "--variables", "--fmt", "--groups", "--help", "--version",
+	"--init", "--completions", "--changelog")
 
 // makeVarOperandRE is a variable operand of make (NAME=VALUE, NAME:=VALUE,
 // NAME+=VALUE ...) or just (NAME=VALUE).
@@ -532,6 +703,7 @@ type makeRecipe struct {
 	text   string
 	src    *makeSrc
 	always bool
+	shells []string // the $(shell ...) commands make runs while expanding the line (also under make -n)
 }
 
 // makeInclude is an include directive (just: import).
@@ -568,6 +740,20 @@ type makefile struct {
 	undefEmpty bool              // evaluating a condition: an undefined variable is empty
 	memo       map[string]string // expanded values of recursive variables (cleared by an assignment)
 	autoUsed   bool              // the expansion in progress used an automatic variable ($@, $<, ...)
+
+	// Commands make runs while reading the makefile, whichever target is
+	// asked for and also under make -n (just: in every evaluating mode):
+	// $(shell ...) on lines that are not recipe lines, the right-hand side
+	// of !=, just's backticks and shell() in assignments. Their text is
+	// expanded when they are evaluated.
+	parseCmds []makeRecipe
+	hasEval   bool      // the makefile uses $(eval ...): rules the parser does not see
+	shells    *[]string // when set, the $(shell ...) commands an expansion meets are added here
+
+	// alts are the literal values a variable may hold after a conditional
+	// the guard cannot decide (ifeq ($(OS),Windows_NT) RM = del else RM =
+	// rm -f): a recipe that refers to it is checked once per value.
+	alts map[string][]string
 }
 
 // A conditional directive's branch is taken, not taken, or the guard
@@ -580,7 +766,27 @@ const (
 
 // makeCond is an ifeq/ifneq/ifdef/ifndef block being read: the state of
 // its current branch and whether an earlier branch was taken.
-type makeCond struct{ state, taken int }
+type makeCond struct {
+	state, taken int
+
+	// defaultOf is the variable the condition only tests for being
+	// undefined or empty (ifndef X, ifeq ($(X),), ifeq (,$(X))): a literal
+	// assigned to that variable in the first branch is its default, like
+	// X ?= value.
+	defaultOf string
+
+	// The literal values assigned in branches the guard cannot decide
+	// (alternatives, makefile.alts), for a conditional that is not nested:
+	// per branch its state and the names it assigns, whether a plain else
+	// ends it, the values assigned, the names given anything else, and the
+	// value each name had before (when known).
+	bstate    []int
+	assigned  []map[string]bool
+	plainElse bool
+	vals      map[string][]string
+	poison    map[string]bool
+	prior     map[string]*string
+}
 
 // makeAssignRE is a make variable assignment (NAME = value, :=, ::=,
 // :::=, ?=, +=; export/override prefixes). != (a shell command's output)
@@ -610,6 +816,7 @@ func newMakefile(just bool, mc makeCmd) *makefile {
 
 func (mf *makefile) setVar(k string, v eword) {
 	mf.memo = nil
+	delete(mf.alts, k)
 	if v.dynamic || v.text == "" {
 		delete(mf.vars, k)
 		mf.unres[k] = true
@@ -632,6 +839,9 @@ func parseMakefile(text string, just bool) *makefile {
 // joined.
 func (mf *makefile) parse(src *makeSrc) {
 	mf.srcs = append(mf.srcs, src)
+	if !mf.just && (strings.Contains(src.text, "$(eval") || strings.Contains(src.text, "${eval")) {
+		mf.hasEval = true
+	}
 	if src.path != "" {
 		mf.list = append(mf.list, src.path)
 	}
@@ -657,6 +867,9 @@ func (mf *makefile) parse(src *makeSrc) {
 		}
 		trimmed := strings.TrimSpace(l)
 		word, rest, _ := strings.Cut(trimmed, " ")
+		if trimmed != "" && !(strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "#!")) && !(indented && cur != nil) {
+			mf.parseTime(src, start, l, word)
+		}
 		switch {
 		case trimmed == "" || (strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "#!")):
 			continue
@@ -689,7 +902,12 @@ func (mf *makefile) parse(src *makeSrc) {
 			var body []string
 			j := i + 1
 			for ; j < len(lines) && strings.TrimSpace(strings.TrimSuffix(lines[j], "\r")) != "endef"; j++ {
-				body = append(body, strings.TrimPrefix(strings.TrimSuffix(lines[j], "\r"), "\t"))
+				bl := strings.TrimPrefix(strings.TrimSuffix(lines[j], "\r"), "\t")
+				body = append(body, bl)
+				src.defines = append(src.defines, j+1)
+				// A $(shell ...) in the body runs wherever the variable
+				// is expanded (a canned recipe under make -n, $(eval)).
+				mf.parseShells(src, j+1, bl)
 			}
 			if len(name) > 0 {
 				mf.assign(name[0], "=", strings.Join(body, "\n"), strings.Contains(trimmed, "override"))
@@ -767,6 +985,9 @@ func (mf *makefile) directive(word, rest string) {
 	switch word {
 	case "endif":
 		if n := len(mf.conds); n > 0 {
+			if n == 1 {
+				mf.endAlternatives(&mf.conds[0])
+			}
 			mf.conds = mf.conds[:n-1]
 		}
 	case "else":
@@ -778,7 +999,13 @@ func (mf *makefile) directive(word, rest string) {
 		st := condTrue
 		if w, r, _ := strings.Cut(rest, " "); makeDirectives[w] && w != "else" && w != "endif" {
 			st = mf.evalCond(w, r)
+		} else {
+			c.plainElse = true
 		}
+		defer func() {
+			c.bstate = append(c.bstate, c.state)
+			c.assigned = append(c.assigned, map[string]bool{})
+		}()
 		switch {
 		case c.taken == condTrue:
 			st = condFalse
@@ -793,8 +1020,301 @@ func (mf *makefile) directive(word, rest string) {
 		}
 	default:
 		st := mf.evalCond(word, rest)
-		mf.conds = append(mf.conds, makeCond{state: st, taken: st})
+		mf.conds = append(mf.conds, makeCond{state: st, taken: st, bstate: []int{st}, assigned: []map[string]bool{{}},
+			defaultOf: condDefaultOf(word, rest)})
 	}
+}
+
+// makeRefRE is a plain variable reference ($(X), ${X}, $(strip $(X))).
+var makeRefRE = regexp.MustCompile(`^\$[({](?:strip \$[({])?([A-Za-z_][A-Za-z0-9_]*)[)}]{1,2}$`)
+
+// condDefaultOf returns the variable a conditional directive only tests
+// for being undefined or empty (ifndef X; ifeq ($(X),), ifeq (,$(X)),
+// ifeq "$(X)" ""), or "".
+func condDefaultOf(word, rest string) string {
+	switch word {
+	case "ifndef":
+		if shellVarRE.MatchString(rest) {
+			return rest
+		}
+	case "ifeq":
+		a, b, ok := condArgs(rest)
+		a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+		if !ok || (a != "") == (b != "") {
+			return ""
+		}
+		m := makeRefRE.FindStringSubmatch(a + b)
+		if m != nil && (!strings.Contains(m[0], "strip") || strings.Count(m[0], ")")+strings.Count(m[0], "}") == 2) {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// defaultBranch reports whether an assignment to name is in the first
+// branch of a conditional that only tests name for being undefined or
+// empty (all conditionals around it are taken), which the guard cannot
+// decide because the environment may set name.
+func (mf *makefile) defaultBranch(name string) bool {
+	n := len(mf.conds)
+	if n == 0 {
+		return false
+	}
+	c := mf.conds[n-1]
+	if c.defaultOf != name || c.state != condUnknown || len(c.bstate) != 1 {
+		return false
+	}
+	for _, o := range mf.conds[:n-1] {
+		if o.state != condTrue {
+			return false
+		}
+	}
+	return true
+}
+
+// noteAlternative records, for the (not nested) conditional being read, an
+// assignment in a branch the guard cannot decide: a literal value of a
+// plain or simple assignment is an alternative, anything else makes the
+// variable's value unknown. Called before the assignment takes effect.
+func (mf *makefile) noteAlternative(name, op, value string) {
+	if len(mf.conds) != 1 {
+		return
+	}
+	c := &mf.conds[0]
+	if c.vals == nil {
+		c.vals, c.poison, c.prior = map[string][]string{}, map[string]bool{}, map[string]*string{}
+	}
+	if _, seen := c.prior[name]; !seen {
+		var p *string
+		if v, ok := mf.vars[name]; ok && !mf.unres[name] && !strings.Contains(v, "$") {
+			p = &v
+		} else if alts := mf.alts[name]; len(alts) == 1 {
+			p = &alts[0]
+		}
+		c.prior[name] = p
+	}
+	if len(c.assigned) > 0 {
+		c.assigned[len(c.assigned)-1][name] = true
+	}
+	switch op {
+	case "=", ":=", "::=", ":::=":
+		v := strings.TrimSpace(value)
+		if contains(c.vals[name], v) {
+			return
+		}
+		if !strings.Contains(v, "$") && len(c.vals[name]) < 4 {
+			c.vals[name] = append(c.vals[name], v)
+			return
+		}
+	}
+	c.poison[name] = true
+}
+
+// endAlternatives turns the alternatives of a conditional that ends into
+// makefile.alts: a variable every branch that may be taken assigns (with a
+// plain else) holds one of their values; one some branch leaves alone may
+// also keep its earlier value (when that is not known: no alternatives).
+func (mf *makefile) endAlternatives(c *makeCond) {
+	for name, vals := range c.vals {
+		if c.poison[name] || !mf.unres[name] {
+			continue
+		}
+		covered := c.plainElse
+		for i, a := range c.assigned {
+			if i < len(c.bstate) && c.bstate[i] != condFalse && !a[name] {
+				covered = false
+			}
+		}
+		alts := append([]string(nil), vals...)
+		if !covered {
+			p := c.prior[name]
+			if p == nil {
+				continue // the environment's value may be kept
+			}
+			if !contains(alts, *p) {
+				alts = append(alts, *p)
+			}
+		}
+		if mf.alts == nil {
+			mf.alts = map[string][]string{}
+		}
+		mf.alts[name] = alts
+	}
+}
+
+// altVariants returns the combinations of alternative values of the
+// variables text refers to directly ($(NAME), ${NAME}) whose value
+// depends on a conditional the guard cannot decide (at most 3 variables,
+// 8 combinations; nil otherwise).
+func (mf *makefile) altVariants(text string) []map[string]string {
+	if len(mf.alts) == 0 {
+		return nil
+	}
+	var names []string
+	for name := range mf.alts {
+		if mf.unres[name] && (strings.Contains(text, "$("+name+")") || strings.Contains(text, "${"+name+"}")) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 || len(names) > 3 {
+		return nil
+	}
+	sort.Strings(names)
+	out := []map[string]string{{}}
+	for _, n := range names {
+		var next []map[string]string
+		for _, v := range out {
+			for _, a := range mf.alts[n] {
+				m := map[string]string{n: a}
+				for k, x := range v {
+					m[k] = x
+				}
+				next = append(next, m)
+			}
+		}
+		if len(next) > 8 {
+			return nil
+		}
+		out = next
+	}
+	return out
+}
+
+// parseTime records the commands make (just) runs while reading line l
+// (not a recipe line) of src: make's $(shell ...) calls and the
+// right-hand side of !=, in a branch that may be taken (an else [if ...]
+// is evaluated in the state around it, unless an earlier branch was
+// taken); just's backticks and shell() calls.
+func (mf *makefile) parseTime(src *makeSrc, line int, l, word string) {
+	if mf.just {
+		for _, c := range justCommands(l) {
+			mf.addParseCmd(src, line, c)
+		}
+		return
+	}
+	st := mf.condState()
+	if n := len(mf.conds); word == "else" && n > 0 {
+		if mf.conds[n-1].taken == condTrue {
+			return
+		}
+		saved := mf.conds
+		mf.conds = mf.conds[:n-1]
+		st = mf.condState()
+		mf.conds = saved
+	}
+	if st == condFalse {
+		return
+	}
+	mf.parseShells(src, line, l)
+	if m := makeAssignRE.FindStringSubmatch(strings.TrimSpace(l)); m != nil && m[3] == "!=" {
+		mf.addParseCmd(src, line, m[4])
+	}
+}
+
+// parseShells records the $(shell ...) calls of line l of src (when the
+// branch being read may be taken).
+func (mf *makefile) parseShells(src *makeSrc, line int, l string) {
+	if mf.condState() == condFalse {
+		return
+	}
+	for _, c := range makeShellCalls(l) {
+		mf.addParseCmd(src, line, c)
+	}
+}
+
+func (mf *makefile) addParseCmd(src *makeSrc, line int, text string) {
+	if strings.TrimSpace(text) == "" || len(mf.parseCmds) >= 256 {
+		return
+	}
+	mf.parseCmds = append(mf.parseCmds, makeRecipe{line: line, text: text, src: src})
+}
+
+// makeShellCalls returns the commands of the $(shell CMD) and ${shell CMD}
+// calls in a makefile line (parentheses balanced; an unbalanced call runs
+// to the end of the line). $$ is a literal dollar. A call nested in
+// another stays in the outer command, whose expansion turns it into a
+// command substitution.
+func makeShellCalls(l string) []string {
+	var out []string
+	for i := 0; i+1 < len(l) && len(out) < 16; i++ {
+		if l[i] != '$' {
+			continue
+		}
+		open := l[i+1]
+		if open == '$' {
+			i++
+			continue
+		}
+		if open != '(' && open != '{' {
+			continue
+		}
+		k := i + 2 + len("shell")
+		if !strings.HasPrefix(l[i+2:], "shell") || k >= len(l) || (l[k] != ' ' && l[k] != '\t') {
+			continue
+		}
+		close := byte(')')
+		if open == '{' {
+			close = '}'
+		}
+		j, level := i+1, 0
+		for ; j < len(l); j++ {
+			if l[j] == open {
+				level++
+			} else if l[j] == close {
+				if level--; level == 0 {
+					break
+				}
+			}
+		}
+		if j >= len(l) {
+			out = append(out, l[k+1:])
+			break
+		}
+		out = append(out, l[k+1:j])
+		i = j
+	}
+	return out
+}
+
+// justShellRE is just's shell('cmd', ...) function call.
+var justShellRE = regexp.MustCompile(`\bshell\s*\(\s*(?:'([^']*)'|"((?:[^"\\]|\\.)*)")`)
+
+// justCommands returns the commands a justfile line that is not a recipe
+// line runs when the justfile is evaluated: backtick expressions (`cmd`,
+// ```cmd```) outside string literals and shell('cmd') calls.
+func justCommands(l string) []string {
+	var out []string
+	for i := 0; i < len(l) && len(out) < 16; i++ {
+		switch c := l[i]; c {
+		case '#':
+			if i == 0 || l[i-1] == ' ' || l[i-1] == '\t' {
+				i = len(l) // a comment
+			}
+		case '\'', '"':
+			for i++; i < len(l) && l[i] != c; i++ {
+				if c == '"' && l[i] == '\\' {
+					i++
+				}
+			}
+		case '`':
+			delim := "`"
+			if strings.HasPrefix(l[i:], "```") {
+				delim = "```"
+			}
+			start := i + len(delim)
+			j := strings.Index(l[start:], delim)
+			if j < 0 {
+				out = append(out, l[start:]) // continues on the next lines (the text scan sees those)
+				return out
+			}
+			out = append(out, l[start:start+j])
+			i = start + j + len(delim) - 1
+		}
+	}
+	for _, m := range justShellRE.FindAllStringSubmatch(l, 8) {
+		out = append(out, m[1]+m[2])
+	}
+	return out
 }
 
 // condState is the state of the branches being read, together.
@@ -812,9 +1332,9 @@ func (mf *makefile) condState() int {
 }
 
 // evalCond evaluates a conditional directive with the values known at
-// that point of the makefile (a variable not defined anywhere is empty,
-// as for make without it in the environment); a value the guard does not
-// know (a $(shell ...), a function, a computed variable) makes it unknown.
+// that point of the makefile; a value the guard does not know (a
+// $(shell ...), a function, a computed variable, a variable only the
+// environment may set) makes it unknown.
 func (mf *makefile) evalCond(word, rest string) int {
 	mf.undefEmpty = true
 	defer func() { mf.undefEmpty = false }()
@@ -830,7 +1350,12 @@ func (mf *makefile) evalCond(word, rest string) int {
 		if name == "" || strings.ContainsAny(name, "$ \t") || mf.unres[name] {
 			return condUnknown
 		}
-		def := mf.vars[name] != "" || (name == "CURDIR" && mf.curdir != "") || name == "MAKE" || name == "MAKEFILE_LIST"
+		v, set := mf.vars[name]
+		builtin := (name == "CURDIR" && mf.curdir != "") || name == "MAKE" || name == "MAKEFILE_LIST"
+		if !set && !builtin {
+			return condUnknown // the environment may define it
+		}
+		def := v != "" || builtin
 		return result(def == (word == "ifdef"))
 	case "ifeq", "ifneq":
 		a, b, ok := condArgs(rest)
@@ -913,11 +1438,38 @@ func (mf *makefile) assign(name, op, value string, override bool) {
 	case condFalse:
 		return // in a branch make does not take
 	case condUnknown:
-		// ifeq ($(ENV),prod) H = gpu1 else H = stor1: either may hold.
+		// ifndef BUILD_DIR BUILD_DIR = build endif (ifeq ($(OUT),) OUT :=
+		// out endif): the default idiom, taken as BUILD_DIR ?= build is
+		// (the environment's value is not modelled there either).
+		if mf.defaultBranch(name) && op != "!=" && op != "+=" {
+			if _, ok := mf.vars[name]; !ok && !mf.unres[name] {
+				delete(mf.alts, name)
+				if op == "=" || op == "?=" {
+					mf.vars[name], mf.simple[name] = value, false
+				} else {
+					mf.vars[name], mf.simple[name] = mf.expand(value, nil, 0), true
+				}
+			}
+			return
+		}
+		// ifeq ($(V),1) Q = else Q = @ endif: values that are only recipe
+		// prefixes (@, -, +) or nothing change no command ($(Q)rm loses
+		// them again after expansion): the variable stays known, empty.
+		if op != "!=" && op != "+=" && strings.Trim(value, "@-+ \t") == "" {
+			if v, ok := mf.vars[name]; (!ok && !mf.unres[name]) || (ok && strings.Trim(v, "@-+ \t") == "") {
+				mf.vars[name], mf.simple[name] = "", true
+				delete(mf.unres, name)
+				return
+			}
+		}
+		// ifeq ($(ENV),prod) H = gpu1 else H = stor1: either may hold
+		// (recipes that use H are checked with each, altVariants).
+		mf.noteAlternative(name, op, value)
 		delete(mf.vars, name)
 		mf.unres[name] = true
 		return
 	}
+	delete(mf.alts, name) // assigned for certain from here on
 	if _, ok := mf.cmd.env[name]; ok && !override {
 		if mf.cmd.envFirst {
 			return
@@ -1170,7 +1722,9 @@ func (mf *makefile) lookup(name string, r *makeRule, depth int) (string, bool) {
 		}
 		// A recursive variable is expanded once (until the next
 		// assignment) unless its value uses an automatic variable.
-		if c, ok := mf.memo[name]; ok && !mf.undefEmpty {
+		// While collecting $(shell ...) commands (make -n) the value is
+		// expanded again: a memoised one would hide them.
+		if c, ok := mf.memo[name]; ok && !mf.undefEmpty && mf.shells == nil {
 			return c, true
 		}
 		savedAuto := mf.autoUsed
@@ -1192,9 +1746,11 @@ func (mf *makefile) lookup(name string, r *makeRule, depth int) (string, bool) {
 		return mf.curdir, true
 	case name == "MAKEFILE_LIST" && len(mf.list) > 0:
 		return strings.Join(mf.list, " "), true
-	case mf.undefEmpty && shellVarRE.MatchString(name):
-		return "", true // an undefined variable in a condition
 	}
+	// A variable neither the makefile nor the command line (NAME=VALUE
+	// operands, the typed command's prefix environment) sets may come
+	// from the environment make imports: unknown, also in a condition
+	// (v0.10.1: it was taken as empty there).
 	return "", false
 }
 
@@ -1210,7 +1766,11 @@ var makeFuncArgs = map[string]int{"subst": 3, "patsubst": 3, "strip": 1, "findst
 // ...), $(foreach ...)) are not computed.
 func (mf *makefile) function(fn, rest string, r *makeRule, depth int) (string, bool) {
 	if fn == "shell" {
-		return "$(" + mf.expand(rest, r, depth+1) + ")", true
+		cmd := mf.expand(rest, r, depth+1)
+		if mf.shells != nil && len(*mf.shells) < 64 {
+			*mf.shells = append(*mf.shells, cmd)
+		}
+		return "$(" + cmd + ")", true
 	}
 	n, ok := makeFuncArgs[fn]
 	if !ok {
@@ -1455,13 +2015,42 @@ func (mf *makefile) selectRecipes(targets []string, anyTarget bool) []makeRecipe
 			}
 		}
 		for _, rc := range r.recipes {
-			text := strings.TrimLeft(mf.expand(rc.text, r, 0), "@-+ \t")
-			if len(text) > maxMakeRecipe {
-				mf.over = true // checked as far as it goes, then not finished
-				text = text[:maxMakeRecipe]
+			// A variable a conditional the guard cannot decide gives one
+			// of a few literal values: the line is checked with each.
+			variants := mf.altVariants(rc.text)
+			if variants == nil {
+				variants = []map[string]string{nil}
 			}
-			if text != "" {
-				out = append(out, makeRecipe{line: rc.line, text: text, src: rc.src, always: rc.always})
+			for _, vs := range variants {
+				for k, v := range vs {
+					mf.vars[k], mf.simple[k] = v, true
+					delete(mf.unres, k)
+				}
+				if len(vs) > 0 {
+					mf.memo = nil
+				}
+				// make -n prints the line, but still runs the $(shell ...)
+				// commands it meets expanding it: they are collected.
+				var shells []string
+				if mf.cmd.dry && !rc.always {
+					mf.shells = &shells
+				}
+				text := strings.TrimLeft(mf.expand(rc.text, r, 0), "@-+ \t")
+				mf.shells = nil
+				for k := range vs {
+					delete(mf.vars, k)
+					mf.unres[k] = true
+				}
+				if len(vs) > 0 {
+					mf.memo = nil
+				}
+				if len(text) > maxMakeRecipe {
+					mf.over = true // checked as far as it goes, then not finished
+					text = text[:maxMakeRecipe]
+				}
+				if text != "" || len(shells) > 0 {
+					out = append(out, makeRecipe{line: rc.line, text: text, src: rc.src, always: rc.always, shells: shells})
+				}
 			}
 		}
 		mf.vars = saved
@@ -1492,6 +2081,11 @@ func (mf *makefile) selectRecipes(targets []string, anyTarget bool) []makeRecipe
 			patterns = true
 			if depth == 0 {
 				mf.missing = true
+			}
+			if d, ok := mf.rules[".DEFAULT"]; ok && !mf.just && !seen[".DEFAULT"] {
+				// .DEFAULT's recipe is used for any target with no rule.
+				seen[".DEFAULT"] = true
+				add(d)
 			}
 			return
 		}
