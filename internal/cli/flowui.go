@@ -208,8 +208,11 @@ func (a *app) flowAction(p paths.Paths, j *flow.Journal, verb, id, task string) 
 				// so claude never trusts it by itself: like a worktree session
 				// of M-n, it is trusted when the flow's folder is (field demo
 				// flow I9: P opened on claude's trust dialog).
+				// Not when the worker may have left Claude config there
+				// (hooks, MCP servers that trusting the folder would load):
+				// the user looks first and answers claude's trust question.
 				trust := false
-				if ok, err := claude.IsTrusted(p.ClaudeJSON, f.Cwd); err == nil && ok {
+				if ok, err := claude.IsTrusted(p.ClaudeJSON, f.Cwd); err == nil && ok && len(pr.ClaudeConfig) == 0 {
 					trust = true
 				}
 				var res rpc.NewResult
@@ -217,7 +220,11 @@ func (a *app) flowAction(p paths.Paths, j *flow.Journal, verb, id, task string) 
 					return "", err
 				}
 				msg := fmt.Sprintf("session %s (%s) continues task %s", short8(res.ID), oneLine(pr.Name), oneLine(task))
-				if !trust {
+				switch {
+				case len(pr.ClaudeConfig) > 0:
+					msg += "; not trusted automatically: the task folder has Claude config the worker may have written (" +
+						oneLine(strings.Join(pr.ClaudeConfig, ", ")) + "). Check it before answering claude's trust question"
+				case !trust:
 					msg += "; claude asks whether to trust its folder: answer in the session (or adhoc flow promote --trust)"
 				}
 				if !flow.Final(f.State) {

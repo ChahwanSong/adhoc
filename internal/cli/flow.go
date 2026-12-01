@@ -893,6 +893,15 @@ func (a *app) flowPromote(args []string) error {
 		return err
 	}
 	var res rpc.NewResult
+	if len(pr.ClaudeConfig) > 0 {
+		// --trust is the user's explicit choice; say what it will load.
+		what := "claude will ask whether to trust it: check these files first"
+		if *trust {
+			what = "--trust makes claude load them (hooks, MCP servers) without asking"
+		}
+		fmt.Fprintf(a.stderr, "warning: the task folder %s has Claude config the worker may have written: %s; %s\n",
+			oneLine(pr.Cwd), oneLine(strings.Join(pr.ClaudeConfig, ", ")), what)
+	}
 	params := rpc.NewParams{Name: pr.Name, Cwd: pr.Cwd, Trust: *trust, Resume: pr.SessionUUID}
 	if err := callAt(p, rpc.MethodSessionNew, params, &res); err != nil {
 		return err

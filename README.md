@@ -717,7 +717,10 @@ flow 브랜치 `adhoc/flow-<id>`에 `--no-ff` 병합됩니다. 충돌하면 impl
 merge를 남긴 채 멈춥니다(직접 해결하거나 `merge --abort` 뒤 resume). 요약(`adhoc flow show <id>`)에 나온 명령(`git diff`,
 `git merge --no-ff`, `adhoc worktree remove`)으로 검토·병합·정리합니다. 작업자의 기록은 `adhoc flow logs <id> [작업]`,
 `adhoc flow promote <id> <작업>`(탭의 `P`)은 작업자의 대화를 새 adhoc 세션으로 열어 직접 이어 가게 합니다(`P`는 flow를 시작한
-폴더가 신뢰된 상태면 worktree 세션처럼 신뢰 대화상자에 대신 답하고, 아니면 세션에서 직접 답하라고 알려 줌; CLI는 `--trust`). `--report`를 주면 끝에
+폴더가 신뢰된 상태면 worktree 세션처럼 신뢰 대화상자에 대신 답하고, 아니면 세션에서 직접 답하라고 알려 줌; CLI는 `--trust`).
+단 작업 폴더에 원래 checkout과 다른 Claude 설정(`.claude/` 아래 파일, `.mcp.json`, git이 무시하는 `settings.local.json` 포함)이
+있으면 작업자가 써 둔 hook·MCP 서버일 수 있으므로 `P`는 신뢰하지 않고 그 파일을 알려 주며, CLI는 경고를 출력합니다(`--trust`를
+주면 그대로 신뢰). 파일을 확인한 뒤 claude의 신뢰 질문에 답하세요. `--report`를 주면 끝에
 reporter가 HTML 보고서를 `~/.local/state/adhoc/flows/<id>/report/report.html`에 씁니다(요약의 `Report:` 줄).
 
 ## git과 worktree

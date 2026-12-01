@@ -633,7 +633,8 @@ root = ""                 # 빈 값 = ~/.local/share/adhoc/worktrees, "repo" = �
   (daemon이 없을 때 만들었거나 resume·approve한 것)는 자동으로 이어지지 않으니 `R`을 누르세요.
 - **promote**: 작업자의 대화를 대화형 세션으로 열어 직접 이어 갑니다(쓰기 작업은 그 worktree에서). 작업이 돌고 있으면 안
   되고, 끝난 flow에서 이미 지워진 작업 worktree는 열 수 없습니다. flow가 끝나지 않았는데 promote한 세션을 열어 둔 채 resume하면
-  같은 대화가 두 번 돌 수 있습니다.
+  같은 대화가 두 번 돌 수 있습니다. TUI의 `P`는 flow 폴더가 신뢰돼 있으면 작업 폴더도 신뢰하지만, 작업 폴더에 원래 checkout과
+  다른 Claude 설정(`.claude/…`, `.mcp.json`)이 있으면 작업자가 써 둔 hook·MCP 서버일 수 있어 신뢰하지 않고 그 파일을 알려 줍니다.
 
 ### 4.9 결과, 보고서, worktree와 브랜치
 

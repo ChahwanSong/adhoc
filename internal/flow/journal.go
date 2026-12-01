@@ -577,6 +577,11 @@ type Promotion struct {
 	Name        string
 	Cwd         string
 	SessionUUID string
+	// ClaudeConfig is the Claude configuration (.claude/…, .mcp.json) in
+	// Cwd that the flow's own checkout does not have: the worker may have
+	// written it, and a trusted folder would load it (hooks, MCP servers).
+	// Cwd must then not be trusted without the user looking first.
+	ClaudeConfig []string
 }
 
 // PromoteTarget returns the session to promote task taskID's worker to.
@@ -619,10 +624,12 @@ func (j *Journal) PromoteTarget(ctx context.Context, flowID, taskID string) (Pro
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		return Promotion{}, fmt.Errorf("the directory task %s's worker ran in (%s) no longer exists (a done flow removes its merged task worktrees)", taskID, dir)
 	}
+	o, _ := DecodeOutcome(t.ResultJSON)
 	return Promotion{
-		Name:        "flow-" + flowID + "-" + taskID,
-		Cwd:         dir,
-		SessionUUID: t.SessionUUID,
+		Name:         "flow-" + flowID + "-" + taskID,
+		Cwd:          dir,
+		SessionUUID:  t.SessionUUID,
+		ClaudeConfig: promoteClaudeConfig(ctx, f.Cwd, dir, o.Base),
 	}, nil
 }
 
