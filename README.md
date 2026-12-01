@@ -610,7 +610,8 @@ reviewer/tester로 결과를 검증하고 보고합니다. 오케스트레이터
 - **팁**: 요청에 결과물과 성공 기준을 넣으면 분해가 좋아집니다("`go test ./...` 통과, 음수 입력 테스트 추가").
   에이전트마다 모델 호출이 따로 들므로 토큰과 시간이 더 듭니다: 가벼운 대화 세션은 끄고 여러 단계 작업 세션만
   켜 두세요. 권한 요청이 있는 모드에서는 에이전트의 도구 사용도 승인을 기다리며 세션이 `⚠`가 됩니다. 오래 맡길
-  작업은 `permission_mode`나 `extra_args = ["--allowedTools", ...]`로 필요한 도구를 미리 허용하세요. 작은 모델(haiku)도
+  작업은 `permission_mode`나 `extra_args = ["--allowedTools", ...]`로 필요한 도구를 미리 허용하세요. 역할 에이전트는 세션의
+  권한 모드를 물려받습니다(모드별 예: [권한 정리 5.5](docs/orchestration-and-flow.md#55-m-a-오케스트레이션의-권한)). 작은 모델(haiku)도
   규약을 따르지만 코드 작업은 sonnet 이상을 권합니다.
 - **실제 claude 검증** (`scripts/smoke-real.sh --orchestrate`): haiku로 두 파일을 각각 요약·비교하는 프롬프트에서
   `adhoc:explorer` 두 개를 한 메시지에 병렬로 띄웠습니다([v0.9 검증 기록](docs/verification/v0.9.md)).
@@ -693,6 +694,8 @@ adhoc flow list
 - 가드([원격 명령 가드](#원격-명령-가드))는 flow 작업자에서 항상 **거부**로 동작하고 승인해도 풀리지 않습니다. flow
   작업자에게는 원격 명령에 더해 **파괴적인 로컬 명령**(작업 폴더 밖을 지우는 `rm`, `git reset --hard`·`clean`·`push`,
   `tmux`, `pkill` 등)도 거부합니다. 대화형 세션의 로컬 명령은 막지 않습니다.
+- 역할 표, `--yolo`, 승인 예(허용되지 않은 명령, `--yolo`에서도 가드가 막는 명령)는
+  [권한 정리 5.6](docs/orchestration-and-flow.md#56-flow의-권한)에 있습니다.
 
 **스케줄링**: 단계 사이 장벽이 없습니다. 작업은 의존하는 작업이 모두 끝나는 즉시 준비되고 자리가 나면 바로 시작합니다.
 병합은 한 번에 하나씩, 끝난 순서대로 하며 그 순서가 저널에 남아 재시작해도 같습니다. `--verify` 명령은 병합 줄이 빌 때
@@ -955,6 +958,10 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   아니면 모두 확인합니다. 같은 주소를 가리키는 다른 별칭이나 IP로 접속해도 critical로 봅니다.
 - 결과: 대화형 세션에서는 Claude Code가 **확인을 묻고**(호스트와 패턴을 사유로 표시), 아무도 답할 수 없는 실행
   (`claude -p`, flow 작업)에서는 **거부**합니다. 가드는 확인이나 거부를 더할 뿐 명령을 자동 승인하지 않습니다.
+  가드의 확인은 세션이 `bypassPermissions`여도 묻습니다(Yes/No만, "다시 묻지 않기" 없음; Claude Code 2.1.333에서 2026-12-01
+  확인, [실험 기록](docs/orchestration-and-flow.md#54-실험-bypasspermissions에서도-가드가-묻는가)). 다만 Yes를 누르면
+  실행되는 확인이므로 반드시 막을 것은 `permissions.deny`에 넣으세요. 가드·권한 모드·규칙의 결정 순서는
+  [권한 정리 5.3](docs/orchestration-and-flow.md#53-누가-먼저-결정하나)에 있습니다.
 - 속도: hook은 daemon이 쓰는 인벤토리 사본만 읽어 p95 20 ms 미만이고, 3초 안에 답하지 못하면 확인(무인 실행은
   거부)으로 답합니다(fail closed).
 - **가드 설정 보호 (v0.10)**: 가드가 읽는 파일 — adhoc의 `config.toml`과 `hosts.toml`(`ADHOC_HOME`·`ADHOC_CONFIG`·
@@ -1258,6 +1265,13 @@ extra_args = []           # claude에 덧붙일 인자, 예: ["--allowedTools", 
 model = "haiku"
 mcp = "none"              # MCP 서버를 띄우지 않아 메모리 절약
 ```
+
+대화형 세션에는 adhoc 자체의 권한 우회 스위치가 없고 `permission_mode`가 Claude Code의 모드(`default`, `acceptEdits`,
+`plan`, `auto`, `dontAsk`, `bypassPermissions`)를 그대로 넘깁니다(flow의 `--yolo`는
+[권한 정리 5.6](docs/orchestration-and-flow.md#56-flow의-권한) 참고). 모드는 세션을 만들 때 기록되어 재시작·복원에도 그대로
+쓰입니다. 빈 값이면 Claude 설정의 `defaultMode`를 따르고(그 값이 `bypassPermissions`면 bypass로 동작), 그것도 없으면 Claude
+기본값(2.1.283 이상의 대화형 세션은 `auto`)이 됩니다. `default`를 원하면 `permission_mode = "default"`로 적으세요. 모드별
+동작과 권장은 [권한 정리](docs/orchestration-and-flow.md#5-권한-권한-모드-가드-승인)를 보세요.
 
 ### `[orchestration]`
 

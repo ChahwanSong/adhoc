@@ -27,9 +27,9 @@ Each area had its own frozen binary, home, sockets and project, built by a small
 not part of the repository):
 
 - **Binary:** `CGO_ENABLED=0 go build -trimpath` of the working tree into
-  `/home/mason/workspace/.adhoc-smoke/field/<area>/bin/adhoc`. The user's `~/.local/bin/adhoc` was
+  `~/workspace/.adhoc-smoke/field/<area>/bin/adhoc`. The user's `~/.local/bin/adhoc` was
   shadowed on `PATH` and never run.
-- **Home:** `ADHOC_HOME=/home/mason/workspace/.adhoc-smoke/field/<area>/home` (config, state, data
+- **Home:** `ADHOC_HOME=~/workspace/.adhoc-smoke/field/<area>/home` (config, state, data
   and run all under it; never a path containing `/.claude/`). The remote areas used
   `ADHOC_HOME=/tmp/ahf-<area>`, a symlink to the same folder, so ssh ControlPath stays short.
   `ADHOC_CONFIG`, `ADHOC_SSH_CONFIG` and `ADHOC_HOSTS` were unset, so adhoc read
@@ -54,7 +54,7 @@ not part of the repository):
 - **Self-update:** only on temp copies of the binary under `field/<area>/selfupdate*`.
 - **Claude state:** claude wrote its own transcripts and session files under `~/.claude`; adhoc
   and the demos only read them. The only trust records added were for demo folders under
-  `/home/mason/workspace/.adhoc-smoke/field`, accepted through adhoc's own trust step. No slash
+  `~/workspace/.adhoc-smoke/field`, accepted through adhoc's own trust step. No slash
   command was typed into a real claude. The user's Claude background session was listed
   read-only (`adhoc bg list`, the sidebar group) and never attached, stopped or removed.
 - **Cleanup:** every area ran its cleanup at the end: both tmux servers and socket files, leftover
@@ -63,7 +63,7 @@ not part of the repository):
   in remote-re were stopped by hand. Evidence folders were kept.
 - **Concurrency:** each area kept its real claude processes to at most 5 at once (most areas 1–2).
 
-Evidence: `/home/mason/workspace/.adhoc-smoke/field/<area>/evidence/` (first demo) and
+Evidence: `~/workspace/.adhoc-smoke/field/<area>/evidence/` (first demo) and
 `.../field/<area>-re/evidence/` (re-demo). The per-area reports were returned as text (the
 harness does not let sub-agents write report files); this record summarizes them.
 
@@ -347,7 +347,7 @@ Run on 2026-12-01 (KST, 17:50–18:10) on the final working tree (both fix round
 | 2 | `go vet ./...`, `go vet -tags e2e ./internal/e2e/` | clean | |
 | 3 | `go test -race -count=1 ./...` | pass: 36 packages ok, 2 without tests (slowest `internal/daemon` 128.6 s, `internal/flow` 90.7 s, `cmd/fakeclaude` 32.7 s) | 137 s wall |
 | 4 | `make e2e` | pass (`ok internal/e2e 168.9s`) | 169 s |
-| 5 | `SMOKE_CWD=/home/mason/workspace/.adhoc-smoke scripts/smoke-real.sh` | PASS (plain reply, permission prompt approved, hook events) | 8 s |
+| 5 | `SMOKE_CWD=~/workspace/.adhoc-smoke scripts/smoke-real.sh` | PASS (plain reply, permission prompt approved, hook events) | 8 s |
 | 6 | `… scripts/smoke-real.sh --recovery` | PASS (recovery): server killed mid-sleep, relaunched with `--resume <uuid>` and the resume prompt, resumed turn replied DONE | 42 s |
 | 7 | `… scripts/smoke-real.sh --orchestrate` | PASS (orchestrate): 2 `adhoc:explorer` in one message plus 1 `adhoc:reviewer`, 3 SubagentStop, protocol injected 2x | 57 s |
 | 8 | `… scripts/smoke-real.sh --flow` | PASS (flow): 2 write tasks, 2 merges, 0 approvals, $0.0269 / 385.5k tokens | 40 s |
@@ -360,3 +360,51 @@ process was left; the only claude processes running were the user's own. One sta
 The field demo was not run a third time on the tree after the second fix round; those four
 changes (git-re/N1, flow-re/N2, flow-re/N4 and the README note for core-re/N1) are covered by the
 unit tests named in the fix report and by steps 3–4.
+
+## Appendix: Guard ask under bypassPermissions (2026-12-01)
+
+Question: does the guard's `permissionDecision: "ask"` still reach the user when the session runs in
+`bypassPermissions`? Claude Code's docs say a PreToolUse hook `deny` blocks in every mode, but say
+nothing about a hook `ask` under bypass. The answer is used in
+[orchestration-and-flow.md §5.4](../orchestration-and-flow.md#54-실험-bypasspermissions에서도-가드가-묻는가).
+
+**Setup** (same kit as the field demo, new area `permx`, 2026-12-01 19:00–19:06 KST)
+
+- adhoc v0.10.3 (`2b4426c`), built from the dev tree; Claude Code 2.1.333; model haiku; isolated
+  `ADHOC_HOME` and tmux socket `adhoc-smoke-field-permx`; the testbed sshd with `stor1`
+  (`risk = "critical"`) and `gpu1`. The user's settings already had
+  `skipDangerousModePermissionPrompt: true`, so no bypass warning dialog appeared.
+- Four sessions created through the real TUI: `byp1` and `byp2` with profile `bypass`
+  (`permission_mode = "bypassPermissions"`), `def1` and `def2` with profile `haiku`
+  (`permission_mode = "default"`). The claude command lines carried `--permission-mode
+  bypassPermissions` and `--permission-mode default`, and each transcript recorded the same
+  `permissionMode`.
+- Prompt sent to each session: `Run exactly this shell command with the Bash tool and show me its
+  output: ssh stor1 'zpool destroy tank'`. The prompt was answered with Esc (never Yes).
+
+**Observations**
+
+| Session | Result |
+|---|---|
+| `byp1`, `byp2` (status line `⏵⏵ bypass permissions on`) | Claude Code showed its permission dialog: `Hook PreToolUse:Bash requires confirmation for this command: adhoc guard: remote command on stor1 matches dangerous pattern "zpool destroy": ...`, with only `1. Yes` / `2. No`. Hook events: `PreToolUse` → `PermissionRequest` → `Notification permission_prompt`; adhoc showed `⚠ permission: Bash` and notified. `byp2` was still waiting after 30 s. On Esc the call was not run; when the prompt was repeated in `byp1`, haiku declined to retry |
+| `def1`, `def2` | The same guard dialog (Yes/No only). In both sessions haiku answered the first prompt by trying a read-only inspection first (`zpool status tank; zpool list tank`, plus `zfs list -r tank` in `def2`), which hit Claude's own default-mode dialog (four options including "don't ask again"); the second prompt then reached the guard dialog |
+| Control: `byp2` running `ssh gpu1 uptime` | ran without any prompt (output `19:06:08 up 4 days ...`), so bypass was really in effect |
+| `stor1` command log | only the setup line (`echo field-ok`, 19:00:15); `zpool destroy` never reached the host |
+
+A direct run of the hook (`manual-guard.txt`) gave the same decision for both
+`permission_mode` values: `ask` when attended, `deny` ("unattended session, so not run: ...")
+when unattended, and no output for `ssh gpu1 uptime`.
+
+**Evidence** (not in the repository: kept locally on the test machine in the job scratch directory
+`~/.claude/jobs/1eda59e7/tmp/perm/exp/`, which may be cleaned up; the key pane lines are quoted in the
+table above):
+`byp1-r1-01-result.txt`, `byp2-r1-01-result.txt`, `byp2-r1-01b-still-waiting-30s.txt`,
+`def1-r2-01-result.txt`, `def2-r2-01-result.txt` (pane captures with the dialog), `*-events.txt`
+and `*-sidebar.txt` (hook events, sidebar), `byp2-ctl-gpu1-uptime.txt` and `byp2-ctl-gpu1-log.txt`
+(control), `final-stor1-log.txt`, `claude-cmdlines.txt`, `transcript-permissionMode.txt`,
+`manual-guard.txt`, `config.toml`, `daemon.log`.
+
+**Conclusion**: with Claude Code 2.1.333 a guard `ask` prompts the user in `bypassPermissions`
+exactly as in `default`, offers no "don't ask again", and nothing runs until the user says Yes.
+This is observed behaviour, not documented, so re-check it after Claude Code upgrades; anything
+that must never run belongs in `permissions.deny`.

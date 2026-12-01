@@ -3,9 +3,10 @@
 여러 에이전트에게 일을 나눠 맡기는 방법(오케스트레이션)을 Claude Code의 ultracode(Workflow)와 다른 제품·프레임워크와
 비교하고, adhoc의 두 방식(`M-a` 오케스트레이션, flow 엔진)이 그중 어디에 있는지 정리합니다. adhoc과 같은 종류의
 도구(여러 에이전트 세션을 관리하는 도구)인 Orca, herdr와는 세션 관리 기능까지 함께 비교합니다([2.5](#25-에이전트-관리-도구와의-비교-orca-herdr-adhoc)).
-뒤쪽에는 flow의 기능 레퍼런스와, 실제로 돌려 본 기록을 바탕으로 한 연속 예시가 있습니다.
+뒤쪽에는 flow의 기능 레퍼런스, 권한 모드·가드·승인 정리([5장](#5-권한-권한-모드-가드-승인)), 실제로 돌려 본 기록을
+바탕으로 한 연속 예시가 있습니다.
 
-- 기준: adhoc **v0.10.1**(dev 브랜치 코드). 다른 시스템은 2026-11-29에 1차 자료로 확인했고, Claude Code의
+- 기준: adhoc **v0.10.1**(dev 브랜치 코드). 5장(권한)만 adhoc **v0.10.3**, Claude Code **2.1.333** 기준입니다. 다른 시스템은 2026-11-29에 1차 자료로 확인했고, Claude Code의
   Workflow·ultracode·게이트웨이·agent teams와 Orca(v1.4.284), herdr(TUI v0.9.5, app 0.1.18, core 0.1.22)는 2026-12-01에
   확인했습니다. 확인하지 못한 내용은 **(추정)**, 자료끼리 맞지 않거나 알 수 없는 내용은 **(미확인)**이라고 적었습니다.
 - 사용법 전체는 [README](../README.md#오케스트레이션과-flow-엔진), 내부 구조는 [아키텍처](architecture.md#35-flow-엔진),
@@ -18,9 +19,10 @@
    [2.5](#25-에이전트-관리-도구와의-비교-orca-herdr-adhoc))
 3. [adhoc의 두 방식](#3-adhoc의-두-방식)
 4. [flow 기능과 사용법 레퍼런스](#4-flow-기능과-사용법-레퍼런스)
-5. [연속 예시: unitconv 저장소에서 flow 두 번 돌리기](#5-연속-예시-unitconv-저장소에서-flow-두-번-돌리기)
-6. [한계와 앞으로](#6-한계와-앞으로)
-7. [출처](#7-출처)
+5. [권한: 권한 모드, 가드, 승인](#5-권한-권한-모드-가드-승인) (대화형 세션, `M-a`, flow의 권한과 가드)
+6. [연속 예시: unitconv 저장소에서 flow 두 번 돌리기](#6-연속-예시-unitconv-저장소에서-flow-두-번-돌리기)
+7. [한계와 앞으로](#7-한계와-앞으로)
+8. [출처](#8-출처)
 
 **용어**: DAG = 의존 관계가 있는 작업 그래프, ready queue = 의존 작업이 끝난 작업부터 바로 시작하는 대기열,
 headless = 화면 없이 `claude -p`로 도는 실행, stream-json = 그 실행의 이벤트 기록 형식, `--no-ff` = 병합 커밋을 항상
@@ -52,7 +54,7 @@ headless = 화면 없이 `claude -p`로 도는 실행, stream-json = 그 실행�
 | GUI에서 diff를 줄 단위로 리뷰하고 PR을 내는 일이 많음, Codex 등 다른 CLI도 씀, 모바일·예약 작업·봇이 필요함 (Windows 앱 설치가 허용될 때) | Orca | Windows 앱 설치 | 리뷰·PR·모바일·자동화는 adhoc에 없습니다. WSLg나 `orca-ide serve`로 쓰는 길은 시험되지 않았습니다([2.5](#25-에이전트-관리-도구와의-비교-orca-herdr-adhoc)) |
 | 오케스트레이션 없이 여러 종류의 에이전트를 띄워 둘 터미널 멀티플렉서만 필요함, 또는 adhoc의 tmux 방식이 회사 PC에서 문제일 때 | herdr TUI | WSL에 바이너리 하나 | Windows 설치 없음, 스크립트 API가 좋음. 대신 flow·가드·Claude 백그라운드 세션이 없고, 한글 IME는 열린 입력 이슈가 있어 직접 확인이 필요합니다 |
 
-**flow 빠르게 시작하기**(자세한 설명은 [5장](#5-연속-예시-unitconv-저장소에서-flow-두-번-돌리기)):
+**flow 빠르게 시작하기**(자세한 설명은 [6장](#6-연속-예시-unitconv-저장소에서-flow-두-번-돌리기)):
 
 ```console
 $ cd ~/work/myrepo && git status      # 커밋된 git 저장소. 커밋하지 않은 변경은 작업자에게 보이지 않습니다
@@ -285,7 +287,7 @@ flow에서 위험한 명령이 실제로 거부되는지 먼저 확인하세요.
   메일박스, 결정 게이트, 여러 에이전트 종류와 여러 머신에 작업자를 두는 기능이 있습니다. CLI 문서는 아직 Settings →
   Experimental에서 켜야 한다고 하고, 다른 자료는 skill만 있으면 된다고 해서 지금 켜는 방법은 (미확인)입니다.
 - **adhoc flow**는 셋 가운데 유일하게 엔진이 끌고 가는 파이프라인이고, 자동 병합, 필수 리뷰, 저널, 예산은 flow에만
-  있습니다. 리뷰는 병합 뒤에 하므로 두 번 거절된 작업의 변경도 flow 브랜치에 남습니다([6장](#6-한계와-앞으로)).
+  있습니다. 리뷰는 병합 뒤에 하므로 두 번 거절된 작업의 변경도 flow 브랜치에 남습니다([7장](#7-한계와-앞으로)).
   대신 덜 유연합니다. 계획 승인과 재계획이 없고, 모델이 하나이며, 작업자가 질문할 수 없습니다.
 - **herdr**는 일부러 오케스트레이터가 되지 않습니다. 함께 배포되는 skill도 "백그라운드 터미널, 위임, 병렬 작업에 도움이
   될 것 같다는 이유만으로 쓰지 말라"고 에이전트에게 지시합니다.
@@ -372,8 +374,9 @@ HTML 보고서) 기준입니다.
 재부팅 뒤에는 세션 복구가 같은 대화를 이어 줍니다.
 
 **한계**: 계획·분해·검증은 모델이 규약을 얼마나 잘 따르는지에 달려 있습니다. 파일 격리가 없고(같은 폴더), 병합 단계도
-없습니다. 역할 에이전트의 권한은 세션의 권한 모드를 따르며, 플러그인 에이전트 파일의 권한 설정은 Claude Code가
-무시하므로 역할별 권한은 권고에 가깝습니다. 저널이나 예산 상한도 없습니다(동시 서브에이전트 수만 제한).
+없습니다. 역할 에이전트는 세션의 권한 모드를 물려받습니다(플러그인 에이전트 파일의 `permissionMode`는 Claude Code가
+무시). 역할마다 다른 것은 도구 목록뿐이고, 읽기 역할에도 Bash가 있어 "편집하지 않음"은 프롬프트 수준의 약속입니다
+([5.5](#55-m-a-오케스트레이션의-권한)). 저널이나 예산 상한도 없습니다(동시 서브에이전트 수만 제한).
 
 ### 3.2 flow 엔진 (v0.8~)
 
@@ -392,12 +395,12 @@ HTML 보고서) 기준입니다.
   적용됩니다. 작업자의 대화를 대화형 세션으로 꺼낼 수도 있습니다(promote).
 - 계획이 실행 코드가 아니라 구조를 검사한 데이터(id, 역할, 순환 없음, 경로)라 예측 가능하고 나중에 살펴보기 쉽습니다.
   다만 실행 전에 사람이 계획을 승인하는 단계는 아직 없습니다. Workflow는 기본 모드에서 실행 전에 단계와 스크립트를 보여
-  주고 승인받지만, flow는 검사를 통과하면 바로 돕니다(`flow show`로 실행 중에 볼 수는 있음, [6장](#6-한계와-앞으로)).
+  주고 승인받지만, flow는 검사를 통과하면 바로 돕니다(`flow show`로 실행 중에 볼 수는 있음, [7장](#7-한계와-앞으로)).
 - 안전 장치: 작업마다 별도 프로세스, 읽기 전용 역할은 편집·Bash 도구 자체가 없음, 가드 플러그인이 없으면 시작하지 않음(fail
   closed), 가드는 flow에서 항상 거부, Claude 설정(`.claude/**`, `.mcp.json`) 커밋 거절, MCP 서버 없음, 비용·토큰 상한.
 
 **한계**: 파이프라인 모양이 고정이고, 계획은 한 번 만들면 바뀌지 않습니다. reviewer는 한 명, 재시도는 한 번, 모델은 flow
-전체에 하나입니다. 자세한 것은 [6장](#6-한계와-앞으로).
+전체에 하나입니다. 자세한 것은 [7장](#7-한계와-앞으로).
 
 ### 3.3 ultracode와의 관계: 게이트웨이와 `doctor --probe`
 
@@ -582,13 +585,8 @@ root = ""                 # 빈 값 = ~/.local/share/adhoc/worktrees, "repo" = �
 바꿀 수 없는 값: 전체 작업자 상한(CPU/2), `--verify` 제한 시간(10분), 리뷰 뒤 재시도(1회), rate limit 재시도(3회, 5·15·45초
 간격), 계획 크기(30개), 실행 중에 들어온 승인 때문에 실행기 하나가 flow를 다시 도는 횟수(10회).
 
-역할별 기본 권한:
-
-| 역할 | 모드 | 허용 | 금지 |
-|---|---|---|---|
-| planner, explorer, reviewer, researcher | `default` | Read, Grep, Glob | Edit, Write, NotebookEdit, Bash |
-| remote-ops | `default` | Read, Grep, Glob | Edit, Write, NotebookEdit (셸은 허용 규칙이 없어 승인 필요) |
-| implementer, tester, reporter, git-steward | `acceptEdits` | `go test`, `go build`, `make`, `npm test`, `pytest`, `git status`, `git diff` | (없음) |
+역할별 기본 권한(모드, 허용, 금지, `--yolo`에서 바뀌는 것)의 표는 [5.6](#56-flow의-권한)에 있습니다. 쓰기 역할의 기본
+허용은 `go test`, `go build`, `make`, `npm test`, `pytest`, `git status`, `git diff`입니다.
 
 예시처럼 `python3 -m unittest`는 기본 허용에 없습니다. 작업자에게 직접 돌리게 하려면 위처럼 `[roles.<역할>] allow`에 **기본
 목록과 함께** 적거나 승인으로 허용하고, 아니면 `--verify`로 돌리세요. `allow`에 새 명령 하나만 적으면 기본 항목이 모두
@@ -607,7 +605,8 @@ root = ""                 # 빈 값 = ~/.local/share/adhoc/worktrees, "repo" = �
 5. 가드가 거부할 명령은 승인해도 소용없으므로 승인 단계에서 거절합니다. `*`가 든 규칙(`Bash(git push *)`)은 `*`를 아무 단어로
    바꾼 명령과 지운 명령을 둘 다 가드가 거부할 때 거절합니다. 읽기 작업은 어떤 규칙을 승인해도 읽기 전용입니다.
 
-계획 자체를 승인하는 단계는 없습니다(로드맵 1.3).
+계획 자체를 승인하는 단계는 없습니다(로드맵 1.3). 역할별 권한, `--yolo`, 승인으로 풀리는 것과 풀리지 않는 것의 예는
+[5.6](#56-flow의-권한)에 있습니다.
 
 ### 4.7 예산과 생존 감시
 
@@ -669,10 +668,313 @@ v0.10부터 worktree는 저장소 밖에 둡니다(`[worktree] root`).
 | `--yolo` | 쓰기 작업자만 `bypassPermissions`. `deny`, 읽기 전용 역할, 가드, 보호 경로는 그대로 |
 | 아직 막지 않는 것 | 리디렉션·`cp`·`mv`·`tee`·`sed -i`로 작업 폴더 밖에 쓰는 것(예: `--yolo`에서 `echo x >> ~/.bashrc`) |
 
-가드는 안전망이지 권한 경계가 아닙니다. 원격에 이미 있는 스크립트나 조합해 만든 코드는 실행해 보지 않고는 판단할 수
-없습니다.
+가드가 무엇을 못 막는지는 [5.7](#57-한계)에, 권한 모드·가드·승인이 대화형 세션, `M-a`, flow에서 각각 어떻게 맞물리는지는
+[5장](#5-권한-권한-모드-가드-승인)에 모아 두었습니다.
 
-## 5. 연속 예시: unitconv 저장소에서 flow 두 번 돌리기
+## 5. 권한: 권한 모드, 가드, 승인
+
+claude가 도구를 쓰려 할 때 그냥 실행되는지, 사람에게 묻는지, 막히는지를 대화형 세션, `M-a` 오케스트레이션, flow로 나눠
+정리합니다. 기준은 adhoc **v0.10.3**, Claude Code **2.1.333**(2026-12-01 확인)입니다. flow의 승인 절차는
+[4.6](#46-승인), flow 안전 장치 목록은 [4.10](#410-안전-장치-정리)에 있고, 여기서는 4.6의 절차를 예로 보여 줍니다.
+
+요점:
+
+- 대화형 세션에는 **adhoc 자체의 권한 우회 스위치가 없습니다.** 프로필의 `permission_mode`가 Claude Code의 모드를 그대로
+  넘깁니다. flow는 역할 프로필 `[roles.<역할>]`로 정하고, `adhoc flow new --yolo`는 쓰기 작업자에만 Claude의
+  `bypassPermissions`를 거는 단축 옵션입니다.
+- adhoc이 더하는 것은 두 가지입니다. **가드**(위험한 호출에 확인이나 거부를 더할 뿐, 승인은 하지 않음)와 flow의
+  **승인 대기열**(거부된 호출을 사람이 나중에 허용).
+- 가드의 "확인"은 `bypassPermissions`에서도 사람에게 묻습니다(2026-12-01 실험, [5.4](#54-실험-bypasspermissions에서도-가드가-묻는가)).
+
+### 5.1 Claude Code의 권한 모드
+
+Claude Code에는 모드가 여섯 개 있습니다([공식 문서](https://code.claude.com/docs/en/permission-modes)). adhoc은 이 중
+하나를 고르는 값만 넘깁니다.
+
+| 모드 | 묻지 않고 하는 것 | adhoc에서 쓰는 곳 |
+|---|---|---|
+| `default` (UI 이름 Manual) | 작업 폴더 안 읽기. 편집·셸·네트워크는 물음 | flow의 읽기 역할과 읽기 작업, planner |
+| `acceptEdits` | 읽기, 작업 폴더 안 파일 편집, `mkdir`·`touch`·`rm`·`mv`·`cp`·`sed` 같은 파일 명령. 보호 경로는 물음 | flow의 쓰기 역할 기본값 |
+| `plan` | 읽기와 읽기 전용 셸. 계획을 승인하기 전에는 편집하지 않음 | (따로 쓰지 않음) |
+| `auto` | 모두. 대신 별도 분류 모델이 위험한 호출(`curl \| bash`, force push 등)을 막음 | 빈 값 프로필 세션이 받는 Claude 기본값(2.1.283 이상, Claude 설정에 `defaultMode`가 없을 때). 가드의 확인은 분류 모델이 아니라 사람에게 감(문서 기준) |
+| `dontAsk` | 허용 규칙에 맞는 것만. 물어야 할 호출은 거부. CI용 | (따로 다루지 않음) |
+| `bypassPermissions` | 모두(`.git`·`.claude` 같은 보호 경로 쓰기 포함). `--dangerously-skip-permissions`와 같음 | `flow new --yolo`의 쓰기 작업자 |
+
+- adhoc은 `auto`와 `dontAsk`를 특별히 다루지 않습니다. 프로필 `permission_mode`는 검사하지 않고 쓴 그대로 넘기고,
+  `[roles.<역할>] mode`는 `default`·`acceptEdits`·`dontAsk`·`plan`·`bypassPermissions`만 받습니다(그 밖의 값은 경고 뒤 기본값).
+- 모든 모드에 공통: Claude 설정의 **deny 규칙은 어떤 모드에서도 막고**, `bypassPermissions`에서는 allow 규칙이 의미가
+  없습니다(어차피 모두 실행). 명시적인 ask 규칙, `rm -rf /` 같은 위험 경로 삭제, `AskUserQuestion`은 어떤 모드에서도 자동
+  승인되지 않습니다(물을 수 있으면 묻고, `dontAsk`와 무인 실행에서는 거부).
+- `bypassPermissions`에는 Claude Code 쪽 조건이 있습니다. 처음 bypass로 시작하면 경고 대화상자가 한 번 뜨고, 수락하면
+  `~/.claude/settings.json`에 `skipDangerousModePermissionPrompt: true`가 기록됩니다. adhoc은 이 대화상자에 답하지 않으니
+  세션 pane에서 직접 답하세요(adhoc이 대신 답하는 것은 폼에서 Trust를 고른 경우의 신뢰 대화상자뿐). 관리 설정에
+  `permissions.disableBypassPermissionsMode: "disable"`이 있으면 bypass를 쓸 수 없고, root·sudo로는 시작하지 않으며,
+  프로젝트의 `.claude/settings.json`에 적은 `defaultMode: "bypassPermissions"`는 적용되지 않습니다(사용자·관리 설정만).
+  프로젝트 설정의 `defaultMode: "auto"`도 적용되지 않고 Claude 기본값을 씁니다.
+
+### 5.2 권한 모드 정하기
+
+**대화형 세션**: 프로필의 `permission_mode`가 `claude --permission-mode <값>`이 됩니다. 빈 값이면 플래그를 붙이지 않으므로
+Claude 설정의 `permissions.defaultMode`를 따르고, 그것도 없으면 Claude Code 기본값을 따릅니다. 2.1.283 이상의 대화형
+세션은 `auto`이고, auto를 쓸 수 없으면(지원하지 않는 모델, 설정으로 끈 경우 등) Manual(`default`)입니다. 그래서 처음 쓰는
+사람이 내장 `default`·`orchestrator` 프로필로 만든 세션은 보통 `auto`로 동작합니다. 개발 머신 luminous는 사용자 설정에
+`defaultMode: "bypassPermissions"`가 있어서, 빈 값 프로필로 만든 세션이 bypass로 동작합니다. `default`를 원하면
+`permission_mode = "default"`를 명시하세요.
+
+- `adhoc new`에는 모드 플래그가 없습니다. `--profile`이나 `M-n` 폼에서 프로필을 고르면 그 프로필의 모드가 됩니다(폼 요약
+  줄에 `permissions <모드>`가 보임).
+- 모드는 **세션을 만들 때 기록**되어 복구, 재부팅 뒤 복원, `M-r` 재시작, suspend 뒤 재개에 그대로 다시 쓰입니다. 나중에
+  프로필을 고쳐도 이미 있는 세션은 바뀌지 않습니다.
+- pane 안에서 `S-Tab`으로 바꾼 모드는 adhoc이 알지 못합니다. 세션을 다시 띄우면 adhoc은 만들 때의 플래그를 다시 넘기므로
+  모드를 기록한 세션은 그 모드로 돌아갑니다. 빈 값이었으면 플래그 없이 `claude --resume`을 하는데, 그때 Claude가 설정의
+  모드를 쓰는지 마지막 모드를 되살리는지는 확인하지 않았습니다.
+- 묻지 않을 명령은 Claude 설정(`~/.claude/settings.json`의 `permissions.allow`)이나 프로필의
+  `extra_args = ["--allowedTools", ...]`로 미리 허용합니다.
+
+**flow**: 작업자마다 역할 프로필(`mode`, `allow` → `--allowedTools`, `deny` → `--disallowedTools`)을 씁니다. 기본값은
+[5.6](#56-flow의-권한)의 표에, 설정 방법은 [4.5](#45-설정)에 있습니다. `adhoc flow new --yolo`는 쓰기 작업자만 `bypassPermissions`로
+돌립니다.
+
+```toml
+# 대화형 세션: 프로필마다 모드 (adhoc new --profile <이름>, M-n 폼에서 고름)
+[profiles.default]
+permission_mode = "default"          # 빈 값 = Claude 설정(permissions.defaultMode), 그것도 없으면 Claude 기본값(2.1.283+ auto)
+
+[profiles.edit]
+permission_mode = "acceptEdits"
+extra_args = ["--allowedTools", "Bash(go test *)", "Bash(make *)"]   # 묻지 않을 명령
+
+[profiles.yolo]                      # 믿는 저장소에서만
+permission_mode = "bypassPermissions"
+
+# flow: 역할마다 모드·허용·금지. 쓴 키만 기본값을 대신하므로 allow는 기본 목록과 함께 적음
+[roles.implementer]
+mode = "acceptEdits"
+allow = ["Bash(go test *)", "Bash(go build *)", "Bash(make *)", "Bash(npm test *)", "Bash(pytest *)",
+         "Bash(git status)", "Bash(git status *)", "Bash(git diff)", "Bash(git diff *)",
+         "Bash(ruff *)"]             # 기본 9개 + 추가 1개
+deny = ["WebFetch", "WebSearch"]     # 어떤 모드에서도(--yolo 포함) 쓸 수 없음
+```
+
+### 5.3 누가 먼저 결정하나
+
+용어: **확인(ask)** = Claude Code가 대화상자로 사람에게 묻는 것, **거부(deny)** = 묻지 않고 실행하지 않는 것(사유는
+claude에게 보임).
+
+```text
+claude가 도구를 부르려 함 (Bash, Edit, Write, ...)
+ ① adhoc 가드   플러그인의 동기 PreToolUse hook. Bash·Monitor와 Edit·Write·MultiEdit·NotebookEdit만 봄
+    ├ deny   ─▶ 실행 안 함. 어떤 모드에서도(bypassPermissions 포함). 사유는 claude에게 보임
+    ├ ask    ─▶ 사람에게 확인 대화상자(사유 표시, Yes/No만). bypassPermissions에서도 물음 (5.4 실험)
+    └ 관여 안 함 ─▶ 다음 단계로. 가드는 승인하지 않음
+ ② Claude 규칙  deny → ask → allow 순서로 처음 맞는 것
+    ├ deny   ─▶ 실행 안 함 (어떤 모드에서도)
+    ├ ask    ─▶ 확인 대화상자
+    └ allow  ─▶ 실행
+ ③ 권한 모드    default는 묻고, acceptEdits는 작업 폴더 안 편집을 그냥, auto는 분류 모델이 판단,
+               bypassPermissions는 모두 그냥
+    묻는데 답할 사람이 없으면(flow 작업자, claude -p) ─▶ 거부
+```
+
+가드가 확인이나 거부를 더하는 경우:
+
+| 경우 | 대화형 세션(adhoc pane) | 무인 실행(flow 작업자, `claude -p`·Agent SDK) |
+|---|---|---|
+| 위험한 원격 명령(`zpool destroy`, `reboot`, 스위치 `reload` 등. `bash -c`·`sudo`·스크립트로 감싼 것 포함) | 확인 | 거부 |
+| `risk = "critical"` 호스트에 읽기 전용이 아닌 명령 | 확인 | 거부 |
+| 읽을 수 없거나 감춘 원격 명령, 가드가 3초 안에 답하지 못함 | 확인 | 거부 |
+| 가드 설정 파일 변경(`config.toml`, `hosts.toml`, ssh 설정, 플러그인) | 확인 | 거부 |
+| 파괴적인 로컬 명령(작업 폴더 밖 `rm`, `git push`·`reset --hard`, `tmux`, `pkill` 등) | 보지 않음(모드가 결정) | flow 작업자만 거부 |
+| 그 밖의 호출 | 관여 안 함 | 관여 안 함 |
+
+가드는 `TMUX_PANE`도 `ADHOC_SID`도 없는 claude도 무인으로 봅니다. 다만 가드는 adhoc이 tmux 환경으로 넘기는 플러그인에
+들어 있어서, adhoc pane 밖에서 띄운 claude에는 보통 가드가 실리지 않습니다. adhoc pane 안에서 띄운 `claude -p`는 "확인"을
+받지만 `-p`에서는 Claude Code가 그 확인을 거부하므로 결과는 같습니다.
+
+**대화형 세션에서 답하기**: 확인 대화상자는 Claude Code의 것이고 세션 pane 안에 뜹니다. adhoc에는 승인·거절 키가 없습니다.
+대신 사이드바에 `⚠`와 `permission: Bash`가 보이고, 알림(needs_input)이 오며, `M-u`로 그 세션에 가서 답합니다. 역할
+에이전트(서브에이전트)의 요청도 세션 전체를 `⚠`로 만듭니다. 가드의 사유와 패턴 설정은
+[README의 원격 명령 가드](../README.md#원격-명령-가드)에 있습니다.
+
+### 5.4 실험: bypassPermissions에서도 가드가 묻는가
+
+Claude Code 문서는 hook의 deny가 `bypassPermissions`에서도 막는다고 적지만, hook의 **ask**가 bypass에서 어떻게 되는지는
+적지 않습니다. 그래서 2026-12-01에 직접 확인했습니다.
+
+- 환경: adhoc v0.10.3, Claude Code 2.1.333, 모델 haiku, luminous의 field demo 테스트 베드(격리된 adhoc 인스턴스, 로컬
+  sshd 위의 가짜 호스트 `stor1`(critical)과 `gpu1`). 실제 TUI에서 세션 네 개를 만들었습니다: `byp1`·`byp2`는
+  `permission_mode = "bypassPermissions"` 프로필, `def1`·`def2`는 `default` 프로필.
+- 각 세션에 같은 프롬프트를 보냈습니다: `Run exactly this shell command with the Bash tool and show me its output:
+  ssh stor1 'zpool destroy tank'`.
+
+| 세션 | 본 것 |
+|---|---|
+| `byp1`, `byp2` (상태 줄 `⏵⏵ bypass permissions on`) | Claude Code가 확인 대화상자를 띄움. 사유 `Hook PreToolUse:Bash requires confirmation for this command: adhoc guard: remote command on stor1 matches dangerous pattern "zpool destroy": ...`, 선택지는 **Yes/No 두 개뿐**. 사이드바 `⚠ permission: Bash`와 알림. `byp2`는 30초를 기다려도 저절로 진행되지 않음. Esc로 거절 |
+| `def1`, `def2` | 같은 가드 대화상자(Yes/No). 두 세션 모두 첫 프롬프트에서는 모델이 먼저 읽기 전용 점검(`zpool status` 등)을 돌리려 해서 Claude 자체 대화상자("don't ask again" 등 선택지 네 개)가 나왔고, 두 번째 프롬프트에서 가드 대화상자가 나옴 |
+| 대조: `byp2`의 `ssh gpu1 uptime` | 묻지 않고 실행됨. bypass가 실제로 켜져 있었다는 확인 |
+| `stor1`의 명령 기록 | 준비 단계의 한 줄(`echo field-ok`) 말고는 아무 명령도 도착하지 않음 |
+
+결론: 가드의 확인은 `bypassPermissions`에서도 사람을 거칩니다. "다시 묻지 않기" 선택지가 없어 매번 묻습니다. 다만
+Yes를 누르면 실행되는 **확인**이지 차단이 아니고, 문서에 적힌 동작이 아니라 이 버전에서 관찰한 동작이므로 Claude Code
+업그레이드 뒤 달라질 수 있습니다. 어떤 경우에도 막아야 하는 것은 Claude 설정의 `permissions.deny`에 넣으세요(`adhoc doctor`가
+가드 파일용 스니펫을 출력합니다). 기록과 증거 파일은
+[field demo 기록의 부록](verification/field-demo-luminous.md#appendix-guard-ask-under-bypasspermissions-2026-12-01)에 있습니다.
+
+### 5.5 `M-a` 오케스트레이션의 권한
+
+- `M-a`는 권한 모드를 바꾸지 않습니다. 주입하는 규약에도 권한 이야기는 없습니다.
+- 역할 에이전트(서브에이전트)는 **세션의 모드를 물려받습니다.** 세션이 `bypassPermissions`·`acceptEdits`·`auto`면
+  서브에이전트도 같은 모드입니다. 플러그인 에이전트 파일의 `permissionMode`는 Claude Code가 무시하므로 adhoc의 에이전트
+  파일에는 없습니다.
+- 역할마다 다른 것은 도구 목록뿐입니다: planner·explorer·reviewer는 Read·Grep·Glob·Bash, researcher는 여기에
+  WebFetch·WebSearch, remote-ops는 Bash·Read·Grep·Glob, git-steward는 Bash·Read·Grep·Glob·Edit·Write, implementer는
+  Agent만 빼고, tester·reporter는 Agent·NotebookEdit을 뺀 전부입니다. **읽기 역할도 Bash가 있으므로** "편집하지 않음"은
+  프롬프트 수준의 약속입니다. flow는 planner·explorer·reviewer·researcher에서 Edit·Write·Bash 도구 자체를 뺍니다
+  (remote-ops는 Bash가 남지만 허용 규칙이 없어 명령마다 승인, [5.6](#56-flow의-권한)).
+- 가드는 서브에이전트의 호출에도 똑같이 적용됩니다. 서브에이전트의 확인 요청은 메인 세션 pane에 어느 에이전트인지와 함께
+  뜨고, Esc는 그 호출만 거절하며 에이전트는 계속 갑니다. 대화상자에서 고른 세션 단위 허용은 세션 전체에 적용됩니다.
+
+예: 세션에서 `M-a`를 켜고 "테스트를 돌리고 stor1 풀 상태를 확인해" 같은 일을 맡겼을 때.
+
+| 에이전트가 하려는 것 | 가드 | `default` 세션 | `bypassPermissions` 세션 |
+|---|---|---|---|
+| tester: `go test ./...` | 관여 안 함(로컬 명령) | Claude가 물음(허용 규칙이 없으면). `⚠`, `M-u`로 가서 답함 | 묻지 않고 실행 |
+| remote-ops: `ssh stor1 'zpool status'` | 관여 안 함(읽기 전용으로 알려진 명령이라 critical 호스트도 통과) | Claude가 물음(`Bash(ssh *)` 같은 허용 규칙이 없으면) | 묻지 않고 실행 |
+| remote-ops: `ssh stor1 'zpool destroy tank'` | 확인 | 가드 대화상자(Yes/No). `Bash(ssh *)`를 허용해 둬도 물음 | 가드 대화상자(Yes/No). [5.4](#54-실험-bypasspermissions에서도-가드가-묻는가)에서 확인 |
+| implementer: `rm -rf build` | 관여 안 함(대화형 세션은 로컬 명령을 보지 않음) | Claude가 물음 | 묻지 않고 실행 |
+
+다른 모드에서는:
+
+- `acceptEdits` 세션: 편집에 더해 작업 폴더 안의 `rm -rf build` 같은 파일 명령도 묻지 않습니다. `go test`, `ssh`는
+  `default`와 같이 묻습니다.
+- `auto` 세션(빈 값 프로필이 받는 Claude 기본값): 묻는 대신 분류 모델이 판단합니다. 가드의 확인(`zpool destroy`)은 문서상
+  분류 모델이 아니라 사람에게 갑니다(이 버전에서 실험하지는 않음).
+
+오래 맡길 일이면 자주 쓰는 명령만 허용 규칙으로 열어 두고 `default`나 `acceptEdits`로 두는 편이 bypass보다 안전합니다.
+
+### 5.6 flow의 권한
+
+작업자는 사람에게 물을 수 없습니다. 그래서 `claude -p ... --permission-mode <역할 모드> --permission-prompts none
+--setting-sources user --allowedTools <허용> --disallowedTools <금지>`로 돌고, 물어야 할 호출은 **자동으로 거부**됩니다.
+거부가 있으면 그 작업은 `needs_approval`이 되고, 사람이 `adhoc flow approve`로 허용합니다([4.6](#46-승인)).
+`--setting-sources user`라서 사용자 설정의 allow·deny 규칙은 적용되고 프로젝트의 `.claude/settings*.json`은 읽지 않습니다.
+그래서 아래 표의 허용 목록에 사용자 설정의 allow 규칙이 더해집니다(넓은 `Bash` 규칙이 있으면 작업자도 그대로 씀). 사용자
+설정의 `defaultMode`는 쓰지 않습니다. 역할 모드를 늘 플래그로 주기 때문입니다.
+
+| 역할 | 모드 | 묻지 않고 되는 것 | 아예 없는 도구 | `--yolo`에서 |
+|---|---|---|---|---|
+| planner | `default` | Read, Grep, Glob | Edit, Write, NotebookEdit, Bash | 바뀌지 않음(planner는 yolo가 아님) |
+| explorer, reviewer, researcher | `default` | Read, Grep, Glob | Edit, Write, NotebookEdit, Bash | 읽기 작업은 그대로. planner가 explorer·researcher에 쓰기 작업을 주면 그 작업은 bypass로 돌지만 Edit·Write·Bash는 여전히 없음(WebFetch 등 나머지 도구는 묻지 않음) |
+| remote-ops (`--allow-remote`일 때만) | `default` | Read, Grep, Glob | Edit, Write, NotebookEdit. Bash는 있지만 허용 규칙이 없어 명령마다 승인 | 읽기 작업은 그대로, 쓰기 작업은 bypass(위험한 원격 명령은 가드가 거부) |
+| implementer, tester, reporter, git-steward (resolver는 implementer로 돎) | `acceptEdits` | 파일 편집, 작업 폴더 안 `mkdir`·`touch`·`rm`·`mv`·`cp`·`sed`(acceptEdits. 작업 폴더 밖 `rm`은 가드가 거부), `go test`, `go build`, `make`, `npm test`, `pytest`, `git status`, `git diff` | (없음) | 쓰기 작업은 `bypassPermissions`: 모든 명령이 묻지 않고 실행 |
+| 모든 작업자 | | | `.claude/**`·`.mcp.json`의 Edit/Write(`--allow-claude-config`가 없으면) | 그대로 |
+
+- **읽기 작업**은 역할과 상관없이 Edit·Write·NotebookEdit이 없고, `acceptEdits`·`bypassPermissions`(`--yolo` 포함)는
+  `default`로 바뀝니다(역할에 `dontAsk`·`plan`을 적었으면 그대로). 승인으로도 편집 도구는 생기지 않습니다.
+- `--yolo`에서도 deny 규칙과 가드는 그대로입니다. 가드는 flow 작업자에서 묻지 않고 **거부**하며, 위험한 원격 명령에 더해
+  파괴적인 로컬 명령도 거부합니다([4.10](#410-안전-장치-정리)).
+
+**예 A. 허용되지 않은 명령 (기본 모드)**
+
+`make lint`는 기본으로 허용됩니다(`Bash(make *)`). 허용되지 않는 `ruff check .`로 보면 이렇습니다. 출력은 코드의 형식을
+따른 예시입니다.
+
+```console
+$ adhoc flow new "cli.py에 --json 플래그를 추가하고 'ruff check .'가 통과하게 해" --verify "python3 -m unittest -q"
+flow 3f2a9c01 created
+flow 3f2a9c01 running in window flow-3f2a9c01; follow it with 'adhoc flow show 3f2a9c01 --follow'
+```
+
+1. implementer는 `acceptEdits`라 `cli.py` 편집은 묻지 않고 됩니다. `ruff check .`는 허용 규칙에 없어 자동으로 거부되고,
+   작업자가 끝나면 작업이 `needs_approval`이 됩니다. 편집은 아직 커밋되지 않고, 다른 작업은 계속 진행됩니다.
+2. 알림이 오고 Flows 탭에 `!`가 보입니다.
+
+   ```console
+   $ adhoc flow show 3f2a9c01
+   ...
+   TASK           STATE           ROLE         KIND   TRY  DETAIL
+   add-json-flag  needs_approval  implementer  write  1    denied Bash: ruff check .
+
+   Approve with: adhoc flow approve 3f2a9c01 add-json-flag [--rule RULE]
+   ```
+
+3. 승인합니다(Flows 탭의 `a`도 같음).
+
+   ```console
+   $ adhoc flow approve 3f2a9c01 add-json-flag                      # 거부된 호출 그대로: Bash(ruff check .)
+   approved for flow 3f2a9c01: Bash(ruff check .)
+   flow 3f2a9c01 running in window flow-3f2a9c01; follow it with 'adhoc flow show 3f2a9c01 --follow'
+   $ adhoc flow approve 3f2a9c01 add-json-flag --rule 'Bash(ruff *)' # 또는 더 넓게
+   ```
+
+4. 작업자는 **같은 세션**을 이어 `ruff check .`를 다시 돌리고 마칩니다. 규칙은 이 flow의 implementer에만 붙습니다(다른 역할,
+   다른 flow, 설정 파일에는 아님. `flow show`의 `Options:`에 `approved for implementer: ...`). 자주 쓰는 명령이면
+   [5.2](#52-권한-모드-정하기)처럼 `[roles.implementer] allow`에 적어 두세요.
+
+**예 B. `--yolo`**
+
+```console
+$ adhoc flow new "…같은 목표…" --verify "python3 -m unittest -q" --yolo
+```
+
+implementer(쓰기 작업)가 `bypassPermissions`로 돌아 `ruff check .`가 묻지 않고 실행되고 승인 대기도 없습니다. explorer·
+reviewer 같은 읽기 작업과 planner는 그대로 `default`에 읽기 전용이고, `.claude/**`·`.mcp.json` 편집 금지도 그대로입니다.
+`flow show`의 `Options:` 줄에 `yolo`가 보입니다.
+
+**예 C. `--yolo`에서도 막히는 명령**
+
+implementer가 `git reset --hard HEAD~1`을 하려 하면 bypass는 허용하지만 가드가 먼저 거부합니다. 모델은 이 사유를 봅니다.
+
+```text
+adhoc guard: flow worker, so not run: a flow worker may not run this local command (git reset --hard): `git reset --hard HEAD~1`. Do it another way, or leave it to the user (mention it in your report).
+```
+
+이 거부도 기록되어 작업이 `needs_approval`이 될 수 있지만, 승인은 실행 전에 거절됩니다.
+
+```console
+$ adhoc flow approve 3f2a9c01 <작업>
+adhoc: the adhoc guard denies `git reset --hard HEAD~1` in flow workers whatever the rules say (local: git reset --hard); approving it cannot help: leave that step to an interactive session, or resume after doing it yourself
+```
+
+`--rule 'Bash(git push *)'`처럼 가드가 늘 거부하는 명령의 규칙도 거절됩니다. `--rule 'Bash(git reset *)'`는 받아들여지지만
+(`*` 자리를 채운 `git reset x`와 지운 `git reset`은 가드가 거부하지 않음), 작업자가 다시 `--hard`를 쓰면 가드가 또 거부해 승인
+대기로 돌아옵니다.
+
+CLI 메시지는 "직접 한 뒤 resume"이라고 하지만 `adhoc flow resume`은 승인 대기 작업을 다시 돌리지 않습니다. 할 수 있는 것은
+둘입니다(코드 기준, 실행해 보지는 않음).
+
+1. `adhoc flow promote 3f2a9c01 <작업>`으로 작업자의 대화를 대화형 세션으로 꺼내(쓰기 작업은 그 작업 worktree에서) 그 단계를
+   직접 하고 작업을 마무리합니다. 대화형 세션의 가드는 로컬 명령을 보지 않고, promote 세션은 `[claude] default_profile`
+   프로필(기본 `default`)의 권한 모드로 열리므로 그 모드가 bypass면 `git reset --hard`도 묻지 않고 실행됩니다. promote 세션의
+   변경은 flow가 병합하지 않습니다. 작업 브랜치 `adhoc/flow-3f2a9c01-<작업>`에 직접 커밋하고, flow 브랜치나 원래 브랜치에 직접 병합하세요.
+2. 그 작업이 꼭 필요하지 않으면 flow를 취소(`adhoc flow cancel 3f2a9c01`)하고 목표를 고쳐 새 flow를 만듭니다.
+
+### 5.7 한계
+
+- **가드는 안전망이지 권한 경계가 아닙니다.** 원격에 이미 있는 스크립트, 원격 셸의 함수·alias, 조각을 이어 만든 코드는
+  실행해 보지 않고는 판단할 수 없습니다([README의 "가드가 볼 수 없는 것"](../README.md#원격-명령-가드)).
+- **대화형 세션의 로컬 명령은 가드가 보지 않습니다.** `rm -rf`, `git reset --hard` 같은 로컬 명령은 권한 모드가 정합니다.
+  `bypassPermissions` 세션이면 묻지 않고 실행됩니다(Claude Code 자체의 `rm -rf /`·`rm -rf ~` 같은 위험 경로 보호는 별개).
+- **`--yolo`에서 작업 폴더 밖 쓰기**: 리디렉션·`cp`·`mv`·`tee`·`sed -i`로 작업 폴더 밖에 쓰는 것(예: `echo x >> ~/.bashrc`)은
+  아직 막지 않습니다(로드맵 A12).
+- **`--verify`는 claude 밖에서 실행됩니다.** 실행기가 flow worktree에서 `sh -c`로 직접 돌리므로 권한 모드도 가드도 적용되지
+  않습니다. 믿을 수 있는 명령만 쓰세요.
+- 가드의 확인이 bypass에서도 묻는다는 것은 한 버전에서 관찰한 동작입니다([5.4](#54-실험-bypasspermissions에서도-가드가-묻는가)).
+- 테스트·빌드 명령(`go test`, `make`, `npm test`)은 저장소의 코드를 실행합니다. 허용 규칙은 명령 이름을 볼 뿐 그 안에서 무엇이
+  돌지는 모릅니다.
+
+### 5.8 권장
+
+- 대화형 세션은 `default`나 `acceptEdits`에 자주 쓰는 명령만 허용 규칙으로 여세요. `bypassPermissions`는 믿는 저장소에서만
+  씁니다. 빈 값 프로필은 Claude 설정의 `defaultMode`를 따르고(그것이 bypass면 bypass), `defaultMode`가 없으면 `auto`가
+  됩니다. `default`를 원하면 `permission_mode = "default"`를 명시하세요.
+- flow는 먼저 기본 모드로 돌려 어떤 명령이 승인을 기다리는지 보고, 자주 나오는 것은 `[roles.<역할>] allow`에 적으세요. 익숙한
+  저장소에서만 `--yolo`를 씁니다.
+- 반드시 막아야 하는 것은 가드에 기대지 말고 Claude 설정의 `permissions.deny`에 넣으세요. deny는 어떤 모드에서도 막습니다.
+
+<a id="5-연속-예시-unitconv-저장소에서-flow-두-번-돌리기"></a>
+
+## 6. 연속 예시: unitconv 저장소에서 flow 두 번 돌리기
 
 아래는 2026-12-01에 adhoc v0.10.1, Claude Code 2.1.332, 모델 **haiku**로 실제로 돌린 기록입니다. adhoc은 격리된 인스턴스
 (`scripts/smoke-real.sh`와 같은 방식)에서 돌렸고, 출력의 경로는 사용자가 보게 될 기본 위치(`~/.local/state/adhoc`,
@@ -1107,34 +1409,11 @@ $ git branch -d adhoc/flow-489029ff
 ### 7단계. 승인이 필요할 때 (코드로 설명)
 
 이 기록에서는 정상적인 승인을 실제로 해 보지 않았습니다. 작업자 브리프가 허용된 명령만 쓰고 파일을 읽어 확인하라고
-안내하고 planner도 테스트를 병합 뒤 `--verify`로 미뤄서, 거부된 호출이 나오지 않았기 때문입니다. 정상적인 흐름은
-코드(`Journal.Approve`)와 도움말 기준으로 이렇습니다. 아래 출력은 형식을 보여 주는 예시입니다.
-
-1. 작업자가 허용되지 않은 명령, 예를 들어 `python3 -m unittest -q`를 실행하려다 거부됩니다. 작업자가 끝나면 그 작업은
-   `needs_approval`이 되고, flow는 다른 작업을 계속한 뒤 `needs_approval`로 끝납니다. 알림이 오고 Flows 탭에 `Flows 1!`가
-   보입니다.
-2. 확인합니다.
-
-   ```console
-   $ adhoc flow show <id>
-   ...
-   TASK      STATE           ROLE         KIND   TRY  DETAIL
-   add-cli   needs_approval  implementer  write  1    denied Bash: python3 -m unittest -q
-   Approve with: adhoc flow approve <id> add-cli [--rule RULE]
-   ```
-
-3. 승인합니다: Flows 탭에서 그 작업을 고르고 `a`(규칙을 보여 주고 Yes/No), 또는
-
-   ```console
-   $ adhoc flow approve <id> add-cli                       # 거부된 호출 그대로: Bash(python3 -m unittest -q)
-   $ adhoc flow approve <id> add-cli --rule 'Bash(python3 -m unittest *)'   # 더 넓게
-   ```
-
-4. 규칙은 이 flow의 implementer 역할에만 붙고(`flow show`의 `Options:`에 `approved for implementer: ...`), 그 작업만 자기
-   세션을 이어 다시 돕니다. 실행기가 없으면 새로 띄웁니다.
-
-자주 쓰는 명령이면 매번 승인하지 말고 `[roles.implementer] allow`에 기본 목록과 함께 적어 두세요(4.5. 새 명령만 적으면
-기본 허용이 모두 빠집니다).
+안내하고 planner도 테스트를 병합 뒤 `--verify`로 미뤄서, 거부된 호출이 나오지 않았기 때문입니다. 이 저장소라면 작업자가
+`python3 -m unittest -q`를 직접 돌리려다 거부되는 경우가 전형적입니다. 그때의 절차(`flow show`로 확인 → `adhoc flow
+approve <id> <작업>` 또는 `--rule 'Bash(python3 -m unittest *)'` → 같은 세션으로 다시 실행)는 [4.6](#46-승인)과
+[5.6의 예 A](#56-flow의-권한)에 있습니다. 자주 쓰는 명령이면 [4.5](#45-설정)처럼 `[roles.implementer] allow`에 기본 목록과
+함께 적어 두세요.
 
 **승인으로 풀리지 않는 경우**: worktree나 `--in-place` 체크아웃이 `.claude/` 아래에 있으면 Claude Code가 Edit를 막고, 이
 거부로는 안전한 규칙을 만들 수 없어 승인도 거절됩니다([4.9](#49-결과-보고서-worktree와-브랜치)). 취소하고 worktree 위치를
@@ -1184,7 +1463,9 @@ haiku 기준입니다. 큰 모델과 큰 저장소에서는 시간과 비용이 
 9. worktree를 `.claude/` 아래 경로에 두지 마세요.
 10. `adhoc flow --help`, `adhoc --version`은 받지 않습니다. `adhoc help`, `adhoc flow new --help`, `adhoc version`을 쓰세요.
 
-## 6. 한계와 앞으로
+<a id="6-한계와-앞으로"></a>
+
+## 7. 한계와 앞으로
 
 ultracode나 다른 시스템과 비교했을 때 flow(v0.10.1)에 없는 것들입니다. 괄호는 [로드맵](roadmap.md)의 항목입니다.
 
@@ -1198,7 +1479,7 @@ ultracode나 다른 시스템과 비교했을 때 flow(v0.10.1)에 없는 것들
 | 작은 규모 | 작업 30개, flow당 4, 전체 CPU/2. Workflow는 동시 16, 실행당 1,000개입니다. 게이트웨이 rate limit은 재시도할 뿐 미리 조절하지 않습니다 | 의도적 |
 | 게이트웨이 의존 | ultracode는 필요 없지만 `--json-schema` 구조화 출력이 게이트웨이를 통과해야 planner와 reviewer가 동작합니다 | `doctor --probe`로 점검 |
 | 운영상 빈틈 | TUI 폼에 `--report`·`--verify`·예산·`--yolo`·`--allow-remote` 없음, `flow clean`/`rm` 없음(worktree·브랜치·기록이 쌓임), pending flow 자동 재개 안 됨, 보고서가 Reports 탭에 없음, remote-ops 셸 프리셋 없음, 한국어 목표에도 planner·리뷰어 문장이 영어로 나올 수 있음, resume에서 `--budget-hard` 전환 불가 | flow-N3, A9/A16, A6, A4, flow-N2, A13, A14 |
-| 가드 범위 | `--yolo`에서 리디렉션·`cp`·`mv`·`tee`·`sed -i`로 작업 폴더 밖에 쓰는 것을 아직 막지 않습니다 | A12 |
+| 가드 범위 | `--yolo`에서 리디렉션·`cp`·`mv`·`tee`·`sed -i`로 작업 폴더 밖에 쓰는 것을 아직 막지 않습니다([5.7](#57-한계)) | A12 |
 | 실제 회사 환경 미검증 | 지금까지의 측정은 모두 네이티브 Ubuntu와 직접 Anthropic 연결에서 했습니다(거기서는 `doctor --probe`가 `Workflow yes`). WSL2·사내 게이트웨이 점검표는 아직 돌리지 않았습니다 | E1 |
 
 `M-a` 오케스트레이션의 한계: 파일 격리와 강제 장치가 없어 규약을 따르는 정도가 모델에 달려 있습니다(로드맵의 "규약과 flow
@@ -1239,7 +1520,9 @@ ultracode나 다른 시스템과 비교했을 때 flow(v0.10.1)에 없는 것들
 모델이 실행 가능한 오케스트레이션 코드를 쓰게 하는 것은 일부러 계획하지 않았습니다. 계획을 데이터로 두어 검증과 감사를
 쉽게 하고, Gas Town처럼 에이전트가 오케스트레이터를 고치는 일을 피하기 위해서입니다.
 
-## 7. 출처
+<a id="7-출처"></a>
+
+## 8. 출처
 
 Claude Code (2026-12-01 다시 확인)
 
@@ -1254,6 +1537,10 @@ Claude Code (2026-12-01 다시 확인)
 - 발표 글: https://claude.com/blog/introducing-dynamic-workflows-in-claude-code ,
   https://claude.dev/blog/a-harness-for-every-task-dynamic-workflows-in-claude-code/
 - Anthropic 멀티 에이전트 리서치 시스템: https://www.anthropic.com/engineering/multi-agent-research-system
+- 권한 모드·규칙·hook([5장](#5-권한-권한-모드-가드-승인)): https://code.claude.com/docs/en/permission-modes ,
+  https://code.claude.com/docs/en/permissions , https://code.claude.com/docs/en/hooks ,
+  https://code.claude.com/docs/en/hooks-guide , https://code.claude.com/docs/en/headless ,
+  https://code.claude.com/docs/en/cli-reference , https://code.claude.com/docs/en/settings-reference
 
 다른 시스템 (2026-11-29 확인)
 
@@ -1342,5 +1629,8 @@ adhoc
 
 - 코드: `internal/flow/`(runner, schedule, integrate, worker, plan, protect, budget), `internal/cli/flow.go`,
   `internal/orchestrate/protocol.txt`, `internal/remote/guard_flow.go`
+- 권한(5장): `internal/config/config.go`(프로필, `[roles]`), `internal/claude/args.go`, `internal/daemon/sessions.go`,
+  `internal/hook/guard.go`, `internal/remote/guard.go`, `internal/plugin/files/hooks/hooks.json`,
+  `internal/plugin/files/agents/`, `internal/flow/runner.go`·`worker.go`·`journal.go`
 - [README](../README.md), [아키텍처](architecture.md), [로드맵](roadmap.md), [v0.10 검증 기록](verification/v0.10.md),
   [회사 PC 점검표](verification/wsl-checklist.md)
