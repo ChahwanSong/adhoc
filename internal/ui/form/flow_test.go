@@ -159,3 +159,32 @@ func TestFlowActionForm(t *testing.T) {
 		t.Error("a key does not close the error")
 	}
 }
+
+// TestFlowActionKeepsButtons: a body taller than the popup is cut with a
+// "…" line, so Yes/No and the key hints stay visible (field demo flow I2:
+// a 4-line goal pushed them out of the popup).
+func TestFlowActionKeepsButtons(t *testing.T) {
+	long := strings.Repeat("goal words that wrap ", 20)
+	a := FlowAction{Title: "Approve task t1 of flow f1", Confirm: true,
+		Lines: []string{"Flow f1: " + long, "", "Task t1 (implementer) was denied:", "  Bash: chmod +x scripts/hello.sh",
+			"", "Approving allows, for every implementer worker of this flow:", "  Bash(chmod +x scripts/hello.sh)",
+			"", "The task then resumes its own session. The guard hook still denies destructive and remote commands."},
+		Run: func() (string, error) { return "ok", nil }}
+	// 16 rows: the form inside the 76x18 popup's border; the rule being
+	// approved stays when blank lines can go (field demo flow N2).
+	for _, h := range []int{18, 16} {
+		m := newFlowAction(a)
+		feed(m, tea.WindowSizeMsg{Width: 74, Height: h})
+		v := stripANSI(m.View().Content)
+		lines := strings.Split(strings.TrimRight(v, "\n"), "\n")
+		if len(lines) > h {
+			t.Errorf("view is %d lines in a %d-row popup:\n%s", len(lines), h, v)
+		}
+		for _, want := range []string{"Yes", "No", "y yes", "…", "Bash: chmod +x scripts/hello.sh", "Bash(chmod +x scripts/hello.sh)",
+			"for every implementer worker"} {
+			if !strings.Contains(v, want) {
+				t.Errorf("%d rows: view lacks %q:\n%s", h, want, v)
+			}
+		}
+	}
+}

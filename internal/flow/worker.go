@@ -1111,12 +1111,16 @@ func plannerPrompt(goal string, o Options, perms string) string {
 	if !o.AllowRemote {
 		b.WriteString("- remote-ops tasks will be skipped in this flow (remote work is not allowed); avoid them.\n")
 	}
-	b.WriteString("- Put assumptions and anything the integrator should know in notes.\n")
+	b.WriteString("- Put assumptions, and any part of the goal the plan does not cover, in notes: the user reads them in the flow's summary. " +
+		"There is no integrator or later human step that finishes the work for the workers.\n")
 	if perms != "" {
 		b.WriteString("\nWorker permissions. Workers run unattended: a tool call outside these permissions is denied, and the task then stops until a human approves it.\n")
 		b.WriteString(perms)
 		b.WriteString("Fit every brief and acceptance criterion to these permissions: do not ask a worker to run commands it may not run (running a script or a program, " +
 			"changing file modes, installing packages, ad-hoc checks) or to prove its work by executing it, unless the goal cannot be reached otherwise.\n")
+		b.WriteString("But when the goal itself explicitly requires such a step (for example \"chmod +x\" or running a given command), keep that step in the brief and " +
+			"the acceptance criteria of the task that needs it: the denied call then waits for a human approval, which is how the goal gets done. " +
+			"Never tell a worker to skip a step the goal requires, or that someone else will do it.\n")
 	}
 	return b.String()
 }

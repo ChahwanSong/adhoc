@@ -44,6 +44,10 @@ type Model struct {
 	width  int
 	done   bool
 	result string
+	// fresh: the input still holds Options.Value untouched; typing a
+	// character replaces it instead of appending (field demo remote I5:
+	// "df -h /" then typing "reboot" ran "df -h /reboot").
+	fresh bool
 }
 
 // New returns the prompt model.
@@ -63,7 +67,7 @@ func New(o Options) *Model {
 	in.SetStyles(ts)
 	in.Focus()
 	in.SetWidth(60)
-	return &Model{o: o, in: in, width: 80}
+	return &Model{o: o, in: in, width: 80, fresh: o.Value != ""}
 }
 
 // Result is the entered command after the program quit.
@@ -90,6 +94,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.done = true
 			return m, tea.Quit
 		}
+		if m.fresh {
+			m.fresh = false
+			if msg.Text != "" && msg.Mod&^tea.ModShift == 0 {
+				m.in.SetValue("") // a typed character starts a new command
+			}
+		}
 	}
 	var cmd tea.Cmd
 	m.in, cmd = m.in.Update(msg)
@@ -111,8 +121,12 @@ func (m *Model) View() tea.View {
 	if m.o.Note != "" {
 		lines = append(lines, warn.Render(truncate(Clean(m.o.Note), w)))
 	}
+	keys := key.Render("enter") + muted.Render(" run · ")
+	if m.fresh {
+		keys = key.Render("enter") + muted.Render(" run again · typing replaces it · ") + key.Render("←→") + muted.Render(" edit · ")
+	}
 	lines = append(lines, "", s.Foreground(th.Accent).Bold(true).Render("$ ")+m.in.View(), "",
-		key.Render("enter")+muted.Render(" run · ")+key.Render("esc")+
+		keys+key.Render("esc")+
 			muted.Render(" cancel · dangerous commands ask first · ssh never asks for passwords · 30s limit"))
 	v := tea.NewView("\n " + strings.Join(lines, "\n ") + "\n")
 	if c := m.in.Cursor(); c != nil {

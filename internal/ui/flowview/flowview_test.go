@@ -111,6 +111,26 @@ func TestFlowViewLive(t *testing.T) {
 	}
 }
 
+// TestFlowViewInterrupted: an interrupted task (stopped with its flow)
+// is drawn stopped, not with a spinner, and is selected first (field
+// demo flow N4).
+func TestFlowViewInterrupted(t *testing.T) {
+	src := &fakeSource{flow: Flow{ID: "f1", State: "budget_exhausted", Total: 2, Tasks: []Task{
+		{ID: "scan", Role: "explorer", State: "done"},
+		{ID: "edit", Role: "implementer", State: "interrupted"},
+	}}}
+	m := New(src.source(), "", theme.ByName(""))
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 12})
+	step(m, m.Init()())
+	text := plain(m.View().Content)
+	if m.sel != "edit" || !strings.Contains(text, "■ edit") || !strings.Contains(text, "interrupted") {
+		t.Errorf("selection %q:\n%s", m.sel, text)
+	}
+	if strings.ContainsAny(text, "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏") || strings.Contains(text, "running") {
+		t.Errorf("a stopped task drawn running:\n%s", text)
+	}
+}
+
 // TestFlowViewStartsOnTask: --task selects that task; a load error is
 // shown without losing the last state.
 func TestFlowViewStartsOnTask(t *testing.T) {

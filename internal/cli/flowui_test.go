@@ -70,11 +70,29 @@ func TestFormFlowActions(t *testing.T) {
 	if act.Confirm {
 		t.Error("promote asks")
 	}
-	if msg, err := act.Run(); err != nil || !strings.Contains(msg, "continues task ok") || !strings.Contains(msg, "note: flow fx") {
+	if msg, err = act.Run(); err != nil || !strings.Contains(msg, "continues task ok") || !strings.Contains(msg, "note: flow fx") {
 		t.Errorf("promote: %q, %v", msg, err)
 	}
-	if calls := ta.d.taken(); len(calls) != 1 || !strings.Contains(calls[0], `"resume":"`+sid+`"`) {
+	if calls := ta.d.taken(); len(calls) != 1 || !strings.Contains(calls[0], `"resume":"`+sid+`"`) || strings.Contains(calls[0], `"trust"`) {
 		t.Errorf("promote calls = %q", calls)
+	}
+	if !strings.Contains(msg, "claude asks whether to trust") {
+		t.Errorf("untrusted promote message: %q", msg)
+	}
+	// The flow's folder is trusted: the promoted session in the task's
+	// worktree is trusted like it (field demo flow I9).
+	if err := os.MkdirAll(filepath.Dir(p.ClaudeJSON), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.ClaudeJSON, []byte(`{"projects":{"`+work+`":{"hasTrustDialogAccepted":true}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	act, _ = ta.flowAction(p, j, "promote", "fx", "ok")
+	if msg, err := act.Run(); err != nil || strings.Contains(msg, "trust") {
+		t.Errorf("trusted promote: %q, %v", msg, err)
+	}
+	if calls := ta.d.taken(); len(calls) != 1 || !strings.Contains(calls[0], `"trust":true`) {
+		t.Errorf("trusted promote calls = %q", calls)
 	}
 
 	act, _ = ta.flowAction(p, j, "cancel", "fx", "")
@@ -97,6 +115,22 @@ func TestFormFlowActions(t *testing.T) {
 	}
 	if code := ta.exec("form", "flow", "approve"); code != 2 {
 		t.Errorf("form flow without an id: exit %d", code)
+	}
+}
+
+// TestLiveFlowInterrupted: the live view (flow show --follow, Enter on
+// the Flows tab) shows a task stored running as interrupted once no
+// runner holds its flow, and as running while one does (field demo flow
+// N4: it kept "running" and a spinner after a cancel or the budget).
+func TestLiveFlowInterrupted(t *testing.T) {
+	v := flowView{flowRow: flowRow{ID: "f1", State: flow.FlowBudgetExhausted},
+		Tasks: []flowTaskView{{ID: "a", State: flow.TaskRunning}, {ID: "b", State: flow.TaskDone}}}
+	if got := liveFlow(v).Tasks; got[0].State != flow.TaskInterrupted || got[1].State != flow.TaskDone {
+		t.Errorf("no runner: %+v", got)
+	}
+	v.Running = true
+	if got := liveFlow(v).Tasks; got[0].State != flow.TaskRunning {
+		t.Errorf("runner active: %+v", got)
 	}
 }
 

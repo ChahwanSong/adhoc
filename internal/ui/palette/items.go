@@ -119,8 +119,8 @@ func DefaultEnv(sock string) Env {
 //     Resume (flowItems).
 //   - v0.9 (polishItems): the Reports tab, the report server, Open
 //     report <title> for the newest reports, Token usage, Claude
-//     background sessions (list, Attach per session), Check for updates
-//     and Update adhoc (confirmed).
+//     background sessions (list, Attach per session), "Update: check for
+//     a new release" and "Update: install the latest release" (confirmed).
 //   - Hosts (v0.7, KindHost): "SSH to <host>" per inventory host; Enter
 //     opens its SSH window.
 //   - Directories: distinct session directories, most recently active

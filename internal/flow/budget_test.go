@@ -120,6 +120,10 @@ func TestFlowBudgetStopsNewWorkers(t *testing.T) {
 		if !strings.Contains(f.Summary, "Spent: $1.00 of $1.00") {
 			t.Errorf("summary:\n%s", f.Summary)
 		}
+		// b was stopped with the run: not "[running]" (field demo flow N4).
+		if !strings.Contains(f.Summary, "[interrupted] b ") || strings.Contains(f.Summary, "[running]") {
+			t.Errorf("stopped task in the summary:\n%s", f.Summary)
+		}
 	})
 
 	t.Run("tokens without cost", func(t *testing.T) {

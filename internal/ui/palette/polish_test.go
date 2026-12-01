@@ -36,8 +36,8 @@ func TestPolishItems(t *testing.T) {
 	run("Attach Claude BG nightly")
 	run("Token usage")
 	run("Claude background sessions")
-	run("Check for updates")
-	run("Update adhoc")
+	run("Update: check for a new release")
+	run("Update: install the latest release")
 	want := []string{
 		`call ui.focus {"target":"reports"}`,
 		`call reports.serve {"on":true}`,
@@ -67,5 +67,24 @@ func TestPolishItems(t *testing.T) {
 	run("Stop report server")
 	if !slices.Equal(rec.calls, []string{`call reports.serve {"on":false}`}) {
 		t.Errorf("stop calls = %q", rec.calls)
+	}
+}
+
+// TestUpdateQueryPrefersCheck: the query "update" puts the check above
+// the install (field demo orch I3: Enter on the first hit installed).
+func TestUpdateQueryPrefersCheck(t *testing.T) {
+	items := Items(sampleSnapshot(), (&recorder{}).env())
+	best, bestScore := "", -1
+	for _, it := range items {
+		if !strings.HasPrefix(it.Title, "Update:") {
+			continue
+		}
+		h, ok := matchItem([]string{"update"}, it)
+		if ok && h.score > bestScore {
+			best, bestScore = it.Title, h.score
+		}
+	}
+	if best != "Update: check for a new release" {
+		t.Errorf("best hit for \"update\" = %q", best)
 	}
 }

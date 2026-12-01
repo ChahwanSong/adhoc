@@ -183,7 +183,7 @@ func TestNeedsInputNoteNamesTool(t *testing.T) {
 	if got := needsInputText(status.Info{State: status.NeedsInput, Detail: "input needed", Tool: status.ToolAskUserQuestion}); got != "question" {
 		t.Errorf("question = %q", got)
 	}
-	if got := needsInputText(status.Info{State: status.NeedsInput, Detail: "trust"}); got != "trust" {
+	if got := needsInputText(status.Info{State: status.NeedsInput, Detail: "trust"}); got != "trust: claude asks whether to trust this folder" {
 		t.Errorf("trust = %q", got)
 	}
 	// Built when the delay ends, from the newest status.

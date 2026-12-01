@@ -674,7 +674,9 @@ func (r *run) finish(ctx context.Context, err error) error {
 	}
 	reason := r.stop
 	if state == FlowBudgetExhausted {
-		reason = "budget exhausted: " + budget + "; resume with a higher budget (adhoc flow resume " + r.flow.ID + " --budget-usd N | --budget-tokens N)"
+		// "when it stopped": calls still running then add to Spent afterwards
+		// (field demo flow I8: two different figures on one screen).
+		reason = "budget exhausted: " + budget + " when it stopped; resume with a higher budget (adhoc flow resume " + r.flow.ID + " --budget-usd N | --budget-tokens N)"
 	}
 	if state == FlowDone && r.lastCheck() == nil && r.hasWriteTasks() {
 		// Every write task was integrated by an earlier run (a resume, an

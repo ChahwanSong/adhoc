@@ -461,6 +461,11 @@ func (a *app) writeFlow(v flowView) {
 	}
 	fmt.Fprintf(w, "Flow %s: %s, %d/%d tasks done\n", v.ID, state, v.Done, v.Total)
 	fmt.Fprintf(w, "Goal: %s\n", oneLine(v.Goal))
+	if n := strings.TrimSpace(v.Notes); n != "" {
+		// The planner's assumptions, and any part of the goal the plan
+		// leaves out (field demo flow I3: they were stored, never shown).
+		fmt.Fprintf(w, "Planner notes: %s\n", clipRunes(oneLine(n), 400))
+	}
 	fmt.Fprintf(w, "Directory: %s\n", oneLine(v.Cwd))
 	if v.Branch != "" {
 		fmt.Fprintf(w, "Branch: %s (worktree %s, from %s)\n", oneLine(v.Branch), oneLine(v.Worktree), oneLine(v.BaseBranch))
@@ -490,7 +495,8 @@ func (a *app) writeFlow(v flowView) {
 		fmt.Fprintln(w)
 		rows := [][]string{{"TASK", "STATE", "ROLE", "KIND", "TRY", "DETAIL"}}
 		for _, t := range v.Tasks {
-			rows = append(rows, []string{oneLine(t.ID), t.State, oneLine(t.Role), t.Kind, strconv.Itoa(t.Attempt),
+			state := flow.ShownTaskState(t.State, v.Running) // field demo flow I6
+			rows = append(rows, []string{oneLine(t.ID), state, oneLine(t.Role), t.Kind, strconv.Itoa(t.Attempt),
 				clipRunes(oneLine(t.Detail), 100)})
 		}
 		writeColumns(w, rows, 2)

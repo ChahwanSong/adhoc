@@ -132,7 +132,7 @@ func defaultTask(f Flow, cur string) string {
 	if cur != "" && hasTask(f, cur) {
 		return cur
 	}
-	for _, want := range []string{"running", "needs_approval", "failed"} {
+	for _, want := range []string{"running", "needs_approval", "failed", "interrupted"} {
 		for _, t := range f.Tasks {
 			if t.State == want {
 				return t.ID
@@ -357,6 +357,10 @@ func (m *Model) icon(state string) (string, color.Color) {
 		return "⊘", th.Muted
 	case "skipped":
 		return "↷", th.Muted
+	case "interrupted", "cancelled":
+		// Stopped with its flow, as the Flows tab shows it (field demo
+		// flow N4: it kept a spinner).
+		return "■", th.Muted
 	}
 	return "○", th.Muted
 }

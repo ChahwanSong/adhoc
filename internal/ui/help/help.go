@@ -108,6 +108,7 @@ var fixedSections = []Section{
 		row("group by status (ui.group_by_status)", "o"),
 		row("mark / unmark for the grid (up to 4; Esc clears)", "Space"),
 		row("grid of the marked sessions (none marked: toggle)", "w"),
+		row("grid: pick the tile that gets keys, M-z, M-r, M-a, M-g (tmux prefix + arrow; o = next tile)", "click", "C-b ←→↑↓", "C-b o"),
 		row("events log", "l"),
 		row("git popup: status, diff, log, commit, push", "g"),
 		row("this help", "?"),

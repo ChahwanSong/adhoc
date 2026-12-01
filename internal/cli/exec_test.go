@@ -140,6 +140,26 @@ func TestExecCLIUsage(t *testing.T) {
 	if entries, _ := os.ReadDir(ea.rec); len(entries) != 0 {
 		t.Errorf("usage errors must not run ssh: %v", entries)
 	}
+	// A host list before -- is pointed at -H (field demo remote I4).
+	if code := ea.exec("exec", "ok1,exit1", "--", "uptime"); code != 2 || !strings.Contains(ea.errb.String(), "adhoc exec -H ok1,exit1 -- uptime") {
+		t.Errorf("positional hosts: exit %d, stderr %q", code, ea.errb.String())
+	}
+}
+
+// TestExecNoTerminalWarns: without a terminal exec runs a command the
+// guard questions (nobody to ask), but says so on stderr; --yes and a
+// read-only command print nothing (field demo remote I1).
+func TestExecNoTerminalWarns(t *testing.T) {
+	ea := newExecApp(t)
+	if code := ea.exec("exec", "-H", "ok1", "--", "reboot"); code != 0 || !strings.Contains(ea.errb.String(), "no terminal to confirm on, running anyway") ||
+		!strings.Contains(ea.errb.String(), "reboot") {
+		t.Errorf("reboot: exit %d, stderr %q", code, ea.errb.String())
+	}
+	for _, args := range [][]string{{"exec", "-H", "ok1", "--yes", "--", "reboot"}, {"exec", "-H", "ok1", "--", "uptime"}} {
+		if ea.exec(args...); strings.Contains(ea.errb.String(), "no terminal") {
+			t.Errorf("%q warned: %q", args, ea.errb.String())
+		}
+	}
 }
 
 func TestExecCLIHuman(t *testing.T) {

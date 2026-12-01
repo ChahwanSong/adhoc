@@ -2,6 +2,7 @@ package sshloop
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,5 +93,29 @@ func TestPrepareMalformedHosts(t *testing.T) {
 	}
 	if _, err := Prepare("gpu1", getenv); err == nil || !strings.Contains(err.Error(), "critcal") {
 		t.Errorf("Prepare = %v, want the hosts.toml error", err)
+	}
+}
+
+// TestPromptConnectionLost: status 255 after a session that connected is
+// a lost connection, not a failed login (field demo remote I6).
+func TestPromptConnectionLost(t *testing.T) {
+	for _, c := range []struct {
+		connected bool
+		want      string
+	}{{true, "connection lost (ssh exited 255)"}, {false, "connection or login failed"}} {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.WriteString("q\n")
+		w.Close()
+		out := &bytes.Buffer{}
+		if act := prompt(context.Background(), Config{Host: "gpu1", In: r, Out: out}, false, 255, c.connected, 0); act != actionClose {
+			t.Errorf("connected %v: action %v", c.connected, act)
+		}
+		r.Close()
+		if !strings.Contains(out.String(), c.want) {
+			t.Errorf("connected %v: %q lacks %q", c.connected, out.String(), c.want)
+		}
 	}
 }

@@ -82,7 +82,7 @@ func TestSuspendResumeE2E(t *testing.T) {
 	// A busy session is refused (exit 1, the reason on stderr).
 	h.SessionLine(c, "/fake busy 30")
 	h.WaitSession(c, 5*time.Second, stateIs("working"))
-	if _, err := h.CLI("suspend", "c"); err == nil || !strings.Contains(err.Error(), `session "c" is working; only an idle session can be suspended`) {
+	if _, err := h.CLI("suspend", "c"); err == nil || !strings.Contains(err.Error(), `session "c" is working; only an idle or done session can be suspended`) {
 		t.Errorf("suspend of a busy session: %v", err)
 	}
 	if v, _ := Session(h.State(), c); v.State != "working" || v.Dead {

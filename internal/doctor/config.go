@@ -18,7 +18,7 @@ import (
 // problems keyErrs from tmux.Bindings, an unknown ui.theme and an
 // orchestration.protocol_file that cannot be used (the built-in protocol is
 // injected instead). The launcher prints them, the daemon logs them and
-// doctor reports them (checks "keys" and "theme").
+// doctor reports them (checks "keys", "theme" and "config").
 func ConfigProblems(cfg config.Config, keyErrs []error) []string {
 	ws := append([]string(nil), cfg.Warnings...)
 	ws = append(ws, remote.VendorConfigWarnings(cfg.Remote.Vendors)...)
@@ -42,6 +42,10 @@ func themeProblem(name string) string {
 		name, theme.DefaultName, strings.Join(theme.Names(), ", "))
 }
 
+// keysWarning reports whether a config.Load warning is about [keys]
+// (checkKeys); the others belong to checkConfig.
+func keysWarning(w string) bool { return strings.HasPrefix(w, "[keys]") }
+
 // checkKeys validates the [keys] table the way the launcher binds it:
 // unknown actions, malformed, reserved and doubly claimed keys (skipped)
 // and keys that shadow a Claude Code or Windows Terminal shortcut (bound
@@ -50,7 +54,11 @@ func checkKeys(_ context.Context, r *runner) Check {
 	cfg := r.env.Config
 	bindings, errs := tmux.Bindings(cfg.Keys, "adhoc")
 	var skipped, shadowing []string
-	skipped = append(skipped, cfg.Warnings...)
+	for _, w := range cfg.Warnings {
+		if keysWarning(w) {
+			skipped = append(skipped, w)
+		}
+	}
 	for _, err := range errs {
 		var ke *tmux.KeyError
 		if errors.As(err, &ke) && ke.Bound {
@@ -79,6 +87,23 @@ func checkKeys(_ context.Context, r *runner) Check {
 		hint = "keys that shadow a Claude Code or Windows Terminal shortcut take it away from that program; " + hint
 	}
 	return warn(strings.Join(append(skipped, shadowing...), "; "), hint)
+}
+
+// checkConfig reports the config.Load warnings outside [keys] (checkKeys
+// has those): values of [limits], [flow], [reports], [worktree], [guard],
+// [remote], [roles] … that adhoc replaced with a default or ignored.
+func checkConfig(_ context.Context, r *runner) Check {
+	var ws []string
+	for _, w := range r.env.Config.Warnings {
+		if !keysWarning(w) {
+			ws = append(ws, w)
+		}
+	}
+	file := r.tilde(r.env.Paths.ConfigFile)
+	if len(ws) == 0 {
+		return pass(file)
+	}
+	return warn(strings.Join(ws, "; "), "fix the named settings in "+file+" (adhoc uses the default or skips the entry until then; README \"설정 레퍼런스\")")
 }
 
 // checkTheme reports an unknown ui.theme (adhoc falls back to the default)

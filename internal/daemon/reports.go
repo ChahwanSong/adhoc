@@ -16,12 +16,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/ChahwanSong/adhoc/internal/flow"
 	"github.com/ChahwanSong/adhoc/internal/hook"
 	"github.com/ChahwanSong/adhoc/internal/reports"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
@@ -320,15 +323,37 @@ func (d *Daemon) reportsList() rpc.ReportsResult {
 	return rpc.ReportsResult{Reports: r.all(), URL: r.srv.URL(), Dirs: slices.Clone(r.dirs)}
 }
 
+// flowReport reports whether path is the HTML report of a flow
+// (`adhoc flow new --report`): <FlowsDir>/<flow id>/report/report.html,
+// a regular file (no symlink). Flow reports are not in the Reports tab,
+// but `adhoc flow show` prints the path and the docs open it with
+// `adhoc report open <path>`.
+func (d *Daemon) flowReport(path string) bool {
+	if d.p.FlowsDir == "" || filepath.Base(path) != flow.ReportFile {
+		return false
+	}
+	dir := filepath.Dir(path) // <FlowsDir>/<id>/report
+	if filepath.Base(dir) != "report" {
+		return false
+	}
+	id := filepath.Dir(dir)
+	if filepath.Dir(id) != filepath.Clean(d.p.FlowsDir) || filepath.Base(id) == "" || strings.HasPrefix(filepath.Base(id), ".") {
+		return false
+	}
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode().IsRegular()
+}
+
 // reportsOpen is reports.open: the path must be a known report (the
-// last scan, or a fresh one); the opener runs with its own timeout.
+// last scan, or a fresh one) or a flow's report (flowReport); the opener
+// runs with its own timeout.
 func (d *Daemon) reportsOpen(ctx context.Context, p rpc.ReportsOpenParams) (rpc.ReportsOpenResult, error) {
 	r := d.reports
 	path := p.Path
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !reports.IsReportPath(path) {
 		return rpc.ReportsOpenResult{}, fmt.Errorf("not a report path: %q", reports.Clean(path))
 	}
-	if !r.known(path) {
+	if !r.known(path) && !d.flowReport(path) {
 		if r.scan() {
 			d.kickTick()
 		}

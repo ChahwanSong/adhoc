@@ -712,6 +712,15 @@ func attentionOrder(views []rpc.SessionView) []string {
 	return ids
 }
 
+// attentionNone is M-u's message when there is nowhere to go: n is the
+// length of the attention list (0, or 1 when that one is shown).
+func attentionNone(n int) string {
+	if n == 0 {
+		return "adhoc: nothing needs attention (no prompt waiting, no unread result)"
+	}
+	return "adhoc: only the shown session needs attention"
+}
+
 // attentionTarget cycles through the attention list: the entry after the
 // shown session, or the first one. ok is false when there is nothing else
 // to show.
@@ -730,10 +739,15 @@ func attentionTarget(order []string, shown string) (string, bool) {
 	return order[0], true
 }
 
+// attention is M-u: show the next session needing the user. With none
+// (or only the shown one) it says so on the status line instead of doing
+// nothing (field demo core I3).
 func (d *Daemon) attention(ctx context.Context) error {
 	snap := d.buildSnapshot()
-	id, ok := attentionTarget(attentionOrder(snap.Sessions), snap.Shown)
+	order := attentionOrder(snap.Sessions)
+	id, ok := attentionTarget(order, snap.Shown)
 	if !ok {
+		d.flash(ctx, attentionNone(len(order)))
 		return nil
 	}
 	s, err := d.resolve(id)

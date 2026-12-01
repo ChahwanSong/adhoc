@@ -794,6 +794,11 @@ func (g *guardRun) shortFinding(f finding) string {
 	case findObfuscated:
 		return fmt.Sprintf("%s: %s", f.host, f.pattern)
 	case findWrite:
+		if strings.HasPrefix(f.note, "unresolved") {
+			// An unresolved target (a pane id, $WCOLL, a pattern) may be a
+			// critical host; it is not known to be one.
+			return fmt.Sprintf("%s may be a critical host and the command is not read-only", f.host)
+		}
 		return fmt.Sprintf("%s is a critical host and the command is not read-only", f.host)
 	case findLocal:
 		return f.pattern

@@ -466,6 +466,10 @@ type RemoveResult struct {
 	// Gone: the worktree's directory no longer existed; only its stale
 	// registration was removed (the branch is kept).
 	Gone bool
+	// Unregistered (with Gone): no repository listed the path either, so
+	// nothing was removed: it never was a worktree, or it was removed
+	// before (field demo git N1).
+	Unregistered bool
 }
 
 // RemoveWorktree removes the adhoc worktree at path (it must be the top of
@@ -652,6 +656,7 @@ func removeMissing(ctx context.Context, hint, path string) (RemoveResult, error)
 	if err != nil {
 		if errors.Is(err, ErrNotRepo) || (keyDir != "" && !dirExists(repo)) {
 			removeRepoDirIfEmpty(keyDir)
+			res.Unregistered = true
 			return res, nil // the repository is gone too: nothing registers it
 		}
 		return res, err
@@ -681,6 +686,7 @@ func removeMissing(ctx context.Context, hint, path string) (RemoveResult, error)
 		return res, nil
 	}
 	removeRepoDirIfEmpty(keyDir)
+	res.Unregistered = true
 	return res, nil // not registered: nothing left to do
 }
 

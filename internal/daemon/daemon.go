@@ -237,7 +237,9 @@ type Daemon struct {
 	// procRunning; tests replace them before Run). runCtx is Run's
 	// context, which a suspend's wait outlives the RPC by; suspendWG
 	// tracks those waits. lastIdleCheck is the last suspend_idle_after
-	// pass (guarded by d.mu).
+	// pass (guarded by d.mu). runSince is when Run began (d.now): which
+	// session was on screen before is not known after a daemon restart,
+	// so an auto-suspend counts idle time from then at the earliest.
 	now           func() time.Time
 	after         func(time.Duration) <-chan time.Time
 	signal        func(pid int, sig syscall.Signal) error
@@ -245,6 +247,12 @@ type Daemon struct {
 	runCtx        context.Context
 	suspendWG     sync.WaitGroup
 	lastIdleCheck time.Time
+	runSince      time.Time
+	// viewerAttached replaces the attached-terminal check of seenOnScreen
+	// (viewer.go) in tests; nil = terminalAttached. viewer caches the
+	// latter (guarded by d.mu).
+	viewerAttached func(context.Context) bool
+	viewer         viewerState
 }
 
 // session is the in-memory view of one non-archived store row.
@@ -377,6 +385,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return errors.New("daemon: Run called twice")
 	}
 	d.started = true
+	if d.now != nil {
+		d.runSince = d.now()
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	d.stop = cancel
 	d.runCtx = ctx

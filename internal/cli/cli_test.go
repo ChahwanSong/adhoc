@@ -210,6 +210,15 @@ func TestNewPrintsID(t *testing.T) {
 	if got := strings.TrimSpace(ta.out.String()); got != "0123456789abcdef" {
 		t.Errorf("stdout %q", got)
 	}
+	// The folder is not trusted (no claude.json): say where the session
+	// waits (field demo core I6); --trust needs no note.
+	if !strings.Contains(ta.errb.String(), "note: claude does not trust") || !strings.Contains(ta.errb.String(), "--trust") {
+		t.Errorf("no trust note: %q", ta.errb)
+	}
+	ta.errb.Reset()
+	if code := ta.exec("new", "--name", "y", "--cwd", t.TempDir(), "--trust"); code != 0 || strings.Contains(ta.errb.String(), "note:") {
+		t.Errorf("--trust: exit %d, stderr %q", code, ta.errb)
+	}
 }
 
 func TestUsageErrors(t *testing.T) {
@@ -483,5 +492,25 @@ func TestLogErrorWhenNotTerminal(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(p.LogDir, "cli.log"))
 	if err != nil || !strings.Contains(string(data), "adhoc nav next: boom") {
 		t.Errorf("cli.log = %q, %v", data, err)
+	}
+}
+
+// TestOrchestrateStatus: `adhoc orchestrate status` reads the flag of the
+// shown (or named) session and changes nothing (field demo orch I5).
+func TestOrchestrateStatus(t *testing.T) {
+	ta := newTestApp(t)
+	ta.d.snap = rpc.Snapshot{Shown: "aaaa1111", Sessions: []rpc.SessionView{
+		{ID: "aaaa1111", Name: "api", Orchestrate: true}, {ID: "bbbb2222", Name: "web"}}}
+	if code := ta.exec("orchestrate", "status"); code != 0 || !strings.Contains(ta.out.String(), "orchestration on (session api") {
+		t.Errorf("status: exit %d, out %q, err %q", code, ta.out, ta.errb)
+	}
+	ta.out.Reset()
+	if code := ta.exec("orchestrate", "status", "web"); code != 0 || !strings.Contains(ta.out.String(), "orchestration off (session web") {
+		t.Errorf("status web: exit %d, out %q", code, ta.out)
+	}
+	for _, c := range ta.d.calls {
+		if strings.HasPrefix(c, rpc.MethodSessionOrchestrate) {
+			t.Errorf("status changed the flag: %s", c)
+		}
 	}
 }

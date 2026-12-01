@@ -247,13 +247,13 @@ func TestSuspendEligibility(t *testing.T) {
 		{mk("tile", status.Idle, func(s *session) { s.rec.PaneID = "%2" }), 0, `session "tile" is in the grid; leave the grid first`},
 		{mk("agents", status.Idle, func(s *session) { s.info.Subagents = map[string]status.Subagent{"a1": {ID: "a1"}} }), 0,
 			`session "agents" has running subagents`},
-		{mk("busy", status.Working, nil), 0, `session "busy" is working; only an idle session can be suspended`},
+		{mk("busy", status.Working, nil), 0, `session "busy" is working; only an idle or done session can be suspended`},
 		{mk("bgwork", status.Working, func(s *session) { s.info.Detail = status.DetailBackground }), 0,
-			`session "bgwork" is working; only an idle session can be suspended`},
+			`session "bgwork" is working; only an idle or done session can be suspended`},
 		{mk("asks", status.NeedsInput, func(s *session) { s.info.Detail = "permission: Bash" }), 0,
-			`session "asks" is needs input; only an idle session can be suspended`},
-		{mk("starting", status.Starting, nil), 0, `session "starting" is starting; only an idle session can be suspended`},
-		{mk("restoring", status.Restoring, nil), 0, `session "restoring" is restoring; only an idle session can be suspended`},
+			`session "asks" needs input; only an idle or done session can be suspended`},
+		{mk("starting", status.Starting, nil), 0, `session "starting" is starting; only an idle or done session can be suspended`},
+		{mk("restoring", status.Restoring, nil), 0, `session "restoring" is restoring; only an idle or done session can be suspended`},
 		{mk("exited", status.Exited, func(s *session) { s.dead = true }), 0, `session "exited" is not running`},
 		{mk("bg", status.Idle, func(s *session) { s.rec.Kind = store.KindBG }), 0,
 			`session "bg" is attached to a Claude background session; kill it instead`},
@@ -302,6 +302,32 @@ func TestAutoSuspendCountsFromLeavingScreen(t *testing.T) {
 		info: status.Info{State: status.Idle, Since: now.Add(-time.Hour)}}
 	if ok, why := d.suspendable(c, now, 30*time.Minute); !ok {
 		t.Errorf("c: %s", why)
+	}
+}
+
+// TestAutoSuspendCountsFromDaemonStart: the time on screen is in memory
+// only, so after a daemon restart a session idle for hours (and maybe
+// read seconds before the restart) is not eligible until it has been off
+// screen for the threshold since the daemon started (field demo recovery
+// I1: restart-daemon suspended a session 5 s after it left the slot).
+func TestAutoSuspendCountsFromDaemonStart(t *testing.T) {
+	start := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	d := &Daemon{
+		lay:      layout{slot: "%1"},
+		panes:    []tmux.Pane{{ID: "%1", WindowID: "@1"}, {ID: "%3", WindowID: "@3"}},
+		runSince: start,
+	}
+	s := &session{rec: &store.Session{ID: "id-a", Name: "a", PaneID: "%3"},
+		info: status.Info{State: status.Idle, Since: start.Add(-2 * time.Hour)}}
+	d.sessions = []*session{s}
+	if ok, _ := d.suspendable(s, start.Add(5*time.Second), time.Minute); ok {
+		t.Error("eligible 5 s after the daemon started")
+	}
+	if ok, why := d.suspendable(s, start.Add(time.Minute), time.Minute); !ok {
+		t.Errorf("not eligible 1m after the daemon started: %s", why)
+	}
+	if got := d.idleSince(s); !got.Equal(start) {
+		t.Errorf("idleSince = %v, want the daemon start %v", got, start)
 	}
 }
 
@@ -436,7 +462,7 @@ func TestSuspendRefusals(t *testing.T) {
 		t.Errorf("suspended = %q, want idle", res.Suspended)
 	}
 	want := []rpc.SuspendRefusal{
-		{ID: busy, Name: "busy", Reason: `session "busy" is working; only an idle session can be suspended`, Short: "working: idle only"},
+		{ID: busy, Name: "busy", Reason: `session "busy" is working; only an idle or done session can be suspended`, Short: "working: idle/done only"},
 		{ID: shown, Name: "shown", Reason: `session "shown" is shown; show another session first`, Short: "shown: switch away first"},
 		{ID: "nope", Reason: `no session "nope"`},
 	}
@@ -594,6 +620,13 @@ func TestSuspendSurvivesRestartAndReboot(t *testing.T) {
 		e.startDaemon()
 		e.waitRestored()
 		check("reboot, restore " + policy)
+		// The reboot's restore records that it kept a suspended (field
+		// demo recovery N3).
+		if !slices.ContainsFunc(e.events(a, 50), func(ev rpc.EventView) bool {
+			return ev.Kind == eventKindRestore && strings.Contains(ev.Detail, "kept it suspended")
+		}) {
+			t.Errorf("reboot, restore %s: no restore event for the suspended session: %+v", policy, e.events(a, 50))
+		}
 	}
 }
 

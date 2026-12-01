@@ -1124,7 +1124,9 @@ func (g *guardRun) tmuxSSHTarget(tw eword) *target {
 		if label == "" {
 			label = "?"
 		}
-		return &target{label: label, dynamic: true, kind: tkUnknown}
+		// Name it as what it is, a tmux target that may be an SSH window,
+		// not as a host (field demo remote I7: "%3 is a critical host").
+		return &target{label: "tmux pane " + label, dynamic: true, kind: tkUnknown}
 	}
 	maybe := func() *target {
 		if g.anyCritical {

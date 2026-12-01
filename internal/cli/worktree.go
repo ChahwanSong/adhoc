@@ -9,6 +9,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -200,7 +202,9 @@ func (a *app) removeWorktree(path, branch string, force, offer bool, prefix stri
 		if offer && a.interactive {
 			w = a.stdout
 		}
-		fmt.Fprintf(w, "%sworktree kept: removing %s would lose:\n", prefix, oneLine(path))
+		// "refused because of", not "would lose": the list also names
+		// commits that the kept branch keeps (field demo git I5).
+		fmt.Fprintf(w, "%sworktree kept: removing %s is refused because of:\n", prefix, oneLine(path))
 		for _, l := range ue.Lines() {
 			fmt.Fprintln(w, gitview.Clean(l))
 		}
@@ -216,17 +220,25 @@ func (a *app) removeWorktree(path, branch string, force, offer bool, prefix stri
 			fmt.Fprintf(a.stdout, "worktree kept: %s\nremove it later with: %s\n", oneLine(path), removeCommand(path, false))
 			return exitError(1)
 		}
+		force = true // confirmed: a retry after a busy refusal needs --force too
 		res, err = gitx.RemoveWorktree(ctx, path, true)
 		if err != nil && !errors.As(err, &be) {
 			return fmt.Errorf("%sworktree kept: %w", prefix, err)
 		}
 	case errors.As(err, &be):
 	case err != nil:
+		if _, serr := os.Lstat(path); errors.Is(serr, fs.ErrNotExist) {
+			// Nothing is "kept" (field demo git I8).
+			return fmt.Errorf("%sno worktree at %s, nothing removed: %w", prefix, oneLine(path), err)
+		}
 		return fmt.Errorf("%sworktree kept: %w", prefix, err)
 	}
 	if be != nil {
+		// The command to run once they stop keeps --force when this one
+		// had it: without it the untracked files refuse it (field demo
+		// git I2).
 		fmt.Fprintf(a.stderr, "%sworktree %s kept: still in use by %s\nstop them, then: %s\n",
-			prefix, oneLine(path), oneLine(strings.Join(be.Procs, ", ")), removeCommand(path, false))
+			prefix, oneLine(path), oneLine(strings.Join(be.Procs, ", ")), removeCommand(path, force))
 		return exitError(1)
 	}
 	if res.Branch != "" {
@@ -236,7 +248,17 @@ func (a *app) removeWorktree(path, branch string, force, offer bool, prefix stri
 	if branch != "" {
 		kept = fmt.Sprintf(" (branch %s kept)", oneLine(branch))
 	}
-	if res.Gone {
+	switch {
+	case res.Gone && res.Unregistered && prefix == "":
+		// `adhoc worktree remove` of a path no repository lists (never a
+		// worktree, or removed before): nothing was cleaned up either
+		// (field demo git N1).
+		return fmt.Errorf("no worktree at %s, nothing removed: no repository lists it", oneLine(path))
+	case res.Gone && res.Unregistered:
+		// A killed session's worktree that is gone for good is no failure.
+		fmt.Fprintf(a.stdout, "worktree already gone: %s%s\n", oneLine(path), kept)
+		return nil
+	case res.Gone:
 		fmt.Fprintf(a.stdout, "worktree already gone: %s; its registration is cleaned up%s\n", oneLine(path), kept)
 		return nil
 	}

@@ -46,6 +46,12 @@ func TestTmuxTargetForms(t *testing.T) {
 		{cmd: `tmux send-keys -t work 'make test' Enter`, action: ActionAllow},
 		{cmd: `tmux send-keys -t work Up Enter`, action: ActionAllow},
 	})
+	// A pane id is named as a tmux pane that may be a critical host, never
+	// as a critical host itself (field demo remote I7).
+	d := CheckWith(`tmux send-keys -t %3 'zpool destroy tank' Enter`, execHosts(), CheckOptions{Cwd: dir})
+	if !strings.Contains(d.Reason, "tmux pane %3") || strings.Contains(d.Reason, "%3 is a critical host") {
+		t.Errorf("pane id reason: %s", d.Reason)
+	}
 	// Without a critical host, a pane id is no reason to ask by itself.
 	hosts := []Host{{Name: "stor1", Type: TypeLinux}}
 	for _, cmd := range []string{`tmux send-keys -t %3 'make test' Enter`, `tmux send-keys -t %3 Up Enter`} {

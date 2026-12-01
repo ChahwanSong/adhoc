@@ -20,7 +20,7 @@ func TestPolishRendering(t *testing.T) {
 	s.Sessions[0].Usage = &rpc.Usage{Input: 420_000, Output: 61_000, CacheRead: 3_800_000, CacheWrite: 250_000}
 	m.apply(s)
 	lines := checkBox(t, m.View().Content, 34, 44)
-	if l := lineWith(t, lines, "in 420k"); !strings.Contains(l, "c 3.8M/250k") {
+	if l := lineWith(t, lines, "in 420k"); !strings.Contains(l, "cache 3.8M/250k") {
 		t.Errorf("usage split at 34 cells = %q", l)
 	}
 

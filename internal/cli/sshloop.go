@@ -194,11 +194,29 @@ func (a *app) cmdExecPopup(args []string) error {
 		if err != nil && !errors.As(err, &ee) {
 			fmt.Fprintf(w, "\nadhoc: %s\n", cleanErrorText(err.Error()))
 		}
+		a.markExecFinished(bytes.Count(out.Bytes(), []byte("\n")), len(names))
 		saved := writeExecLog(logFile, out.Bytes()) == nil
 		if !a.afterExec(logFile, saved) {
 			return nil
 		}
 	}
+}
+
+// markExecFinished replaces the "running on N hosts… C-c stops waiting"
+// line (row 2 of the cleared screen) with "finished on N hosts" once the
+// round is over, when the output still fits on the screen (lines rows
+// were written below the command line); otherwise row 2 has scrolled
+// away and is left alone (field demo remote I5: the running line stayed).
+func (a *app) markExecFinished(lines, hosts int) {
+	f, ok := a.stdout.(*os.File)
+	if !ok || !term.IsTerminal(int(f.Fd())) {
+		return
+	}
+	_, h, err := term.GetSize(int(f.Fd()))
+	if err != nil || lines+3 >= h { // the blank line, the prompt to come
+		return
+	}
+	fmt.Fprintf(a.stdout, "\x1b7\x1b[2;1H\x1b[2K\x1b[2mfinished on %s\x1b[0m\x1b8", plural(hosts, "host"))
 }
 
 // writeExecLog saves a quick-exec round's output (owner-only, replaced

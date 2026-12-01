@@ -538,3 +538,28 @@ func TestGatedOwnCommitRestored(t *testing.T) {
 		t.Error(".mcp.json reached the flow branch")
 	}
 }
+
+// TestSummaryNotesAndGoal: the summary shows every line of the goal and
+// the planner's notes (field demo flow I3/I10: a required step the plan
+// left out was explained only in the hidden notes, and a 2-line goal was
+// cut to its first line).
+func TestSummaryNotesAndGoal(t *testing.T) {
+	h := newHarness(t)
+	h.fake.setPlan(t, 0, Plan{Notes: "chmod +x needs a human approval", Tasks: []Task{
+		ptask("look", "explorer", KindRead, "FAKE work look", nil),
+	}})
+	f := h.newFlow("sn", Options{})
+	f.Goal = "first line\nsecond line"
+	if err := h.store.UpdateFlow(context.Background(), f); err != nil {
+		t.Fatal(err)
+	}
+	if err, _ := h.run(context.Background(), "sn"); err != nil {
+		t.Fatal(err)
+	}
+	got := h.wantFlowState("sn", FlowDone)
+	for _, want := range []string{"Goal: first line second line\n", "Planner notes: chmod +x needs a human approval\n"} {
+		if !strings.Contains(got.Summary, want) {
+			t.Errorf("summary lacks %q:\n%s", want, got.Summary)
+		}
+	}
+}

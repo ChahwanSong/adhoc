@@ -180,6 +180,7 @@ func (d *Daemon) planRestore(ctx context.Context) {
 	policy := d.cfg.Claude.Restore
 	lastShown := d.lastShown
 	var todo []*session
+	keptSuspended := 0
 	for _, s := range d.sessions {
 		if s.rec.DesiredState != store.DesiredRunning {
 			continue
@@ -189,6 +190,12 @@ func (d *Daemon) planRestore(ctx context.Context) {
 			// restore, whatever the policy; a pane a daemon left during
 			// the suspend's wait goes.
 			d.keepSuspended(ctx, s, live[s.rec.ID])
+			keptSuspended++
+			if newServer {
+				// Counted and recorded like the other restore outcomes
+				// (field demo recovery N3: it had no restore event).
+				d.addEvent(ctx, s, time.Now(), eventKindRestore, "restore kept it suspended (z or suspend_idle_after); show it to resume")
+			}
 			continue
 		}
 		if live[s.rec.ID] || d.adoptOrphan(ctx, s) {
@@ -287,9 +294,9 @@ func (d *Daemon) planRestore(ctx context.Context) {
 	if len(first) > 0 && policy != config.RestoreNone {
 		d.rs.show = lastShown
 	}
-	if n := d.rs.total + d.rs.report.Suspended + d.rs.report.Failed; n > 0 {
-		d.log.Printf("restore (policy %s): %d to launch, %d suspended, %d failed", policy,
-			d.rs.total, d.rs.report.Suspended, d.rs.report.Failed)
+	if n := d.rs.total + d.rs.report.Suspended + d.rs.report.Failed + keptSuspended; n > 0 {
+		d.log.Printf("restore (policy %s): %d to launch, %d suspended, %d kept suspended by the user, %d failed", policy,
+			d.rs.total, d.rs.report.Suspended, keptSuspended, d.rs.report.Failed)
 	}
 	if newServer {
 		// After the plan is committed: a daemon that died before this

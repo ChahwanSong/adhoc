@@ -124,7 +124,7 @@ func TestPaletteItemsFromSnapshot(t *testing.T) {
 		"Help": "M-/", "Detach": "M-q", "Toggle orchestration": "M-a",
 		"Git: status": "M-g", "Git: diff": "", "Git: commit": "", "Git: push": "", "New flow…": "",
 		"Reports": "M-e", "Start report server": "", "Token usage": "", "Claude background sessions": "",
-		"Check for updates": "", "Update adhoc": "",
+		"Update: check for a new release": "", "Update: install the latest release": "",
 		// v0.10: the done session 리포트-gpu can be suspended.
 		"Suspend session": "", "Suspend idle sessions": "",
 	}

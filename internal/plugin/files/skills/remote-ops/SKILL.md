@@ -6,7 +6,7 @@ argument-hint: <task on remote hosts>
 [adhoc] Remote operations workflow. Remote hosts are production machines: safety beats speed.
 
 ## 1. Know the targets
-- The inventory is `~/.config/adhoc/hosts.toml` plus the Host aliases of `~/.ssh/config` (wildcard patterns excluded). Each host has a `group` (for example storage, gpu, switch), a `type` (linux or switch), a switch `vendor` (arista, cisco, juniper, sonic, cumulus), `tags` and a `risk` (normal or critical).
+- The inventory is the hosts.toml adhoc reads plus the Host aliases (wildcard patterns excluded) of the ssh config adhoc reads. Resolve both from the environment, never assume the defaults: hosts.toml is `$ADHOC_HOSTS`, else `$ADHOC_HOME/config/hosts.toml` when ADHOC_HOME is set, else `~/.config/adhoc/hosts.toml`; the ssh config is `$ADHOC_SSH_CONFIG` (`none` = no ssh config), else `$ADHOC_HOME/config/ssh_config` when ADHOC_HOME is set, else `~/.ssh/config`. Each host has a `group` (for example storage, gpu, switch), a `type` (linux or switch), a switch `vendor` (arista, cisco, juniper, sonic, cumulus), `tags` and a `risk` (normal or critical).
 - Read hosts.toml to pick hosts; an unknown group passed to `adhoc exec -g` prints the known groups. Touch only the hosts the task names; ask when the target is ambiguous.
 
 ## 2. Run commands with adhoc exec

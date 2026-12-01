@@ -71,9 +71,16 @@ stall_retries = 9
 	if f := c.Flow; f.WorkerTimeout != d.WorkerTimeout || f.StallTimeout != d.StallTimeout || f.PlannerTimeout != d.PlannerTimeout {
 		t.Errorf("tiny limits = %+v, want the defaults", f)
 	}
-	for _, key := range []string{"flow.worker_timeout 60ns", "flow.stall_timeout 5s", "flow.planner_timeout 1ns"} {
+	for _, key := range []string{"flow.worker_timeout 60ns", "flow.planner_timeout 1ns"} {
 		if !slices.ContainsFunc(c.Warnings, func(w string) bool { return strings.HasPrefix(w, key) && strings.Contains(w, "nanoseconds") }) {
 			t.Errorf("no warning for %s: %v", key, c.Warnings)
 		}
+	}
+	// A written duration warns without the bare-number note (field demo
+	// recovery N1).
+	if !slices.ContainsFunc(c.Warnings, func(w string) bool {
+		return strings.HasPrefix(w, "flow.stall_timeout 5s") && !strings.Contains(w, "nanoseconds")
+	}) {
+		t.Errorf("stall_timeout 5s warning: %v", c.Warnings)
 	}
 }

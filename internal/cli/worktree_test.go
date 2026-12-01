@@ -2,10 +2,13 @@ package cli
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ChahwanSong/adhoc/internal/gitx"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 )
 
@@ -142,6 +145,46 @@ func TestWorktreeRemoveCommand(t *testing.T) {
 	if code := ta.exec("worktree", "remove", wt2); code != 0 || !strings.Contains(ta.out.String(), "already gone") ||
 		strings.Contains(gitT(t, repo, "worktree", "list"), "gone") {
 		t.Errorf("gone: exit %d\n%s%s", code, ta.out, ta.errb)
+	}
+	// Removed before, or never a worktree, next to a worktree folder that
+	// still exists: nothing was cleaned up, so no "already gone" (field
+	// demo git N1).
+	for _, p := range []string{wt2, filepath.Join(repo, ".adhoc", "worktrees", "no-such-wt")} {
+		if code := ta.exec("worktree", "remove", p); code != 1 || strings.Contains(ta.out.String(), "already gone") ||
+			!strings.Contains(ta.errb.String(), "no worktree at "+p+", nothing removed") {
+			t.Errorf("unregistered %s: exit %d\n%s%s", p, code, ta.out, ta.errb)
+		}
+	}
+	// Never there (its folder gone too): nothing is "kept" (field demo
+	// git I8).
+	never := filepath.Join(t.TempDir(), "gone-key", "wt")
+	if code := ta.exec("worktree", "remove", never); code != 1 || !strings.Contains(ta.errb.String(), "no worktree at") ||
+		strings.Contains(ta.errb.String(), "worktree kept") {
+		t.Errorf("missing path: exit %d\n%s%s", code, ta.out, ta.errb)
+	}
+}
+
+// TestWorktreeRemoveBusyKeepsForce: a forced removal refused because a
+// process works in the worktree suggests the forced command again, not
+// the plain one its untracked files would refuse (field demo git I2).
+func TestWorktreeRemoveBusyKeepsForce(t *testing.T) {
+	ta, _, wt := worktreeApp(t, "busy")
+	ta.d.snap.Sessions = nil
+	defer func(w time.Duration) { gitx.IdleWait = w }(gitx.IdleWait)
+	gitx.IdleWait = 200 * time.Millisecond
+	if err := os.WriteFile(filepath.Join(wt, "scratch.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sleep", "30")
+	cmd.Dir = wt
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	code := ta.exec("worktree", "remove", "--force", "--confirm", "delete", wt)
+	if code != 1 || !exists(wt) || !strings.Contains(ta.errb.String(), "still in use by sleep") ||
+		!strings.Contains(ta.errb.String(), "stop them, then: adhoc worktree remove --force ") {
+		t.Errorf("busy forced removal: exit %d, exists %v\n%s", code, exists(wt), ta.errb)
 	}
 }
 

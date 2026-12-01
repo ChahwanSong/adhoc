@@ -1078,7 +1078,7 @@ func (m *newModel) View() tea.View {
 		}
 		add(rowProfile, label(fieldProfile, "Profile")+val)
 	}
-	add(rowSummary, strings.Repeat(" ", labelWidth)+st.muted.Render(summary))
+	add(rowSummary, strings.Repeat(" ", labelWidth)+st.muted.Render(fitSummary(summary, inner-labelWidth)))
 	baseY := -1
 	if keep[rowWorktree] {
 		val := st.muted.Render("[ ] off: run in the directory itself")
@@ -1272,9 +1272,33 @@ func renderPath(text string, pos []int, w int, base, hl lipgloss.Style) string {
 	return b.String()
 }
 
+// summaryShort are fitSummary's abbreviations, applied in order until the
+// profile summary fits.
+var summaryShort = []struct{ long, short string }{
+	{"permissions ", "perm "},
+	{"orchestration ", "orch "},
+	{" · ", "·"},
+}
+
+// fitSummary shortens a profile summary ("model haiku · permissions
+// default · no MCP · orchestration off") to w cells by abbreviating its
+// words, so the end (orchestration on/off) is not cut off at the 74-column
+// popup (field demo core I5); what still does not fit is clipped.
+func fitSummary(s string, w int) string {
+	for _, a := range summaryShort {
+		if lipgloss.Width(s) <= w {
+			return s
+		}
+		s = strings.ReplaceAll(s, a.long, a.short)
+	}
+	return s
+}
+
 // middleCells fits s into w cells by cutting its middle: a path keeps its
-// head (the root) and, preferably, its last two components (the
-// repository key and the slug).
+// head (the root) and, preferably, its last three components (for a
+// worktree: "worktrees/<repository key>/<slug>" or ".adhoc/worktrees/
+// <slug>", which tells the two layouts apart; field demo git I3), else
+// its last two.
 func middleCells(s string, w int) string {
 	if lipgloss.Width(s) <= w || w < 8 {
 		return tailCells(s, max(w, 1))
@@ -1283,6 +1307,9 @@ func middleCells(s string, w int) string {
 	if i := strings.LastIndexByte(s, '/'); i > 0 {
 		if j := strings.LastIndexByte(s[:i], '/'); j >= 0 {
 			tail = s[j:]
+			if k := strings.LastIndexByte(s[:j], '/'); k > 0 && lipgloss.Width(s[k:]) <= w*3/4 {
+				tail = s[k:]
+			}
 		} else {
 			tail = s[i:]
 		}

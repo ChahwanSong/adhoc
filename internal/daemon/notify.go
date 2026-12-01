@@ -12,6 +12,7 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/config"
 	"github.com/ChahwanSong/adhoc/internal/notify"
+	"github.com/ChahwanSong/adhoc/internal/screen"
 	"github.com/ChahwanSong/adhoc/internal/status"
 	"github.com/ChahwanSong/adhoc/internal/tmux"
 )
@@ -113,8 +114,9 @@ func (d *Daemon) notifyLoop(ctx context.Context) {
 // while d.muteNotes). before is snapshotOf(s) taken before the change.
 // Callers hold d.mu.
 func (d *Daemon) commit(ctx context.Context, s *session, before persisted, source string) {
-	if d.onScreen(s) && s.info.State == status.Done {
-		// The user is looking at it: a finished turn needs no attention.
+	if s.info.State == status.Done && d.seenOnScreen(ctx, s) {
+		// The user is looking at it: a finished turn needs no attention
+		// (not while no terminal is attached: viewer.go).
 		s.info = status.MarkSeen(s.info)
 	}
 	if !snapshotOf(s).storedEqual(before) {
@@ -214,6 +216,10 @@ func needsInputText(info status.Info) string {
 		return status.DetailQuestion
 	case info.Tool != "" && genericNeedsInput[info.Detail]:
 		return "permission: " + info.Tool
+	}
+	if info.Detail == screen.KindTrust {
+		// Field demo core I6: a bare "trust" said nothing.
+		return "trust: claude asks whether to trust this folder"
 	}
 	return orDefault(info.Detail, "needs input")
 }

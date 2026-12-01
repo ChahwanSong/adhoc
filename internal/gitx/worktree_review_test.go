@@ -194,7 +194,7 @@ func TestRemoveMissingWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := RemoveWorktree(tctx(t), p, false)
-	if err != nil || !res.Gone || res.Branch != "adhoc/gone" {
+	if err != nil || !res.Gone || res.Unregistered || res.Branch != "adhoc/gone" {
 		t.Fatalf("missing worktree: %+v, %v", res, err)
 	}
 	if out := g(t, repo, "worktree", "list"); strings.Contains(out, "gone") {
@@ -205,7 +205,7 @@ func TestRemoveMissingWorktree(t *testing.T) {
 	}
 	// Removing it again is a no-op; a path outside .adhoc/worktrees is an
 	// error.
-	if res, err := RemoveWorktree(tctx(t), p, false); err != nil || !res.Gone {
+	if res, err := RemoveWorktree(tctx(t), p, false); err != nil || !res.Gone || !res.Unregistered {
 		t.Errorf("second removal: %+v, %v", res, err)
 	}
 	if _, err := RemoveWorktree(tctx(t), filepath.Join(repo, "nope"), true); err == nil {

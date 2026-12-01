@@ -336,6 +336,7 @@ type flowActionModel struct {
 	st     styles
 	a      FlowAction
 	width  int
+	height int
 	asking bool
 	yes    bool
 	busy   bool
@@ -371,7 +372,7 @@ func (m *flowActionModel) start() tea.Cmd {
 func (m *flowActionModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
+		m.width, m.height = msg.Width, msg.Height
 	case flowActedMsg:
 		m.busy = false
 		if msg.err != nil {
@@ -414,30 +415,64 @@ func (m *flowActionModel) View() tea.View {
 	if w < 20 {
 		w = 74
 	}
-	lines := []string{st.title.Render(clean(m.a.Title)), ""}
-	for _, l := range m.a.Lines {
-		lines = append(lines, wrap(l, w)...)
+	// fit lays the lines out, tighter at each level: 1 puts the first
+	// line (the flow's goal) on one row, 2 also drops the blank lines, 3
+	// also puts every line on one row.
+	fit := func(level int) []string {
+		var body []string
+		for i, l := range m.a.Lines {
+			if level >= 2 && strings.TrimSpace(l) == "" {
+				continue
+			}
+			ws := wrap(l, w)
+			if len(ws) > 1 && (level >= 3 || (level >= 1 && i == 0)) {
+				ws = []string{clipCells(ws[0]+"…", w)}
+			}
+			body = append(body, ws...)
+		}
+		return body
 	}
-	lines = append(lines, "")
+	body := fit(0)
+	var foot []string
 	switch {
 	case m.asking:
 		yes, no := st.choice, st.chosen
 		if m.yes {
 			yes, no = st.chosen, st.choice
 		}
-		lines = append(lines, yes.Render("Yes")+" "+no.Render("No"), "", st.hints("y", "yes", "n", "no", "enter", "choose"))
+		foot = append(foot, yes.Render("Yes")+" "+no.Render("No"), "", st.hints("y", "yes", "n", "no", "enter", "choose"))
 	case m.busy:
-		lines = append(lines, st.muted.Render("working…"))
+		foot = append(foot, st.muted.Render("working…"))
 	case m.err != "":
 		for _, l := range wrap("✗ "+clean(m.err), w) {
-			lines = append(lines, st.err.Render(l))
+			foot = append(foot, st.err.Render(l))
 		}
-		lines = append(lines, "", st.hints("any key", "close"))
+		foot = append(foot, "", st.hints("any key", "close"))
 	default:
 		for _, l := range wrap("✓ "+clean(m.result), w) {
-			lines = append(lines, st.text.Render(l))
+			foot = append(foot, st.text.Render(l))
 		}
 	}
+	// The buttons, hints and result always show: a body taller than the
+	// popup gets tighter (the goal first, then the blank lines, then
+	// every line on one row) and is cut last, with a "…" line (field
+	// demo flow I2: a long goal pushed Yes/No out of the 18-row popup;
+	// N2: the rule being approved was cut while blank lines stayed).
+	if m.height > 0 {
+		room := m.height - 4 - len(foot) // top margin, title, blank, blank before foot
+		if room < 1 {
+			room = 1
+		}
+		for level := 1; level <= 3 && len(body) > room; level++ {
+			body = fit(level)
+		}
+		if len(body) > room {
+			body = append(body[:room-1:room-1], st.muted.Render("…"))
+		}
+	}
+	lines := append([]string{st.title.Render(clean(m.a.Title)), ""}, body...)
+	lines = append(lines, "")
+	lines = append(lines, foot...)
 	return screen(lines, nil)
 }
 

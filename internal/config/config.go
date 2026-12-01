@@ -665,7 +665,7 @@ func (c *Config) normalize() (warnings []string) {
 		warnings = append(warnings, fmt.Sprintf("limits.suspend_idle_after %s is negative; using 0 (off)", v))
 		c.Limits.SuspendIdleAfter = 0
 	case v > 0 && v < MinSuspendIdleAfter:
-		warnings = append(warnings, fmt.Sprintf("limits.suspend_idle_after %s is shorter than 1m (a bare number is nanoseconds: write it like \"30m\"); using 1m", v))
+		warnings = append(warnings, fmt.Sprintf("limits.suspend_idle_after %s is shorter than 1m%s; using 1m", v, bareNumberHint(v, "30m")))
 		c.Limits.SuspendIdleAfter = MinSuspendIdleAfter
 	}
 	if c.Reports.Port < 0 || c.Reports.Port > 65535 {
@@ -717,8 +717,8 @@ func (c *Config) normalize() (warnings []string) {
 			warnings = append(warnings, fmt.Sprintf("flow.%s %s is negative; using %s", t.key, *t.v, t.def))
 			*t.v = t.def
 		case *t.v > 0 && *t.v < MinFlowTimeout:
-			warnings = append(warnings, fmt.Sprintf("flow.%s %s is shorter than %s (a bare number is nanoseconds: write it like \"10m\"); using %s",
-				t.key, *t.v, MinFlowTimeout, t.def))
+			warnings = append(warnings, fmt.Sprintf("flow.%s %s is shorter than %s%s; using %s",
+				t.key, *t.v, MinFlowTimeout, bareNumberHint(*t.v, "10m"), t.def))
 			*t.v = t.def
 		}
 	}
@@ -805,4 +805,15 @@ func (c Config) Profile(name string) Profile {
 		return p
 	}
 	return c.Profiles["default"]
+}
+
+// bareNumberHint is the " (a bare number is nanoseconds …)" note of a
+// too-short duration warning, only for a value that looks like a bare TOML
+// number (under a millisecond: 30 decodes as 30ns); a written duration
+// such as "30s" gets no note.
+func bareNumberHint(v time.Duration, example string) string {
+	if v >= time.Millisecond {
+		return ""
+	}
+	return fmt.Sprintf(" (a bare number is nanoseconds: write it like %q)", example)
 }

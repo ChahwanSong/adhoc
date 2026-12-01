@@ -19,6 +19,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/ChahwanSong/adhoc/internal/claude"
 	"github.com/ChahwanSong/adhoc/internal/config"
 	"github.com/ChahwanSong/adhoc/internal/daemon"
 	"github.com/ChahwanSong/adhoc/internal/gitx"
@@ -467,6 +468,14 @@ func (a *app) cmdNew(args []string) error {
 	if res.Warning != "" {
 		fmt.Fprintln(a.stderr, "warning: "+oneLine(res.Warning))
 	}
+	if !*trust && !*worktree {
+		if ok, err := claude.IsTrusted(p.ClaudeJSON, dir); err == nil && !ok {
+			// Field demo core I6: the session waited at claude's trust
+			// dialog with nothing said here.
+			fmt.Fprintf(a.stderr, "note: claude does not trust %s yet: the session waits at its trust dialog "+
+				"(answer it there: M-u shows it), or start it with --trust next time\n", oneLine(dir))
+		}
+	}
 	return nil
 }
 
@@ -501,13 +510,16 @@ func (a *app) cmdResume(args []string) error {
 	}
 }
 
-// cmdOrchestrate is `adhoc orchestrate [on|off|toggle] [<id|name>]`: it
+// cmdOrchestrate is `adhoc orchestrate [on|off|toggle|status] [<id|name>]`: it
 // sets or toggles a session's orchestrate flag (default: toggle the shown
 // session; the M-a binding passes the active grid tile's session). It
 // applies from the session's next prompt. A lone argument on, off or
 // toggle is the verb; a session of that name is reached with an explicit
 // verb (`adhoc orchestrate toggle off`).
 func (a *app) cmdOrchestrate(args []string) error {
+	if len(args) > 0 && args[0] == "status" {
+		return a.orchestrateStatus(args[1:])
+	}
 	p := rpc.OrchestrateParams{}
 	if len(args) > 0 {
 		switch args[0] {
@@ -524,7 +536,7 @@ func (a *app) cmdOrchestrate(args []string) error {
 	case 1:
 		p.ID = args[0]
 	default:
-		return usagef("orchestrate: want [on|off|toggle] [<id|name>]")
+		return usagef("orchestrate: want [on|off|toggle|status] [<id|name>]")
 	}
 	var res rpc.OrchestrateResult
 	if err := a.call(rpc.MethodSessionOrchestrate, p, &res); err != nil {
@@ -535,6 +547,52 @@ func (a *app) cmdOrchestrate(args []string) error {
 		state = "on"
 	}
 	fmt.Fprintf(a.stdout, "orchestration %s (session %s; from the next prompt)\n", state, shortID(res.ID))
+	return nil
+}
+
+// orchestrateStatus is `adhoc orchestrate status [<id|name>]`: it prints
+// whether orchestration is on for the session (default: the shown one)
+// without changing it (field demo orch I5: the bare command toggles).
+func (a *app) orchestrateStatus(args []string) error {
+	if len(args) > 1 {
+		return usagef("orchestrate status: want [<id|name>]")
+	}
+	var snap rpc.Snapshot
+	if err := a.call(rpc.MethodStateGet, nil, &snap); err != nil {
+		return err
+	}
+	want := snap.Shown
+	if len(args) == 1 {
+		want = args[0]
+	}
+	if want == "" {
+		return errors.New("orchestrate status: no session is shown; name one")
+	}
+	var match *rpc.SessionView
+	for i, v := range snap.Sessions {
+		if v.ID == want || v.Name == want {
+			match = &snap.Sessions[i]
+			break
+		}
+	}
+	if match == nil && len(want) >= 4 {
+		for i, v := range snap.Sessions {
+			if strings.HasPrefix(v.ID, want) {
+				if match != nil {
+					return fmt.Errorf("orchestrate status: %q matches several sessions", want)
+				}
+				match = &snap.Sessions[i]
+			}
+		}
+	}
+	if match == nil {
+		return fmt.Errorf("no session %q", want)
+	}
+	state := "off"
+	if match.Orchestrate {
+		state = "on"
+	}
+	fmt.Fprintf(a.stdout, "orchestration %s (session %s %s)\n", state, oneLine(match.Name), shortID(match.ID))
 	return nil
 }
 

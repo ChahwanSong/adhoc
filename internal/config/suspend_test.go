@@ -25,7 +25,7 @@ func TestLoadSuspendIdleAfter(t *testing.T) {
 		{"30m", "[limits]\nsuspend_idle_after = \"30m\"\n", 30 * time.Minute, ""},
 		{"negative", "[limits]\nsuspend_idle_after = \"-1m\"\n", 0, "limits.suspend_idle_after -1m0s is negative; using 0 (off)"},
 		{"short", "[limits]\nsuspend_idle_after = \"10s\"\n", time.Minute,
-			`limits.suspend_idle_after 10s is shorter than 1m (a bare number is nanoseconds: write it like "30m"); using 1m`},
+			`limits.suspend_idle_after 10s is shorter than 1m; using 1m`},
 		{"bare", "[limits]\nsuspend_idle_after = 30\n", time.Minute,
 			`limits.suspend_idle_after 30ns is shorter than 1m (a bare number is nanoseconds: write it like "30m"); using 1m`},
 	}

@@ -197,7 +197,7 @@ func Run(ctx context.Context, c Config) error {
 		if gaveUp {
 			fmt.Fprintf(c.Out, "\r\nadhoc ssh-loop: %d automatic reconnects failed; reconnecting asks now\r\n", maxAutoTries)
 		}
-		act := prompt(ctx, c, tty, code, auto)
+		act := prompt(ctx, c, tty, code, time.Since(start) >= minSession, auto)
 		if act != actionAutoReconnect {
 			tries = -1 // the user decides from here
 		}
@@ -289,14 +289,18 @@ const (
 // prompt shows the disconnect line and waits for the user's choice:
 // Enter or r reconnects, q (ㅂ in Hangul mode), Q, Ctrl+D or the end of
 // input closes. With auto > 0 (see Run) it counts down and reconnects
-// unless a key other than Enter/q stops it.
-func prompt(ctx context.Context, c Config, tty bool, code int, auto time.Duration) action {
+// unless a key other than Enter/q stops it. connected says the session
+// lasted long enough to have connected (minSession): status 255 then means
+// the connection was lost, not that it or the login failed.
+func prompt(ctx context.Context, c Config, tty bool, code int, connected bool, auto time.Duration) action {
 	what := fmt.Sprintf("disconnected from %s (exit %d)", c.Host, code)
 	switch {
 	case code < 0:
 		what = fmt.Sprintf("disconnected from %s: ssh could not run", c.Host)
 	case code == 0:
 		what = fmt.Sprintf("disconnected from %s: session ended", c.Host)
+	case code == 255 && connected:
+		what = fmt.Sprintf("disconnected from %s: connection lost (ssh exited 255)", c.Host)
 	case code == 255:
 		what = fmt.Sprintf("disconnected from %s: ssh exited 255 (connection or login failed)", c.Host)
 	}

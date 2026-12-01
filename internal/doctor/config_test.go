@@ -42,6 +42,18 @@ func TestDoctorKeysAndTheme(t *testing.T) {
 	runtime.Theme = "light"
 	expect(t, run(t, runtime, false), "theme", LevelOK, "light, chosen at runtime (config: tokyonight")
 
+	// A non-[keys] warning goes to "config", not to "keys" (field demo
+	// recovery I2: a [limits] warning said "fix [keys]").
+	env.Config.Keys = nil
+	env.Config.Warnings = []string{"limits.suspend_idle_after 30s is shorter than 1m; using 1m"}
+	got = run(t, env, false)
+	expect(t, got, "keys", LevelOK, "defaults")
+	expect(t, got, "config", LevelWarn, "limits.suspend_idle_after")
+	if c := got["config"]; strings.Contains(c.Hint, "[keys]") {
+		t.Errorf("config hint names [keys]: %s", describe(c))
+	}
+	expect(t, run(t, f.env(), false), "config", LevelOK, "config.toml")
+
 	// Only a shadowing key: still a warning, with the trade-off explained.
 	env.Config.Keys = map[string]string{"palette": "M-p"}
 	env.Config.Warnings = nil

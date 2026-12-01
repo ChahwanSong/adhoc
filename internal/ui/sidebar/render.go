@@ -368,7 +368,7 @@ func (p painter) panel(v rpc.SessionView, room int) []string {
 	if msgRoom < 2 {
 		return out
 	}
-	text := wrap(v.LastMessage, p.w-2, msgRoom-1, p.ic.Ellipsis)
+	text := wrap(plainMarkdown(v.LastMessage), p.w-2, msgRoom-1, p.ic.Ellipsis)
 	if len(text) == 0 {
 		return out
 	}
@@ -388,8 +388,12 @@ func (p painter) usageLines(u rpc.Usage) []string {
 	cache := usage.Format(u.CacheRead) + "/" + usage.Format(u.CacheWrite)
 	split := "in " + in + dot + "out " + out + dot + "cache " + cache
 	if textWidth(split) > p.w-2 {
-		// The default 34-cell sidebar: the compact form keeps the cache
-		// writes visible instead of cutting them off.
+		// Narrower: drop the separators first, keeping the words.
+		split = "in " + in + " out " + out + " cache " + cache
+	}
+	if textWidth(split) > p.w-2 {
+		// The default 34-cell sidebar with big numbers: the compact form
+		// keeps the cache writes visible instead of cutting them off.
 		split = "in " + in + " out " + out + " c " + cache
 	}
 	return []string{
@@ -714,4 +718,22 @@ func truncateLeft(s string, w int, ell string) string {
 		i--
 	}
 	return ell + string(rs[i:])
+}
+
+// mdMarkers are the inline markdown markers plainMarkdown drops.
+var mdMarkers = strings.NewReplacer("**", "", "__", "", "`", "")
+
+// plainMarkdown is claude's last message without markdown syntax for the
+// detail panel (field demo orch I2: "**검증 근거**" showed its asterisks):
+// heading markers, emphasis and code markers go, the words stay.
+func plainMarkdown(msg string) string {
+	lines := strings.Split(msg, "\n")
+	for i, l := range lines {
+		t := strings.TrimLeft(l, " ")
+		if h := strings.TrimLeft(t, "#"); h != t && (h == "" || h[0] == ' ') {
+			l = strings.TrimSpace(h)
+		}
+		lines[i] = mdMarkers.Replace(l)
+	}
+	return strings.Join(lines, "\n")
 }

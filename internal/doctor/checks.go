@@ -40,6 +40,7 @@ var checks = []checkDef{
 	{id: GuardInputsID, title: "Guard inputs", run: checkGuardInputs},
 	{id: "keys", title: "Key bindings", run: checkKeys},
 	{id: "theme", title: "Theme", run: checkTheme},
+	{id: "config", title: "Config", run: checkConfig},
 	{id: "trust", title: "Folder trust", run: checkTrust},
 	{id: "leak", title: "Env leak", run: checkLeak},
 	{id: "probe", title: "claude -p probe", run: checkProbe, probe: true},

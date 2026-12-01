@@ -188,7 +188,7 @@ func (m *model) reportKey(k tea.KeyPressMsg) tea.Cmd {
 			return m.setFlash("! the report server is off; s starts it")
 		}
 		// The URL carries the server's capability token: copied, never shown.
-		return tea.Batch(tea.SetClipboard(v.URL), m.setFlash("copied the report URL ("+serverDisplayURL(v.URL, m.icons.Ellipsis)+")"))
+		return tea.Batch(tea.SetClipboard(v.URL), m.setFlash("URL copied: "+serverDisplayURL(v.URL, m.icons.Ellipsis)))
 	case "r": // also ㄱ
 		return tea.Batch(m.call(rpc.MethodReportsList, nil), m.setFlash("rescanning"+m.icons.Ellipsis))
 	}
@@ -416,7 +416,9 @@ func (p painter) reportsEmpty(budget int) []string {
 	out := []string{
 		p.line(nil),
 		p.center(seg{text: "no reports yet", fg: p.th.Muted}),
-		p.center(seg{text: truncate("HTML files in ~/reports or a", max(p.w-2, 4), p.ic.Ellipsis), fg: p.th.Muted}),
+		// The folders come from [reports] dirs (~/reports by default);
+		// `adhoc report list` names them (field demo flow I11).
+		p.center(seg{text: truncate("HTML in [reports] dirs or a", max(p.w-2, 4), p.ic.Ellipsis), fg: p.th.Muted}),
 		p.center(seg{text: truncate("session's reports/ show here", max(p.w-2, 4), p.ic.Ellipsis), fg: p.th.Muted}),
 	}
 	if budget > 0 && len(out) > budget {

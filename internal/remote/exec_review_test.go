@@ -183,7 +183,7 @@ func TestSSHConfigRelativeIncludeOutsideHome(t *testing.T) {
 // Switch CLIs that reject a command exit 0; exec reports cli-error.
 func TestCLIErrorMarkers(t *testing.T) {
 	sw := Host{Name: "leaf1", Type: TypeSwitch, Vendor: "arista"}
-	if line, bad := cliError(sw, "leaf1#leaf1#% Invalid input (at token 0: uptime)\n"); !bad || !strings.Contains(line, "Invalid input") {
+	if line, bad := cliError(sw, "leaf1#leaf1#% Invalid input (at token 0: uptime)\n"); !bad || line != "% Invalid input (at token 0: uptime)" {
 		t.Errorf("arista error not found: %q %v", line, bad)
 	}
 	if _, bad := cliError(sw, "Arista vEOS\nUptime: 1 week\n"); bad {

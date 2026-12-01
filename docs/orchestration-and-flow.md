@@ -604,7 +604,8 @@ root = ""                 # 빈 값 = ~/.local/share/adhoc/worktrees, "repo" = �
    <호스트>)`, `Read(//<경로>)` 등. Edit/Write 거부나 패턴이 든 명령은 규칙을 만들지 않으므로 `--rule 'Bash(make *)'`처럼 직접
    줍니다.
 4. 규칙은 이 flow의 **그 역할**에만 붙고(flow의 나머지 역할이나 다른 flow에는 아님), 그 작업만 자기 세션을 이어 다시 돕니다.
-5. 가드가 거부할 명령은 승인해도 소용없으므로 승인 단계에서 거절합니다. 읽기 작업은 어떤 규칙을 승인해도 읽기 전용입니다.
+5. 가드가 거부할 명령은 승인해도 소용없으므로 승인 단계에서 거절합니다. `*`가 든 규칙(`Bash(git push *)`)은 `*`를 아무 단어로
+   바꾼 명령과 지운 명령을 둘 다 가드가 거부할 때 거절합니다. 읽기 작업은 어떤 규칙을 승인해도 읽기 전용입니다.
 
 계획 자체를 승인하는 단계는 없습니다(로드맵 1.3).
 
@@ -648,7 +649,8 @@ v0.10부터 worktree는 저장소 밖에 둡니다(`[worktree] root`).
 
 - 요약에는 검토·병합·정리 명령이 그대로 나옵니다: `git -C <폴더> diff <기준>...adhoc/flow-<id>`, `git -C <폴더> merge --no-ff
   adhoc/flow-<id>`, `adhoc worktree remove <flow worktree>; git -C <폴더> branch -d adhoc/flow-<id>`.
-- 보고서는 Reports 탭과 `adhoc report list`에 나오지 않습니다. `adhoc report open <경로>`로 여세요.
+- 보고서는 Reports 탭과 `adhoc report list`에 나오지 않습니다. `adhoc report open <경로>`로 여세요(flow 폴더의
+  `report/report.html`만 받아들입니다).
 - `adhoc`이라는 이름의 브랜치가 있으면 `adhoc/<x>` 브랜치를 만들 수 없습니다.
 - worktree나 `--in-place` 체크아웃이 `.claude/` 아래 경로에 있으면 Claude Code가 그 안의 편집을 막아 작업이 승인 대기로 멈추고,
   승인으로도 풀 수 없습니다. v0.10 기본 위치는 문제없지만 `root = "repo"`로 `.claude/worktrees/...` 안의 저장소를 쓸 때는
@@ -967,7 +969,7 @@ Deleted branch adhoc/flow-aa856b50 (was 7a7e439).
 > flow worktree에서 테스트를 돌리며 그 파일을 바꿨습니다. 그래서 첫 `adhoc worktree remove`가 거절되었습니다.
 >
 > ```text
-> worktree kept: removing .../flow-aa856b50 would lose:
+> worktree kept: removing .../flow-aa856b50 is refused because of:
 > - uncommitted changes (2 unstaged): lost if removed:
 >     modified: __pycache__/conv.cpython-312.pyc
 >     modified: __pycache__/test_conv.cpython-312.pyc

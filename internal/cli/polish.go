@@ -135,6 +135,10 @@ func (a *app) reportOpen(args []string) error {
 	fmt.Fprintf(a.stdout, "opened %s\n", reports.Clean(path))
 	if open.URL != "" {
 		fmt.Fprintf(a.stdout, "url: %s\n", reports.Clean(open.URL))
+	} else if res.URL != "" {
+		// The server runs but serves only the listed reports (not a
+		// flow's report).
+		fmt.Fprintln(a.stdout, "url: none (the report server serves only the reports 'adhoc report list' shows)")
 	} else {
 		fmt.Fprintln(a.stdout, "url: none while the report server is off ('adhoc report serve' starts it)")
 	}
@@ -249,6 +253,10 @@ func (a *app) cmdUsage(args []string) error {
 	rows = append(rows, []string{"(all)", f(t.Total()), f(res.SinceTotal.Total()), f(t.Input), f(t.Output),
 		f(t.CacheRead), f(t.CacheWrite), ""})
 	writeColumns(a.stdout, rows, 2)
+	if !res.Killed.IsZero() {
+		// Field demo core I10: "(all)" TOTAL below its TODAY read as an error.
+		fmt.Fprintf(a.stdout, "TOTAL covers the live sessions only; killed sessions count in the %s column\n", strings.ToUpper(label))
+	}
 	fmt.Fprintf(a.stdout, "today: %s tokens (since %s)\n", f(res.Today.Total()), usage.StartOfDay(time.Now()).Format("2006-01-02 15:04"))
 	return nil
 }
@@ -376,7 +384,7 @@ func (a *app) cmdSelfUpdate(args []string) error {
 	}
 	switch {
 	case res.Updated:
-		fmt.Fprintf(a.stdout, "updated %s: %s -> %s\n", res.Path, cur, res.Latest)
+		fmt.Fprintf(a.stdout, "%s %s: %s -> %s\n", updateVerb(cur, res.Latest), res.Path, cur, res.Latest)
 		fmt.Fprintln(a.stdout, "the claude plugin is reinstalled when adhoc next starts; sessions keep running.")
 		fmt.Fprintln(a.stdout, "restart the daemon to use the new version now: adhoc restart-daemon")
 	case res.UpdateAvailable:
@@ -427,4 +435,14 @@ func sizeText(n int64) string {
 		return strconv.FormatInt(n/1024, 10) + "K"
 	}
 	return strconv.FormatFloat(float64(n)/(1024*1024), 'f', 1, 64) + "M"
+}
+
+// updateVerb says what self-update did going from cur to installed:
+// "downgraded" for an older --version (field demo orch I4: it said
+// "updated"), else "updated".
+func updateVerb(cur, installed string) string {
+	if c, err := selfupdate.CompareVersions(installed, cur); err == nil && c < 0 {
+		return "downgraded"
+	}
+	return "updated"
 }

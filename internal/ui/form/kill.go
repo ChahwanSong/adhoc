@@ -304,6 +304,10 @@ func (m *killModel) onRemoved(msg removedMsg) (tea.Model, tea.Cmd) {
 	for _, r := range msg.res.KeptRefs {
 		lines = append(lines, "commits only it had are kept as "+r)
 	}
+	if msg.res.Gone && msg.res.Unregistered {
+		m.done(true, "✓ session stopped; the worktree was already gone", lines...)
+		return m, nil
+	}
 	if msg.res.Gone {
 		m.done(true, "✓ session stopped; the worktree was already gone (registration cleaned up)", lines...)
 		return m, nil
@@ -385,8 +389,10 @@ func (m *killModel) View() tea.View {
 		if len(m.t.Others) > 0 {
 			lines = append(lines, wrapLines(st.warning, "also used by "+sessionNames(m.t.Others)+": the worktree is kept either way")...)
 		}
+		// The letters act at once; Enter takes the highlighted row (field
+		// demo git I4: "k/r/f choose · enter ok" read as two steps).
 		lines = append(lines, st.muted.Render("the branch is kept either way"),
-			st.hints("k/r/f", "choose", "enter", "ok", "esc", "cancel"))
+			st.hints("k/r/f", "do it now", "↑/↓ enter", "choose", "esc", "cancel"))
 	case killTyping, killRefused:
 		var tail []string
 		if m.step == killRefused {
@@ -394,7 +400,11 @@ func (m *killModel) View() tea.View {
 		} else {
 			lines = append(lines, wrapLines(st.text, "This deletes the worktree with its uncommitted, untracked and ignored files.")...)
 		}
-		tail = append(tail, st.warning.Render(fmt.Sprintf("Type %s to delete it anyway:", DeleteWord)))
+		prompt := fmt.Sprintf("Type %s to delete it:", DeleteWord)
+		if m.step == killRefused {
+			prompt = fmt.Sprintf("Type %s to delete it anyway:", DeleteWord) // only after a refusal (field demo git I6)
+		}
+		tail = append(tail, st.warning.Render(prompt))
 		inY := len(tail)
 		tail = append(tail, st.focus.Render("› ")+m.in.View())
 		if m.err != "" {

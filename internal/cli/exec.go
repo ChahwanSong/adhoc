@@ -82,10 +82,15 @@ func (a *app) cmdExec(args []string) error {
 	if err != nil {
 		return err
 	}
+	command := strings.TrimSpace(strings.Join(cmdArgs, " "))
+	if len(pos) == 1 && found && command != "" {
+		// `adhoc exec gpu1,stor1 -- uptime`: the word is the host list
+		// (field demo remote I4: the hint took it for the command).
+		return usagef("exec: name the hosts with -H (or a group with -g, tags with -t): adhoc exec -H %s -- %s", pos[0], command)
+	}
 	if len(pos) > 0 {
 		return usagef("exec: put the command after --: adhoc exec -g <group> -- %s", strings.Join(pos, " "))
 	}
-	command := strings.TrimSpace(strings.Join(cmdArgs, " "))
 	if !found || command == "" {
 		return usagef("exec: missing command (adhoc exec -g <group> -- <command>)")
 	}
@@ -216,18 +221,24 @@ func remoteConfigWarnings(cfg config.Config) []string {
 // when the output goes to a pipe (adhoc exec ... | tee log): the question
 // goes to stderr and the answer comes from stdin. It reports true without
 // asking when stdin or stderr is not a terminal (scripts, Claude's Bash
-// tool, which the PreToolUse guard covers) or the guard has no objection.
+// tool, which the PreToolUse guard covers; a warning line names the
+// guard's objection) or the guard has no objection.
 func (a *app) confirmExec(selected, inv []remote.Host, command string, cfg config.Config) (bool, error) {
-	in, ok := a.stdin.(*os.File)
-	errOut, ok2 := a.stderr.(*os.File)
-	if !ok || !ok2 || !term.IsTerminal(int(in.Fd())) || !term.IsTerminal(int(errOut.Fd())) {
-		return true, nil
-	}
 	names := make([]string, len(selected))
 	for i, h := range selected {
 		names[i] = h.Name
 	}
 	line := claude.ShellQuote([]string{"adhoc", "exec", "-H", strings.Join(names, ","), "--", command})
+	in, ok := a.stdin.(*os.File)
+	errOut, ok2 := a.stderr.(*os.File)
+	if !ok || !ok2 || !term.IsTerminal(int(in.Fd())) || !term.IsTerminal(int(errOut.Fd())) {
+		// Nobody to ask: run, but say so on stderr (field demo remote I1:
+		// a script ran zpool destroy with no word at all). --yes silences it.
+		if d := remote.Check(line, inv, false, cfg.Guard); d.Action != remote.ActionAllow {
+			fmt.Fprintf(a.stderr, "adhoc: warning: no terminal to confirm on, running anyway (--yes hides this): %s\n", cleanErrorText(d.Reason))
+		}
+		return true, nil
+	}
 	d := remote.Check(line, inv, false, cfg.Guard)
 	if d.Action == remote.ActionAllow {
 		return true, nil

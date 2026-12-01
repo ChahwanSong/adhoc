@@ -125,7 +125,7 @@ func TestRenderReportsTab(t *testing.T) {
 	e.setTab(rpc.TabReports)
 	out = e.View().Content
 	checkBox(t, out, 36, 30)
-	if text := plain(out); !strings.Contains(text, "no reports yet") || !strings.Contains(text, "~/reports") {
+	if text := plain(out); !strings.Contains(text, "no reports yet") || !strings.Contains(text, "[reports] dirs") || strings.Contains(text, "~/reports") {
 		t.Errorf("empty reports tab:\n%s", text)
 	}
 }
@@ -163,7 +163,7 @@ func TestReportsTabKeys(t *testing.T) {
 	s.Reports[1].URL = "http://127.0.0.1:7337/" + tok + "/home/u/reports/evil.html"
 	m.apply(s)
 	// The URL (with the server's capability token) is copied, never shown.
-	if cmd := press(m, "y"); cmd == nil || !strings.Contains(m.flash, "copied the report URL (http://127.0.0.1:7337/") || strings.Contains(m.flash, tok) {
+	if cmd := press(m, "y"); cmd == nil || !strings.Contains(m.flash, "URL copied: http://127.0.0.1:7337/") || strings.Contains(m.flash, tok) {
 		t.Errorf("y flashed %q", m.flash)
 	}
 	run(press(m, "r"))

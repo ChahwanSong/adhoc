@@ -268,3 +268,54 @@ func TestBGSessionsUnsupported(t *testing.T) {
 		t.Errorf("snapshot BG = %+v", s.BG)
 	}
 }
+
+// TestReportsOpenFlowReport: reports.open accepts a flow's report
+// (<FlowsDir>/<id>/report/report.html), which no scan lists; other files
+// under FlowsDir and a symlinked report.html are refused (field demo flow
+// I1: `adhoc report open <flow report>` said "no report").
+func TestReportsOpenFlowReport(t *testing.T) {
+	e := newEnv(t)
+	opened := filepath.Join(e.root, "opened.log")
+	opener := filepath.Join(e.root, "opener.sh")
+	if err := os.WriteFile(opener, []byte("#!/bin/sh\nprintf '%s\\n' \"$1\" >> "+opened+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.beforeRun = func(d *Daemon) { d.reports.opener = &reports.Opener{Override: opener} }
+	e.startDaemon()
+	flows := e.d.p.FlowsDir
+	write := func(p string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("<title>flow</title>"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	good := filepath.Join(flows, "4eb3c581", "report", "report.html")
+	write(good)
+	var res rpc.ReportsOpenResult
+	e.mustCall(rpc.MethodReportsOpen, rpc.ReportsOpenParams{Path: good}, &res)
+	if !slices.Equal(res.Command, []string{opener, good}) {
+		t.Errorf("reports.open flow report = %+v", res)
+	}
+	if b, _ := os.ReadFile(opened); strings.TrimSpace(string(b)) != good {
+		t.Errorf("opener saw %q", b)
+	}
+	other := filepath.Join(flows, "4eb3c581", "logs", "x.html")
+	write(other)
+	elsewhere := filepath.Join(e.root, "x.html")
+	write(elsewhere)
+	link := filepath.Join(flows, "deadbeef", "report", "report.html")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{other, link, filepath.Join(flows, "nope", "report", "report.html")} {
+		if err := e.call(rpc.MethodReportsOpen, rpc.ReportsOpenParams{Path: bad}, nil); err == nil {
+			t.Errorf("reports.open %q accepted", bad)
+		}
+	}
+}

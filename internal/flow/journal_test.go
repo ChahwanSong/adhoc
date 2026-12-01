@@ -601,6 +601,15 @@ func TestApproveGuardDenied(t *testing.T) {
 	if _, err := h.journal().Approve(ctx, "ag", "p", []string{"Bash(rm -rf ~)"}); err == nil {
 		t.Error("an explicit rule for a guard-denied command was approved")
 	}
+	// A wildcard rule whose fixed words the guard denies is refused too
+	// (field demo flow I5); one the guard allows for some matches is not
+	// judged by its wildcard.
+	if _, err := h.journal().Approve(ctx, "ag", "p", []string{"Bash(git push *)"}); err == nil || !strings.Contains(err.Error(), "guard denies") {
+		t.Errorf("Approve(Bash(git push *)) = %v", err)
+	}
+	if err := guardDenies("Bash(rm -rf *)", h.repo); err != nil {
+		t.Errorf("guardDenies(Bash(rm -rf *)) = %v", err)
+	}
 	if tk := h.tasks("ag")["p"]; tk.State != TaskNeedsApproval {
 		t.Errorf("task = %s", tk.State)
 	}

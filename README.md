@@ -60,7 +60,7 @@
 - 더 보기: [단축키 치트시트](docs/keybindings.md), [아키텍처](docs/architecture.md), [로드맵과 백로그](docs/roadmap.md),
   [오케스트레이션 비교와 flow 사용 예시](docs/orchestration-and-flow.md),
   [회사 PC 점검표](docs/verification/wsl-checklist.md), [v0.10 검증 기록](docs/verification/v0.10.md),
-  [v0.9 검증 기록](docs/verification/v0.9.md)
+  [실사용 실증 기록(luminous)](docs/verification/field-demo-luminous.md), [v0.9 검증 기록](docs/verification/v0.9.md)
 
 ## 설치
 
@@ -174,7 +174,7 @@ adhoc            # 서버가 없으면 만들고(사이드바 + 숨김 daemon) �
      `→`로 받아 고칠 수 있음). 프로필 아래 한 줄은 그 프로필이 바꾸는 설정(model, permission mode, MCP,
      orchestrate)을 요약합니다.
    - 폴더가 git 저장소 안이면 **Worktree** 줄이 나타납니다(`Space`로 켜기, 아래 [worktree 세션](#worktree-세션)).
-   - Claude가 아직 신뢰하지 않은 폴더면 폼이 "이 폴더를 신뢰할까요?"를 묻습니다. `y`(또는 Enter)를 고르면
+   - Claude가 아직 신뢰하지 않은 폴더면 폼이 `Trust this folder?`(이 폴더를 신뢰할까요?)를 묻습니다. `y`(또는 Enter)를 고르면
      adhoc이 claude의 신뢰 대화상자에 "Yes, I trust this folder"로 대신 답합니다(↓ 후 Enter, 실행마다 한 번).
      `n`이면 세션이 뜬 뒤 직접 답하세요(기본값 "No, exit"는 세션을 종료합니다). 자동 응답은 claude가 시작되기
      전에 보이는 신뢰 대화상자에만 하며, 다른 대화상자(권한 요청 등)에는 절대 키를 보내지 않습니다.
@@ -235,7 +235,8 @@ adhoc doctor          # 환경 진단
 - 창 높이가 20줄 미만이면 사이드바가 압축 모드(세션마다 한 줄, 선택한 세션만 두 줄)로 바뀌고, 터미널이 좁으면
   사이드바 폭이 창의 35%(최소 24칸)로 줄어 슬롯에 claude를 쓸 자리를 남깁니다.
 
-사이드바 순서는 고정입니다(고정 세션 먼저, 그다음 생성 순서이고 `J`/`K`로 바꿀 수 있음). 상태가 바뀌어도 순서가
+사이드바 순서는 고정입니다(고정 세션 먼저, 그다음 생성 순서이고 `J`/`K`로 바꿀 수 있음; 화면에서 덜 움직이도록
+새로 고정한 세션은 고정 묶음의 끝으로, 고정을 푼 세션은 나머지의 맨 위로 갑니다). 상태가 바뀌어도 순서가
 바뀌지 않으므로 `M-1`…`M-9`는 항상 같은 세션을 가리킵니다. `o`(또는 `ui.group_by_status = true`)는 상태별
 묶음으로 보여 줄 뿐 순서와 `M-1`…`M-9`는 그대로입니다.
 
@@ -245,8 +246,9 @@ adhoc doctor          # 환경 진단
 타일로 보여 줍니다(1개 1x1, 2개 좌우 1x2, 3–4개 2x2). 사이드바에서 `Space`로 표시한 세션이 있으면 그 세션들을,
 없으면 표시 중인 세션 → 주의가 필요한 세션 → 나머지 순서로 고릅니다. 슬롯과 같은 swap 방식이라 claude는 다시
 시작하지 않고, 상태줄 왼쪽에 `▦ grid M-w leave`가 보입니다. 칸마다 테두리에 `<이름>[ · ⎇ 브랜치] · <상태>`가 상태
-색으로 표시되고 선택한 칸의 이름이 강조됩니다. `M-z`는 선택한 칸을 줌하고, `M-r`·`M-a`·`M-g`는 선택한 칸의
-세션에 적용됩니다. 그리드에 보이는 세션의 완료는 본 것으로 처리됩니다.
+색으로 표시되고 선택한 칸의 이름이 강조됩니다. 칸은 마우스로 클릭하거나 tmux prefix 뒤 방향키(`C-b ←/→/↑/↓`,
+`C-b o`는 다음 칸)로 고르고, 키 입력은 선택한 칸의 claude로 갑니다. `M-z`는 선택한 칸을 줌하고, `M-r`·`M-a`·`M-g`는
+선택한 칸의 세션에 적용됩니다. 그리드에 보이는 세션의 완료는 본 것으로 처리됩니다(터미널이 연결돼 있을 때).
 
 - 나가기: `M-w`를 다시 누르거나, 아무 세션이나 표시하거나(`M-j`/`M-k`, `M-1`…, 사이드바 `Enter`, 팔레트),
   `M-s`로 사이드바로 가면 모든 pane이 원래 창으로 돌아가고 슬롯 크기로 맞춰집니다.
@@ -258,7 +260,7 @@ adhoc doctor          # 환경 진단
 - `M-x` 팔레트는 세션(Enter로 표시), 동작(새 세션, 표시 중인 세션의 재개·이름 변경·종료·고정·순서 이동·
   오케스트레이션 토글·이벤트·git·줌, 일시정지할 수 있는 세션마다 "Suspend session"과 한 번에 하는 "Suspend idle
   sessions", 그리드, 테마, doctor, 도움말, detach, New flow…, Reports, 리포트 서버 시작/중지, 최근 리포트 20개 열기,
-  Token usage, Claude background sessions와 각 세션 attach, Check for updates, Update adhoc(확인 후)), 최근
+  Token usage, Claude background sessions와 각 세션 attach, `Update: check for a new release`, `Update: install the latest release`(확인 후)), 최근
   폴더(Enter로 그 폴더에서 새 세션)를 한 목록에서 찾습니다. `Tab`/`Shift+Tab`은 종류
   필터(전체·세션·동작·폴더), 클릭으로 실행, `Esc`로 닫기. 한글은 초성으로도 찾습니다.
 - `M-/`(또는 `M-?`, 사이드바 `?`) 도움말은 실제 바인딩(설정의 `[keys]` 반영)·사이드바·탭·팝업 키와 Claude Code·
@@ -282,7 +284,7 @@ adhoc doctor          # 환경 진단
 |---|---|---|
 | `M-j` / `M-k` | `M-ㅓ` / `M-ㅏ` | 다음 / 이전 세션 표시 (사이드바 순서, 끝에서 처음으로 순환; 일시정지 `⏸` 세션은 표시하면서 시작) (`next`, `prev`) |
 | `M-1` … `M-9` | | 사이드바 n번째 세션 표시 (`jump1`…`jump9`) |
-| `M-u` | `M-ㅕ` | 주의가 필요한 다음 세션 (입력 필요 먼저, 그다음 안 본 완료; 오래된 순) (`attention`) |
+| `M-u` | `M-ㅕ` | 주의가 필요한 다음 세션 (입력 필요 먼저, 그다음 안 본 완료; 오래된 순; 없으면 상태줄에 `nothing needs attention`) (`attention`) |
 | `M-s` | `M-ㄴ` | 사이드바 ↔ 세션 포커스 토글 (`focus`) |
 | `M-n` | `M-ㅜ` | 새 세션 폼 (`new`) |
 | `M-x` | `M-ㅌ` | 명령 팔레트 (`palette`) |
@@ -436,8 +438,12 @@ git 배지는 daemon이 `git status --porcelain=v2 --branch`로 확인합니다:
 
 **알림**은 입력 필요(권한 요청·질문·대화상자), 보이지 않는 세션의 완료, 오류(StopFailure), 비정상 종료에 보냅니다.
 같은 세션·같은 종류는 10초에 한 번만 보내고, 완료 알림은 3초 기다렸다가(서브에이전트 결과를 받는 자동 턴이
-이어지면 취소) 보냅니다. 표시 중인 세션의 완료는 알리지 않습니다. flow가 끝나거나 실패하거나 승인을 기다리거나
-예산이 바닥날 때도 한 번 알립니다. tmux 메시지(화면 아래 한 줄, 4초)는 항상 나오고, 나머지는 `[notify]`로 켭니다:
+이어지면 취소) 보냅니다. 표시 중인 세션의 완료는 알리지 않습니다. 단, 연결된 터미널이 없을 때(`M-q`로 나갔거나
+터미널을 닫음) 끝난 턴은 표시 중이던 세션이나 그리드 타일이라도 안 본 완료(`✓`)로 남습니다. 이때 tmux 메시지·BEL·OSC는
+받을 터미널이 없어 나가지 않고 다시 연결해도 다시 보내지 않으므로(WSL의 `windows_toast`만 전달됨), 다시 연결한 뒤
+주의 띠의 칩과 `M-u`로 확인하세요(완료 후 3초 안에 다시 연결해 그 세션이 화면에 보이면 본 것으로 처리됩니다).
+flow가 끝나거나 실패하거나 승인을 기다리거나 예산이 바닥날 때도 한 번 알립니다. 연결된 터미널에는 tmux 메시지(화면
+아래 한 줄, 4초)가 항상 나오고, 나머지는 `[notify]`로 켭니다:
 
 | 키 | 동작 | 필요한 터미널 설정 |
 |---|---|---|
@@ -561,7 +567,7 @@ ultracode·Orca·herdr 등 다른 제품과의 자세한 비교, flow 기능 레
 reviewer/tester로 결과를 검증하고 보고합니다. 오케스트레이터는 무거운 읽기·수정·실행을 직접 하지 않고 에이전트에게
 맡기며, 끝에 무엇을 했는지·검증 근거·남은 문제를 짧게 보고합니다. 고치기·재검증은 하위 작업마다 최대 2회입니다.
 
-- **켜고 끄기**: `M-a`(`M-ㅁ`), 사이드바 `a`, 팔레트의 "Toggle orchestration", `adhoc orchestrate [on|off|toggle]
+- **켜고 끄기**: `M-a`(`M-ㅁ`), 사이드바 `a`, 팔레트의 "Toggle orchestration", `adhoc orchestrate [on|off|toggle|status]
   [<id|name>]`. 세션별로 DB에 저장되며 claude를 다시 시작하지 않고 **다음 프롬프트부터** 적용됩니다. 새 세션의
   기본값은 프로필의 `orchestrate`입니다(내장 `orchestrator` 프로필은 켜짐: `adhoc new --profile orchestrator`).
 - **역할 에이전트** (`subagent_type`은 `adhoc:<역할>`; 모두 `model: inherit`라 세션의 모델을 그대로 씁니다. 게이트웨이가
@@ -682,7 +688,8 @@ adhoc flow list
 - 허용되지 않은 도구 호출은 묻지 않고 거부되고, 그 작업은 **승인 필요**(`!`)가 됩니다. 다른 작업은 계속 돕니다.
   Flows 탭의 `a`(또는 `adhoc flow approve <id> <작업>`)는 거부된 호출을 규칙(`Bash(<정확한 명령>)` 등)으로 이 flow의
   **그 작업 역할에만** 허용하고 그 작업만 자기 세션을 이어 다시 실행합니다. 넓은 규칙은 `--rule 'Bash(make *)'`로
-  직접 줍니다.
+  직접 줍니다. 목표에 "꼭 `chmod +x`" 같은 단계가 있으면 planner는 그 단계를 빼지 않고 브리프에 남겨 승인을 거치게
+  하며, 계획이 다루지 못한 부분이나 가정은 요약과 `adhoc flow show`의 `Planner notes:` 줄에 나옵니다.
 - 가드([원격 명령 가드](#원격-명령-가드))는 flow 작업자에서 항상 **거부**로 동작하고 승인해도 풀리지 않습니다. flow
   작업자에게는 원격 명령에 더해 **파괴적인 로컬 명령**(작업 폴더 밖을 지우는 `rm`, `git reset --hard`·`clean`·`push`,
   `tmux`, `pkill` 등)도 거부합니다. 대화형 세션의 로컬 명령은 막지 않습니다.
@@ -709,7 +716,8 @@ adhoc flow list
 flow 브랜치 `adhoc/flow-<id>`에 `--no-ff` 병합됩니다. 충돌하면 implementer 작업자가 해결하고, 그래도 안 되면 진행 중인
 merge를 남긴 채 멈춥니다(직접 해결하거나 `merge --abort` 뒤 resume). 요약(`adhoc flow show <id>`)에 나온 명령(`git diff`,
 `git merge --no-ff`, `adhoc worktree remove`)으로 검토·병합·정리합니다. 작업자의 기록은 `adhoc flow logs <id> [작업]`,
-`adhoc flow promote <id> <작업>`(탭의 `P`)은 작업자의 대화를 새 adhoc 세션으로 열어 직접 이어 가게 합니다. `--report`를 주면 끝에
+`adhoc flow promote <id> <작업>`(탭의 `P`)은 작업자의 대화를 새 adhoc 세션으로 열어 직접 이어 가게 합니다(`P`는 flow를 시작한
+폴더가 신뢰된 상태면 worktree 세션처럼 신뢰 대화상자에 대신 답하고, 아니면 세션에서 직접 답하라고 알려 줌; CLI는 `--trust`). `--report`를 주면 끝에
 reporter가 HTML 보고서를 `~/.local/state/adhoc/flows/<id>/report/report.html`에 씁니다(요약의 `Report:` 줄).
 
 ## git과 worktree
@@ -763,8 +771,11 @@ worktree 폴더가 지워진 뒤에도 git 등록을 정리할 수 있게 합니
 - flow의 worktree(`flow-<id>`, `flow-<id>-<작업>`, 읽기 작업용 스냅샷 `….v`)도 같은 위치를 따르고, v0.10 전에 시작한
   flow는 이어서 실행해도 저장소 안에 남습니다.
 - `[git] remotes`에 적은 저장소 경로는 저장소 밖 worktree에도 적용됩니다.
-- Claude의 폴더 신뢰는 git 루트에서 멈추므로 worktree는 예전부터 저장소의 신뢰를 물려받지 않았습니다. 지금처럼
+- Claude의 폴더 신뢰는 git 루트에서 멈추므로 worktree는 저장소의 신뢰를 물려받지 않는 것으로 다룹니다. 지금처럼
   worktree 세션을 만들 때 원래 저장소가 신뢰된 상태면 adhoc이 신뢰 대화상자에 대신 답합니다(바뀐 것 없음).
+  Claude Code 버전에 따라(2.1.333에서 확인) claude가 worktree를 저장소처럼 신뢰해 대화상자 자체를 띄우지 않기도 하는데,
+  그때 adhoc은 보낼 키가 없으니 아무것도 하지 않습니다. 이 경우 `adhoc doctor`의 `Folder trust`가 worktree 세션을
+  신뢰 안 됨으로 보일 수 있으나 무시해도 됩니다.
 
 worktree 세션을 종료하면(사이드바 `x`, 팔레트 "Kill session") 무엇을 할지 묻습니다:
 
@@ -874,7 +885,9 @@ adhoc exec -g gpu --json -- 'df -h /data' | jq '.results[] | {host, err_class, s
   호스트별 시간 제한은 `--timeout`(기본 30초); 시간이 지나면 기다리기를 그만둘 뿐 원격 명령은 끝까지 돌 수
   있습니다. 실패는 `timeout`, `dns`, `auth`, `hostkey`, `exit`, `connect`, `canceled`, `cli-error`로 분류해 해결
   방법과 함께 보여 줍니다.
-- 터미널에서 직접 실행할 때 가드가 물을 명령이면 사유를 보여 주고 `y`를 기다립니다(`--yes`로 생략).
+- 터미널에서 직접 실행할 때 가드가 물을 명령이면 사유를 보여 주고 `y`를 기다립니다(`--yes`로 생략). 터미널이 없으면
+  (스크립트, cron, `</dev/null`) 물을 사람이 없어 그대로 실행하되 stderr에 `adhoc: warning: no terminal to confirm on, running
+  anyway` 한 줄과 사유를 남깁니다. claude의 Bash 도구가 실행한 `adhoc exec`은 PreToolUse 가드가 따로 묻습니다.
 - 스위치(Arista·Cisco·Juniper)는 `ssh -tt`로 CLI를 열어 페이징 끄기와 명령을 입력하고, 줄 첫머리의 장비 오류 표시
   (`% Invalid input` 등)를 `cli-error`로 보고합니다. SONiC·Cumulus는 리눅스처럼 실행합니다.
 - `--json`은 에이전트용입니다: `{command, total, ok, failed, results[]}`.
@@ -1043,6 +1056,8 @@ claude가 만든 HTML 리포트를 모아 보고 Windows 브라우저로 여는 
   환경에 `ADHOC_OPENER=<절대 경로>`(그 프로그램을 `<경로> <파일>`로 실행; `adhoc`을 실행한 셸의 값이 서버로 넘어감).
   브라우저를 띄우지 못하면(wslview·interop·xdg-open 없음) 로컬 서버를 그 자리에서 켜고(기억하지 않음), 사이드바는
   토큰이 든 URL을 클립보드에 복사하고 `http://127.0.0.1:7337/…`만 보여 줍니다. 전체 URL은 `adhoc report open`이 출력합니다.
+  flow 보고서(`adhoc flow new --report`가 쓰는 `~/.local/state/adhoc/flows/<id>/report/report.html`)는 목록에 없지만
+  `adhoc report open <그 경로>`로 열 수 있습니다(로컬 서버는 목록에 있는 보고서만 제공).
 - **로컬 서버** (`s`, `adhoc report serve [--stop]`): `127.0.0.1`에만 바인딩하는 정적 서버를 켜고
   `http://127.0.0.1:7337/<토큰>/` 같은 URL을 보여 줍니다(포트가 쓰이면 다음 빈 포트). WSL2의 localhost 전달로
   Windows 브라우저에서도 열립니다. `<토큰>`은 서버를 켤 때마다 새로 만드는 128비트 무작위 값이고, 토큰이 없거나
@@ -1127,7 +1142,7 @@ adhoc nav next|prev|jump <n>|attention
 adhoc focus sidebar|slot|toggle|hosts|sessions|flows|reports
 adhoc theme [<이름>]             테마 목록 / 실행 중인 adhoc의 테마 바꾸기 (유지됨)
 adhoc grid toggle [<id|name>...] 그리드 보기 (세션 최대 4개)
-adhoc orchestrate [on|off|toggle] [<id|name>]
+adhoc orchestrate [on|off|toggle|status] [<id|name>]  (status: 바꾸지 않고 상태만)
 adhoc events <id|name> [--limit N] [--plain]
 adhoc git [status|diff|log|commit|push] [<id|name>] [--plain]
           [log -n N] [commit -m MSG [--all] [--yes]] [push [--remote R]]
@@ -1189,6 +1204,7 @@ sha256을 확인한 뒤, 실행 중인 바이너리 자리에 임시 파일을 �
 | `ssh`, `ssh.control`, `hosts` | OpenSSH 설치, ControlMaster 소켓 디렉터리, 인벤토리(파싱 오류, 호스트 수). 어떤 호스트에도 접속하지 않음 |
 | `guard.inputs` | `Guard inputs`: 가드를 좌우하는 파일 수(config.toml, hosts.toml, ssh 설정과 Include, hosts-cache.json, 플러그인 폴더; [원격 명령 가드](#원격-명령-가드)). 힌트는 위의 `permissions.deny` 스니펫 (`--json`에서는 규칙 목록 JSON) |
 | `keys`, `theme` | `[keys]`의 거부·무시된 항목과 다른 프로그램 단축키와 겹치는 키, 알 수 없는 `ui.theme` |
+| `config` | `Config`: `[keys]` 밖의 설정 경고(`[limits]`, `[flow]`, `[reports]`, `[worktree]`, `[guard]`, `[remote]`, `[roles]` …의 잘못된 값을 기본값으로 바꾸거나 건너뛴 것). 경고가 없으면 설정 파일 경로만 |
 | `probe` | `--probe`일 때만: `claude -p`로 아주 짧은 요청 한 번(최대 90초). 인증·모델·네트워크 오류를 분류하고, 성공하면 응답한 모델, Agent·Workflow 도구 유무, Anthropic이 직접 응답했는지(게이트웨이 여부) |
 | `probe.schema` | `Structured output probe`, `--probe`일 때만 (v0.10): flow planner와 같은 호출(`claude -p --output-format json --json-schema <작은 스키마>`)을 `[flow] model`(비어 있으면 `haiku`)로 보냄(최대 60초). `✓ structured output OK; requested haiku, served <모델>; cost reported`. `✗ no structured_output in the result`는 게이트웨이가 `--json-schema`의 도구 스키마를 전달하지 않는다는 뜻으로, flow planner와 reviewer가 동작하지 않습니다. 경고는 `⚠ structured output OK; requested haiku, served <모델>` 줄 아래 힌트(`→`)로 나옵니다: `→ gateway reports no cost: …`는 `total_cost_usd`가 0이라 USD 예산이 어림값이라는 뜻(토큰 예산 권장), `→ the gateway serves <모델> for haiku; …`는 게이트웨이가 모델을 바꿔 보낸다는 뜻이며, 둘 다면 두 줄입니다. `ANTHROPIC_DEFAULT_*_MODEL`로 지정한 모델은 값 대신 `$ANTHROPIC_DEFAULT_HAIKU_MODEL`처럼 보이고 경고하지 않습니다. 자세한 해석은 [WSL 점검표 10번](docs/verification/wsl-checklist.md) |
 
@@ -1474,7 +1490,8 @@ TLS 검사(사내 인증서)면 `NODE_EXTRA_CA_CERTS`. 셸에만 두지 말고 `
 **알림이 안 와요.**
 tmux 메시지는 항상 나옵니다. BEL은 Windows Terminal 프로필의 `bellStyle`, 데스크톱 알림은 `"allowOSC777": true`와
 `[notify] osc777 = true`가 필요하고, `[notify]`를 바꾼 뒤에는 daemon을 다시 띄워야 합니다(`adhoc
-restart-daemon`). `adhoc notify test`로 확인하세요.
+restart-daemon`). `adhoc notify test`로 확인하세요. 터미널이 연결되어 있지 않을 때(`M-q`로 나갔거나 터미널을
+닫음) 끝난 턴은 알림 없이 안 본 완료(`✓`)로만 남습니다(다시 연결한 뒤 `M-u`).
 
 **리포트가 브라우저로 안 열려요.**
 WSL에서는 `wslview`(패키지 `wslu`)가 있으면 그것을, 없으면 `explorer.exe`를 씁니다. Windows 실행 연동(interop)이 꺼져
@@ -1563,7 +1580,8 @@ scripts/release.sh v0.9.0  # dist/에 릴리스 tarball 2개 + checksums.txt
   `/fake perm`, `/fake subagents`, `/fake write <경로>`, `agents --json`, `attach <id>`, `-p` flow 작업자 등).
 - 실제 claude 스모크는 격리된 `ADHOC_HOME`과 `--model haiku`로 돌고, 신뢰 대화상자에는 답하지 않으므로 대상 폴더를 미리
   신뢰해 두어야 합니다. 시나리오와 결과는 [docs/verification/v0.10.md](docs/verification/v0.10.md)와
-  [v0.9.md](docs/verification/v0.9.md). 실제 회사 PC에서 손으로 확인할 항목은
+  [v0.9.md](docs/verification/v0.9.md). 모든 기능을 실제 claude(haiku)와 실제 TUI로 실증하고 고친 기록은
+  [docs/verification/field-demo-luminous.md](docs/verification/field-demo-luminous.md). 실제 회사 PC에서 손으로 확인할 항목은
   [docs/verification/wsl-checklist.md](docs/verification/wsl-checklist.md).
 - 문서: [아키텍처](docs/architecture.md), [로드맵](docs/roadmap.md),
   [오케스트레이션 비교와 flow 사용 예시](docs/orchestration-and-flow.md), 설계
@@ -1690,4 +1708,6 @@ resource check), `go test -race ./...`, and the opt-in real-claude smokes `scrip
 process model and data flow, [docs/orchestration-and-flow.md](docs/orchestration-and-flow.md) (Korean) for a comparison
 with ultracode and other orchestrators plus a step-by-step flow walkthrough, [docs/roadmap.md](docs/roadmap.md) for the
 open backlog, and
-[docs/verification/v0.10.md](docs/verification/v0.10.md) for the latest verification record.
+[docs/verification/v0.10.md](docs/verification/v0.10.md) for the latest verification record
+([docs/verification/field-demo-luminous.md](docs/verification/field-demo-luminous.md): a field demo of every feature with
+the real claude and the fixes it led to).

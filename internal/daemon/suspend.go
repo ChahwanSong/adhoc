@@ -176,11 +176,15 @@ func (d *Daemon) suspendCheck(s *session, now time.Time, idleFor time.Duration) 
 	case d.onScreen(s):
 		return fmt.Sprintf("session %q is in the grid; leave the grid first", name), "in the grid: leave it first"
 	case s.info.State != status.Idle && s.info.State != status.Done:
-		return fmt.Sprintf("session %q is %s; only an idle session can be suspended", name, stateWord(s.info.State)),
-			stateWord(s.info.State) + ": idle only"
+		verb := "is " + stateWord(s.info.State)
+		if s.info.State == status.NeedsInput {
+			verb = "needs input" // not "is needs input"
+		}
+		return fmt.Sprintf("session %q %s; only an idle or done session can be suspended", name, verb),
+			stateWord(s.info.State) + ": idle/done only"
 	case len(s.info.Subagents) > 0:
 		return fmt.Sprintf("session %q has running subagents", name), "has running subagents"
-	case idleFor > 0 && now.Sub(idleSince(s)) < idleFor:
+	case idleFor > 0 && now.Sub(d.idleSince(s)) < idleFor:
 		return fmt.Sprintf("session %q has been idle off screen for less than %s", name, idleText(idleFor)),
 			"idle under " + idleText(idleFor)
 	}
@@ -190,12 +194,19 @@ func (d *Daemon) suspendCheck(s *session, now time.Time, idleFor time.Duration) 
 // idleSince is when s became idle off screen: its last state change, or
 // when it left the slot or the grid if that was later (reading a session
 // for an hour does not make it idle for an hour once the user looks
-// away).
-func idleSince(s *session) time.Time {
-	if s.lastOnScreen.After(s.info.Since) {
-		return s.lastOnScreen
+// away). It is never before the daemon started (d.runSince): the last
+// time on screen lives only in memory, so right after a restart-daemon, a
+// respawn or a self-update a session the user was reading seconds earlier
+// would otherwise count as idle off screen since its last state change.
+func (d *Daemon) idleSince(s *session) time.Time {
+	t := s.info.Since
+	if s.lastOnScreen.After(t) {
+		t = s.lastOnScreen
 	}
-	return s.info.Since
+	if d.runSince.After(t) {
+		t = d.runSince
+	}
+	return t
 }
 
 // noteOnScreen records now as the last time each session on screen was
@@ -388,7 +399,7 @@ func (d *Daemon) autoSuspend(ctx context.Context) {
 		if ok, _ := d.suspendable(s, now, after); !ok {
 			continue
 		}
-		if err := d.suspend(ctx, s, "idle "+idleText(now.Sub(idleSince(s)))); err != nil {
+		if err := d.suspend(ctx, s, "idle "+idleText(now.Sub(d.idleSince(s)))); err != nil {
 			d.logOnce("auto-suspend: %v", err)
 		}
 	}

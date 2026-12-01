@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ChahwanSong/adhoc/internal/claude"
 	"github.com/ChahwanSong/adhoc/internal/config"
 	"github.com/ChahwanSong/adhoc/internal/flow"
 	"github.com/ChahwanSong/adhoc/internal/paths"
@@ -101,7 +102,9 @@ func (a *app) flowAction(p paths.Paths, j *flow.Journal, verb, id, task string) 
 	if err != nil {
 		return form.FlowAction{}, err
 	}
-	head := fmt.Sprintf("Flow %s: %s", f.ID, clipRunes(oneLine(f.Goal), 200))
+	// One or two lines of the goal: the popup is 76x22 and the denials,
+	// rules and buttons matter more.
+	head := fmt.Sprintf("Flow %s: %s", f.ID, clipRunes(oneLine(f.Goal), 120))
 	needTask := func() (*store.FlowTask, error) {
 		if task == "" {
 			return nil, fmt.Errorf("form flow %s: want <id> <task>", verb)
@@ -132,7 +135,7 @@ func (a *app) flowAction(p paths.Paths, j *flow.Journal, verb, id, task string) 
 		for _, d := range o.Result.Denials {
 			lines = append(lines, "  "+oneLine(d.Tool)+": "+clipRunes(oneLine(d.Input), 160))
 		}
-		lines = append(lines, "", "Approving allows, for every worker of this flow:")
+		lines = append(lines, "", "Approving allows, for every "+oneLine(t.Role)+" worker of this flow:")
 		for _, r := range rules {
 			lines = append(lines, "  "+clipRunes(oneLine(r), 160))
 		}
@@ -201,11 +204,22 @@ func (a *app) flowAction(p paths.Paths, j *flow.Journal, verb, id, task string) 
 				if err != nil {
 					return "", err
 				}
+				// The task's worktree is adhoc's own, outside the repository,
+				// so claude never trusts it by itself: like a worktree session
+				// of M-n, it is trusted when the flow's folder is (field demo
+				// flow I9: P opened on claude's trust dialog).
+				trust := false
+				if ok, err := claude.IsTrusted(p.ClaudeJSON, f.Cwd); err == nil && ok {
+					trust = true
+				}
 				var res rpc.NewResult
-				if err := callAt(p, rpc.MethodSessionNew, rpc.NewParams{Name: pr.Name, Cwd: pr.Cwd, Resume: pr.SessionUUID}, &res); err != nil {
+				if err := callAt(p, rpc.MethodSessionNew, rpc.NewParams{Name: pr.Name, Cwd: pr.Cwd, Resume: pr.SessionUUID, Trust: trust}, &res); err != nil {
 					return "", err
 				}
 				msg := fmt.Sprintf("session %s (%s) continues task %s", short8(res.ID), oneLine(pr.Name), oneLine(task))
+				if !trust {
+					msg += "; claude asks whether to trust its folder: answer in the session (or adhoc flow promote --trust)"
+				}
 				if !flow.Final(f.State) {
 					msg += fmt.Sprintf("; note: flow %s is %s, resuming it would run this conversation twice", id, stateText(f.State))
 				}
@@ -241,17 +255,24 @@ func (a *app) followFlowView(p paths.Paths, cfg config.Config, j *flow.Journal, 
 			if err != nil {
 				return flowview.Flow{}, err
 			}
-			f := flowview.Flow{ID: v.ID, State: v.State, Goal: v.Goal, Error: v.Error, Summary: v.Summary,
-				Done: v.Done, Total: v.Total, Running: v.Running, Spend: spendLine(v)}
-			for _, t := range v.Tasks {
-				f.Tasks = append(f.Tasks, flowview.Task{ID: t.ID, Title: t.Title, Role: t.Role, Kind: t.Kind,
-					State: t.State, Detail: t.Detail, Attempt: t.Attempt})
-			}
-			return f, nil
+			return liveFlow(v), nil
 		},
 		Tail: tail.tail,
 	}
 	return flowview.Run(src, task, activeTheme(p, cfg))
+}
+
+// liveFlow is flow v as the live view shows it.
+func liveFlow(v flowView) flowview.Flow {
+	f := flowview.Flow{ID: v.ID, State: v.State, Goal: v.Goal, Error: v.Error, Summary: v.Summary,
+		Done: v.Done, Total: v.Total, Running: v.Running, Spend: spendLine(v)}
+	for _, t := range v.Tasks {
+		f.Tasks = append(f.Tasks, flowview.Task{ID: t.ID, Title: t.Title, Role: t.Role, Kind: t.Kind,
+			// Not "running" with a spinner once no runner holds the flow
+			// (field demo flow N4).
+			State: flow.ShownTaskState(t.State, v.Running), Detail: t.Detail, Attempt: t.Attempt})
+	}
+	return f
 }
 
 // logTailer renders the end of a task's latest worker log, caching the

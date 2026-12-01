@@ -44,9 +44,15 @@ func (r *run) synthesize(ctx context.Context, state, reason string) string {
 func (r *run) summary(state, reason string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Flow %s: %s\n", r.flow.ID, state)
-	fmt.Fprintf(&b, "Goal: %s\n", firstLine(r.flow.Goal))
+	// Every line of the goal (the TUI form takes several), joined.
+	fmt.Fprintf(&b, "Goal: %s\n", oneLineText(r.flow.Goal))
 	if reason != "" {
 		fmt.Fprintf(&b, "Reason: %s\n", firstLine(reason))
+	}
+	if n := oneLineText(r.flow.Notes); n != "" {
+		// The planner's assumptions, and any part of the goal the plan
+		// could not cover: the user has to see them to trust "done".
+		fmt.Fprintf(&b, "Planner notes: %s\n", n)
 	}
 	done, merged := 0, 0
 	var lines, refused, kept []string
@@ -74,7 +80,9 @@ func (r *run) summary(state, reason string) string {
 			refused = append(refused, fmt.Sprintf("  %s: %s", t.ID, oneLineText(o.Note)))
 			text = "Claude config refused (see below)"
 		}
-		line := fmt.Sprintf("  [%s] %s (%s, %s", t.State, t.ID, CanonicalRole(t.Role), t.Kind)
+		// The summary is written as the run ends: a task still stored
+		// running was stopped with it (field demo flow N4).
+		line := fmt.Sprintf("  [%s] %s (%s, %s", ShownTaskState(t.State, false), t.ID, CanonicalRole(t.Role), t.Kind)
 		if t.Attempt > 1 {
 			line += fmt.Sprintf(", attempt %d", t.Attempt)
 		}

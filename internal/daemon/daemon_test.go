@@ -128,6 +128,9 @@ type testEnv struct {
 	hooks   bool   // sessions load the adhoc plugin
 	// beforeRun, if set, adjusts each Daemon between New and Run.
 	beforeRun func(*Daemon)
+	// noViewer keeps the real attached-terminal check (none is attached
+	// to a test server): a shown session then counts as unseen.
+	noViewer bool
 
 	d      *Daemon
 	cancel context.CancelFunc
@@ -266,6 +269,11 @@ func (e *testEnv) startDaemon() {
 	d, err := New(e.p, e.cfg, "test", stubBin)
 	if err != nil {
 		e.t.Fatal(err)
+	}
+	if !e.noViewer {
+		// No terminal is attached to the test servers: act as if one
+		// were, so a shown session's turn counts as seen (viewer.go).
+		d.viewerAttached = func(context.Context) bool { return true }
 	}
 	if e.beforeRun != nil {
 		e.beforeRun(d)
@@ -1278,6 +1286,14 @@ func TestAttentionOrder(t *testing.T) {
 	}
 	if _, ok := attentionTarget([]string{"x"}, "x"); ok {
 		t.Error("attentionTarget cycled to the shown session itself")
+	}
+	// Nowhere to go: M-u says why instead of doing nothing (field demo
+	// core I3).
+	if m := attentionNone(0); !strings.Contains(m, "nothing needs attention") {
+		t.Errorf("attentionNone(0) = %q", m)
+	}
+	if m := attentionNone(1); !strings.Contains(m, "only the shown session") {
+		t.Errorf("attentionNone(1) = %q", m)
 	}
 }
 

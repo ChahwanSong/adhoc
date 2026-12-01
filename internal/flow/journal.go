@@ -81,6 +81,21 @@ func NewID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// TaskInterrupted is how a task shows that is stored running while no
+// runner holds its flow (cancelled, out of budget, the runner gone): it
+// is not running, and adhoc flow resume continues it. It is never stored.
+const TaskInterrupted = "interrupted"
+
+// ShownTaskState is a task's state as views show it: TaskRunning only
+// while a runner holds its flow (runner), else TaskInterrupted (field
+// demo flow I6, N4).
+func ShownTaskState(state string, runner bool) string {
+	if state == TaskRunning && !runner {
+		return TaskInterrupted
+	}
+	return state
+}
+
 // Final reports whether a flow state needs a human (approve, resume) to
 // go on: done, failed, needs_approval or cancelled.
 func Final(state string) bool {
@@ -456,17 +471,31 @@ func readRule(tool, p string) string {
 // destructive local command, a dangerous remote one): approving it would
 // only send the task back to needs_approval. dir is the worker's
 // directory, against which the hook judges paths.
+//
+// A rule with wildcards ("Bash(git push *)") is checked with every '*'
+// read as a plain word and as nothing: it is refused only when the guard
+// denies both, i.e. when its fixed words already are what the guard
+// denies (field demo flow I5: "Bash(git push *)" was accepted, the task
+// re-ran and was denied again).
 func guardDenies(rule, dir string) error {
 	cmd, ok := strings.CutPrefix(rule, "Bash(")
-	if !ok || !strings.HasSuffix(cmd, ")") || strings.Contains(cmd, "*") {
+	if !ok || !strings.HasSuffix(cmd, ")") {
 		return nil
 	}
 	cmd = strings.TrimSuffix(cmd, ")")
-	if d := remote.CheckWith(cmd, nil, remote.CheckOptions{Unattended: true, Flow: true, Cwd: dir}); d.Action == remote.ActionDeny {
-		return fmt.Errorf("the adhoc guard denies `%s` in flow workers whatever the rules say (%s); approving it cannot help: "+
-			"leave that step to an interactive session, or resume after doing it yourself", cmd, d.Pattern)
+	opts := remote.CheckOptions{Unattended: true, Flow: true, Cwd: dir}
+	samples := []string{cmd}
+	if strings.Contains(cmd, "*") {
+		samples = []string{strings.ReplaceAll(cmd, "*", "x"), strings.TrimSpace(strings.ReplaceAll(cmd, "*", ""))}
 	}
-	return nil
+	var d remote.Decision
+	for _, c := range samples {
+		if d = remote.CheckWith(c, nil, opts); d.Action != remote.ActionDeny {
+			return nil
+		}
+	}
+	return fmt.Errorf("the adhoc guard denies `%s` in flow workers whatever the rules say (%s); approving it cannot help: "+
+		"leave that step to an interactive session, or resume after doing it yourself", cmd, d.Pattern)
 }
 
 // checkRule rejects rules that cannot be passed to --allowedTools as one

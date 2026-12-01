@@ -218,6 +218,8 @@ func TestPlannerPromptPermissions(t *testing.T) {
 		"implementer, tester, reporter, git-steward: read and edit files in their working directory; shell commands only when they match Bash(go test *)",
 		"Worker permissions.",
 		"checked by reading the files",
+		"keep that step in the brief", // a required step goes through approval (field demo flow I3)
+		"in notes: the user reads them",
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("planner prompt lacks %q:\n%s", want, p)

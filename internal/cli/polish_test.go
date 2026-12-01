@@ -94,13 +94,14 @@ func TestUsageCommand(t *testing.T) {
 	u := rpc.Usage{Input: 1200, Output: 300, CacheRead: 5_000_000, CacheWrite: 800}
 	ta.d.results = map[string]any{rpc.MethodUsageGet: rpc.UsageResult{
 		Sessions: []rpc.SessionUsage{{ID: "s1", Name: "api", Total: u, Since: rpc.Usage{Output: 300}, Messages: 4}},
-		Total:    u, SinceTotal: rpc.Usage{Output: 300}, Today: u,
+		Total:    u, SinceTotal: rpc.Usage{Output: 300}, Today: u, Killed: rpc.Usage{Output: 50},
 	}}
 	if code := ta.exec("usage", "--since", "24h"); code != 0 {
 		t.Fatalf("usage exit %d: %s", code, ta.errb)
 	}
 	out := ta.out.String()
-	for _, want := range []string{"SINCE 24H", "api", "5.0M", "1.2k", "300", "(all)", "today: 5.0M tokens"} {
+	for _, want := range []string{"SINCE 24H", "api", "5.0M", "1.2k", "300", "(all)", "today: 5.0M tokens", "(killed sessions)",
+		"TOTAL covers the live sessions only; killed sessions count in the SINCE 24H column"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("usage lacks %q:\n%s", want, out)
 		}
@@ -239,5 +240,17 @@ func TestSelfUpdateCommand(t *testing.T) {
 	}
 	if code := ta.exec("self-update", "extra"); code != 2 {
 		t.Errorf("self-update extra exit %d", code)
+	}
+}
+
+func TestUpdateVerb(t *testing.T) {
+	for _, c := range []struct{ cur, to, want string }{
+		{"v9.9.9", "v9.10.0", "updated"},
+		{"v0.10.1-2-g16374fe", "v0.10.0", "downgraded"},
+		{"dev", "v0.10.1", "updated"},
+	} {
+		if got := updateVerb(c.cur, c.to); got != c.want {
+			t.Errorf("updateVerb(%q, %q) = %q, want %q", c.cur, c.to, got, c.want)
+		}
 	}
 }

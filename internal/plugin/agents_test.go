@@ -367,6 +367,7 @@ func TestRemoteOpsSkill(t *testing.T) {
 	for _, s := range []string{
 		"adhoc exec", "--json", "-g", "-H", "-t", "err_class", "exit_code", "truncated", // exec
 		"hosts.toml", "group", "vendor", "risk", "critical", // inventory
+		"$ADHOC_HOSTS", "$ADHOC_HOME/config/hosts.toml", "$ADHOC_SSH_CONFIG", // the active inventory, not the defaults (field demo remote I2)
 		"Read-only first", "explicitly authorized", "rollback", // workflow
 		"guard", "asked to confirm", "denied", "Never work around it", // guard
 		"SSH window", "BatchMode", "$ARGUMENTS",

@@ -366,7 +366,7 @@ func popupFlowAction(verb string, v rpc.FlowView, task string) popupSpec {
 	return popupSpec{
 		title:  tmux.FormatLiteral(" " + verb + " flow " + v.ID + " "),
 		width:  76,
-		height: 18,
+		height: 22,
 		steps:  [][]string{args},
 	}
 }
@@ -375,6 +375,19 @@ func popupFlowAction(verb string, v rpc.FlowView, task string) popupSpec {
 
 // stateWords spells a flow or task state for people ("needs approval").
 func stateWords(state string) string { return strings.ReplaceAll(state, "_", " ") }
+
+// shortStateWords is stateWords for a narrow row: one short word.
+func shortStateWords(state string) string {
+	switch state {
+	case flow.FlowBudgetExhausted:
+		return "budget"
+	case flow.FlowNeedsApproval:
+		return "approve"
+	case flow.FlowCancelled:
+		return "cancel"
+	}
+	return stateWords(state)
+}
 
 // flowIcon is the glyph and colour of a flow or task state.
 func (p painter) flowIcon(state string) (string, color.Color) {
@@ -399,8 +412,21 @@ func (p painter) flowIcon(state string) (string, color.Color) {
 		return g.blocked, p.th.Muted
 	case flow.TaskSkipped:
 		return g.skipped, p.th.Muted
+	case taskInterrupted:
+		return g.cancelled, p.th.Exited
 	}
 	return g.pending, p.th.Idle
+}
+
+// taskInterrupted is how a task shows that is stored running while no
+// runner holds its flow: R (adhoc flow resume) continues it.
+const taskInterrupted = flow.TaskInterrupted
+
+// shownTaskState is task t's state as the Flows tab shows it: running
+// only while a runner holds flow v, else interrupted (field demo flow
+// I6: a cancelled flow's task kept its spinner and a growing time).
+func shownTaskState(v rpc.FlowView, t rpc.FlowTaskView) string {
+	return flow.ShownTaskState(t.State, v.Running)
 }
 
 // stateColor colours a state word.
@@ -550,6 +576,11 @@ func (p painter) flowLines(s rpc.Snapshot, v rpc.FlowView, selected, expanded bo
 	sep := " " + p.ic.Dot + " "
 	rest := p.w - segsWidth(second) - 1
 	words := stateWords(v.State)
+	if textWidth(sep)+textWidth(words) > rest {
+		// The default 34-cell sidebar: a short word rather than none
+		// (field demo flow I7: "budget exhausted" fell off, the age stayed).
+		words = shortStateWords(v.State)
+	}
 	age := flowAge(v)
 	if w := textWidth(sep) + textWidth(words); w <= rest {
 		second = append(second, seg{text: sep, fg: p.th.Muted}, seg{text: words, fg: p.stateColor(v.State)})
@@ -576,7 +607,8 @@ func (p painter) flowLines(s rpc.Snapshot, v rpc.FlowView, selected, expanded bo
 //
 // "×2" is the attempt after a failed review; a task waiting for approval
 // is drawn in the needs-input colour with an "approve" chip.
-func (p painter) flowTaskLine(s rpc.Snapshot, t rpc.FlowTaskView, selected bool) string {
+func (p painter) flowTaskLine(s rpc.Snapshot, v rpc.FlowView, t rpc.FlowTaskView, selected bool) string {
+	t.State = shownTaskState(v, t)
 	var bg color.Color
 	bar := " "
 	if selected {
@@ -691,11 +723,14 @@ func (p painter) flowPanel(s rpc.Snapshot, r flowRow, room int) []string {
 		info += fmt.Sprintf(" %s try %d", p.ic.Dot, t.Attempt)
 	}
 	out = append(out, text(info, p.th.Muted))
+	t.State = shownTaskState(v, t)
 	state := stateWords(t.State)
 	if !t.Started.IsZero() {
 		end := now()
 		if !t.Ended.IsZero() && t.State != flow.TaskRunning {
 			end = t.Ended
+		} else if t.State == taskInterrupted && !v.Updated.IsZero() {
+			end = v.Updated // stopped with the flow: no growing elapsed time
 		}
 		state += " " + p.ic.Dot + " " + fmtDur(end.Sub(t.Started))
 	}
@@ -828,7 +863,7 @@ func flowsLayout(s rpc.Snapshot, rows []flowRow, cursor, height int, open map[st
 			if r.task < 0 {
 				return p.flowLines(s, v, e.session == cursor, flowExpanded(v, open), r.match)
 			}
-			return []string{p.flowTaskLine(s, v.Tasks[r.task], e.session == cursor)}
+			return []string{p.flowTaskLine(s, v, v.Tasks[r.task], e.session == cursor)}
 		})
 	}
 	lines := head

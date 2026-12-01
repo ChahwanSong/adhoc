@@ -314,7 +314,7 @@ Usage:
                                       --force deletes it after typing
                                       "delete" (--confirm delete without a
                                       terminal); its branch is kept
-  adhoc orchestrate [on|off|toggle] [<id|name>]
+  adhoc orchestrate [on|off|toggle|status] [<id|name>]
                                       in-session orchestration: claude splits
                                       work across role subagents (default:
                                       toggle the shown session; applies from

@@ -292,9 +292,12 @@ func cliError(h Host, out string) (string, bool) {
 		return "", false
 	}
 	for _, line := range strings.Split(out, "\n") {
-		low := strings.ToLower(strings.TrimSpace(line))
-		heads := []string{low}
-		for rest, n := low, 0; n < 4; n++ { // after a prompt (or several: "sw1#sw1#% Invalid")
+		// heads are the line and what follows each leading prompt
+		// ("sw1#sw1#% Invalid"); the reported text is the matching head,
+		// without the echoed prompts (field demo remote I3: "sw1> sw1> %
+		// Invalid input").
+		heads := []string{strings.TrimSpace(line)}
+		for rest, n := heads[0], 0; n < 4; n++ {
 			i := strings.IndexAny(rest, "#>")
 			if i <= 0 || i >= 64 || strings.ContainsAny(rest[:i], " \t") {
 				break
@@ -305,8 +308,8 @@ func cliError(h Host, out string) (string, bool) {
 		for _, m := range v.ErrorMarkers {
 			m = strings.ToLower(strings.TrimSpace(m))
 			for _, h := range heads {
-				if m != "" && strings.HasPrefix(h, m) {
-					return strings.TrimSpace(line), true
+				if m != "" && strings.HasPrefix(strings.ToLower(h), m) {
+					return h, true
 				}
 			}
 		}
