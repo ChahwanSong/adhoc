@@ -595,6 +595,14 @@ func (d *Daemon) restore(ctx context.Context) (RestoreReport, error) {
 	d.rs.plan = nil
 	d.mu.Unlock()
 
+	// The claudes a quit stopped may still be shutting down (adhoc quit
+	// and an immediate adhoc): wait for them all at once, SIGTERM those
+	// that linger, before the first launch.
+	d.awaitQuitExits(ctx)
+	if ctx.Err() != nil {
+		return d.restoreReport(), ctx.Err()
+	}
+
 	stagger := time.Duration(d.cfg.Claude.StaggerRestoreSeconds * float64(time.Second))
 	var last time.Time // previous launch
 	for _, it := range plan {
@@ -656,7 +664,20 @@ func (d *Daemon) restoreOne(ctx context.Context, it restoreItem) bool {
 		}
 	}
 	mode, err := d.ensureRunning(ctx, s, it.prompt)
+	var busy *busyError
 	switch {
+	case errors.As(err, &busy):
+		// Left suspended: it starts when shown, once that claude is gone.
+		// An interrupted turn keeps its resume prompt (markResumePending).
+		before := snapshotOf(s)
+		s.queued, s.pendingPrompt = false, ""
+		s.info = status.Info{State: status.Suspended, Unread: s.info.Unread, Since: s.info.Since, LastMessage: s.info.LastMessage}
+		d.commit(ctx, s, before, sourceRestore)
+		d.rs.report.Suspended++
+		d.addEvent(ctx, s, time.Now(), eventKindRestore, "left suspended: "+err.Error())
+		d.log.Printf("restore: session %s left suspended: %v", short(s.rec.ID), err)
+		d.deleteKV(ctx, kvRestorePrefix+s.rec.ID)
+		return false
 	case err != nil:
 		d.rs.report.Failed++
 		d.rs.report.Errors = append(d.rs.report.Errors, fmt.Sprintf("%s %q: %v", short(s.rec.ID), s.rec.Name, err))
@@ -721,6 +742,18 @@ func (d *Daemon) ensureRunning(ctx context.Context, s *session, prompt string) (
 		return notLaunched, fmt.Errorf("directory %s of session %q no longer exists", s.rec.Cwd, s.rec.Name)
 	case dirUnavailable:
 		return notLaunched, fmt.Errorf("directory %s of session %q is not responding (a hung mount?); try again later", s.rec.Cwd, s.rec.Name)
+	}
+	if s.rec.Kind != store.KindBG {
+		// Another claude still running on the conversation (one adhoc
+		// stopped that is still shutting down, or one started by hand)
+		// refuses the launch: two claudes must never write one
+		// conversation. A bg session attaches to the background claude
+		// that holds it on purpose.
+		procs := d.claudeHolders(s.rec.ClaudeSessionID)
+		d.persistDying(ctx)
+		if len(procs) > 0 {
+			return notLaunched, &busyError{pid: procs[0].pid, uuid: s.rec.ClaudeSessionID}
+		}
 	}
 	if prompt == "" {
 		prompt = s.pendingPrompt

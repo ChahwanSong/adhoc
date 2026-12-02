@@ -329,8 +329,39 @@ func Items(s rpc.Snapshot, env Env) []Item {
 		action("Doctor", "check the environment", "", func() error { return env.Exec(true, "doctor") })
 		action("Help", "keys and tips", key("help"), func() error { return env.Exec(false, "help", "--popup") })
 	}
+	if env.Call != nil {
+		// v0.10.5: the sidebar width (< > = in the sidebar), persisted.
+		action("Sidebar wider", "2 columns wider (> in the sidebar)", "",
+			rpcCall(rpc.MethodUISidebarWidth, rpc.SidebarWidthParams{Delta: 2, Flash: true}))
+		aliased(widthAliases)
+		action("Sidebar narrower", "2 columns narrower (< in the sidebar)", "",
+			rpcCall(rpc.MethodUISidebarWidth, rpc.SidebarWidthParams{Delta: -2, Flash: true}))
+		aliased(widthAliases)
+		action("Sidebar default width", "back to the configured [ui] sidebar_width, like =", "",
+			rpcCall(rpc.MethodUISidebarWidth, rpc.SidebarWidthParams{Reset: true, Flash: true}))
+		aliased(widthAliases)
+	}
 	if env.Tmux != nil {
 		action("Detach", "leave adhoc; sessions keep running", key("detach"), func() error { return env.Tmux("detach-client") })
+	}
+	if env.Exec != nil && (env.Confirm != nil || env.ConfirmDetails != nil) {
+		// v0.10.5: quit adhoc, like Ctrl+D in the sidebar.
+		action("Quit adhoc (stop all sessions)", "conversations are kept; adhoc resumes them", "",
+			func() error {
+				n := form.RunningSessions(s)
+				var yes bool
+				var err error
+				if env.ConfirmDetails != nil {
+					yes, err = env.ConfirmDetails(form.QuitQuestion(n), form.QuitDetails(n))
+				} else {
+					yes, err = env.Confirm(form.QuitQuestion(n) + "\n" + form.QuitDetails(n))
+				}
+				if err != nil || !yes {
+					return err
+				}
+				return env.Exec(false, "quit", "--yes")
+			})
+		aliased(quitAliases)
 	}
 
 	if env.Call != nil {

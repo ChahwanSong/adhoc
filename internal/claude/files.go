@@ -306,3 +306,56 @@ func ProcStartMatches(pid int, procStart string) bool {
 	fields := strings.Fields(string(data[i+1:]))
 	return len(fields) > 19 && fields[19] == procStart
 }
+
+// ProcRunning reports whether pid is the process started at procStart
+// (ProcStartMatches) and has not exited: a zombie waiting to be reaped
+// counts as gone.
+func ProcRunning(pid int, procStart string) bool {
+	if !ProcStartMatches(pid, procStart) {
+		return false
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	i := bytes.LastIndexByte(data, ')')
+	if i < 0 {
+		return false
+	}
+	fields := strings.Fields(string(data[i+1:]))
+	return len(fields) > 0 && fields[0] != "Z" && fields[0] != "X"
+}
+
+// ProcExe is the executable process pid runs (the /proc/<pid>/exe link,
+// without the " (deleted)" the kernel adds once the file was
+// replaced, as an update of claude does); "" when it cannot be read.
+// Together with the start time it tells a process adhoc recorded from
+// one that exec'd another program since.
+func ProcExe(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(exe, " (deleted)")
+}
+
+// SameProgram reports whether pid, started at procStart and running exe
+// when it was recorded, still is that process running that program: the
+// check before adhoc signals a process it recorded earlier.
+func SameProgram(pid int, procStart, exe string) bool {
+	return exe != "" && ProcRunning(pid, procStart) && ProcExe(pid) == exe
+}
+
+// BootID identifies the running boot (/proc/sys/kernel/random/boot_id;
+// "" when unknown). Process start times count from boot: a pid and start
+// time recorded in an earlier boot may name a process of this one.
+func BootID() string {
+	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}

@@ -37,6 +37,8 @@ type fakeDaemon struct {
 	// errs makes a method fail with that message (v0.10.5 tests).
 	errs map[string]string
 	pid  int // daemon.ping's PID (0: 1)
+	// delay makes a method answer that late (a busy daemon).
+	delay map[string]time.Duration
 }
 
 // setPID changes the PID daemon.ping reports (a restarted daemon).
@@ -47,6 +49,10 @@ func (f *fakeDaemon) setPID(pid int) {
 }
 
 func (f *fakeDaemon) Handle(_ context.Context, method string, params json.RawMessage) (any, error) {
+	f.mu.Lock()
+	d := f.delay[method]
+	f.mu.Unlock()
+	time.Sleep(d)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, strings.TrimSpace(method+" "+string(params)))

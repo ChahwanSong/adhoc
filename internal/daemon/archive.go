@@ -10,12 +10,14 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -51,10 +53,13 @@ const (
 )
 
 // procRef names one process: its pid and its start time (field 22 of
-// /proc/<pid>/stat), so a reused pid is not taken for it.
+// /proc/<pid>/stat), so a reused pid is not taken for it, and the
+// executable it ran when adhoc recorded it ("" = not known: adhoc may wait
+// for it but never signals it).
 type procRef struct {
 	pid   int
 	start string
+	exe   string
 }
 
 // pidStart reads the start time of process pid ("" when it is gone).
@@ -78,40 +83,54 @@ func pidStart(pid int) string {
 }
 
 // rememberDying records the processes of s's claude before its pane is
-// killed (the sessions json's pid, the pid its SessionStart hook gave,
-// the pane's process): kill-pane only sends SIGHUP, and claude may take a
-// while to exit (its SessionEnd hooks). restore waits for them. Callers
-// hold d.mu.
+// killed: kill-pane and kill-server only send SIGHUP, and claude may take
+// a while to exit (its SessionEnd hooks). restore waits for them, and the
+// startup restore after a quit (awaitQuitExits) and `adhoc quit` send
+// SIGTERM to those that outlive the wait. So only processes whose identity
+// is checked are recorded, with their start time and executable:
+//
+//   - the sessions json's claude (its pid and start time were checked
+//     against /proc when the status loop matched it to the pane)
+//   - the pane's process, while it is still a child of the tmux server
+//     (adhoc started it)
+//   - the pid the SessionStart hook gave (rec.ClaudePID), only while it is
+//     the pane's process or one of its descendants and, when this daemon
+//     learned it, still started at the same time: a stale pid (a wrapper
+//     that outlived claude, a claude matched by its session id that runs
+//     elsewhere) may name an unrelated process by now
+//
+// Callers hold d.mu.
 func (d *Daemon) rememberDying(s *session) {
 	uuid := s.rec.ClaudeSessionID
-	if uuid == "" {
+	if uuid == "" || s.rec.Kind == store.KindBG {
+		// A bg session's pane runs `claude attach`: the conversation
+		// belongs to Claude Code's background session, which keeps
+		// running (and must never be signalled).
 		return
 	}
 	var refs []procRef
 	add := func(pid int, start string) {
-		if pid <= 0 {
-			return
-		}
-		if start == "" {
-			start = pidStart(pid)
-		}
-		if start == "" {
-			return
+		if pid <= 0 || start == "" || pidStart(pid) != start {
+			return // gone, or the pid names another process now
 		}
 		for _, r := range refs {
 			if r.pid == pid {
 				return
 			}
 		}
-		refs = append(refs, procRef{pid, start})
+		refs = append(refs, procRef{pid, start, claude.ProcExe(pid)})
 	}
 	if s.proc != nil {
 		add(s.proc.PID, s.proc.ProcStart)
 	}
-	add(s.rec.ClaudePID, "")
-	if !s.missing {
-		if p, ok := paneByID(d.panes, s.rec.PaneID); ok && !p.Dead {
-			add(p.PID, "")
+	if p, ok := paneByID(d.panes, s.rec.PaneID); ok && !s.dead && !s.missing && !p.Dead && p.PID > 0 {
+		if srv := d.tmuxServerPID(); srv > 0 && parentPID(p.PID) == srv {
+			add(p.PID, pidStart(p.PID))
+			if c := s.rec.ClaudePID; c > 0 && c != p.PID && ownerPane(c, map[int]bool{p.PID: true}, maxDescendantDepth) == p.PID {
+				if st := pidStart(c); s.claudeStart == "" || st == s.claudeStart {
+					add(c, st)
+				}
+			}
 		}
 	}
 	if len(refs) == 0 {
@@ -123,13 +142,98 @@ func (d *Daemon) rememberDying(s *session) {
 	d.dying[uuid] = refs
 }
 
-// claudeHolders returns the live processes holding conversation uuid:
-// those of a killed session still shutting down (d.dying, pruned of the
-// ones gone) and any claude whose sessions json names uuid (one started
-// outside adhoc with claude --resume, or a killed one adhoc never saw the
-// pid of). Callers hold d.mu.
-func (d *Daemon) claudeHolders(uuid string) []procRef {
-	if uuid == "" {
+// kvDying holds d.dying in the store (JSON, see persistDying): a daemon
+// restart (restart-daemon, or adhoc quit and a new adhoc) between a kill
+// or quit and the next launch of the conversation keeps waiting for the
+// claudes still shutting down.
+const kvDying = "dying"
+
+// dyingRecord is the kvDying value: the processes per conversation and
+// the boot they were recorded in (claude.BootID): start times count from
+// boot, so a record of an earlier boot is dropped whole.
+type dyingRecord struct {
+	Boot  string                `json:"boot"`
+	Procs map[string][]dyingRow `json:"procs"`
+}
+
+// dyingRow is one process of kvDying.
+type dyingRow struct {
+	PID   int    `json:"pid"`
+	Start string `json:"start"`
+	Exe   string `json:"exe,omitempty"`
+}
+
+// persistDying writes d.dying to kvDying when it changed since the last
+// write (an empty map deletes the key). Callers hold d.mu.
+func (d *Daemon) persistDying(ctx context.Context) {
+	if d.st == nil {
+		return
+	}
+	v := ""
+	if len(d.dying) > 0 {
+		rec := dyingRecord{Boot: claude.BootID(), Procs: make(map[string][]dyingRow, len(d.dying))}
+		for uuid, refs := range d.dying {
+			for _, r := range refs {
+				rec.Procs[uuid] = append(rec.Procs[uuid], dyingRow{r.pid, r.start, r.exe})
+			}
+		}
+		b, err := json.Marshal(rec) // map keys are sorted: stable
+		if err != nil {
+			return
+		}
+		v = string(b)
+	}
+	if v == d.dyingSaved {
+		return
+	}
+	if v == "" {
+		d.deleteKV(ctx, kvDying)
+	} else if err := d.st.SetKV(ctx, kvDying, v); err != nil {
+		d.logOnce("persist dying claudes: %v", err)
+		return
+	}
+	d.dyingSaved = v
+}
+
+// loadDying reads kvDying at startup, keeping only the processes still
+// alive. A record of another boot (or without one) is dropped whole: its
+// pids and start times may name processes of this boot. Callers hold d.mu.
+func (d *Daemon) loadDying(ctx context.Context) {
+	v, err := d.st.GetKV(ctx, kvDying)
+	if err != nil || v == "" {
+		return
+	}
+	d.dyingSaved = v
+	var rec dyingRecord
+	if err := json.Unmarshal([]byte(v), &rec); err != nil || rec.Boot == "" || rec.Boot != claude.BootID() {
+		if err == nil {
+			d.log.Printf("dropped the record of claudes still shutting down: it is from another boot")
+		}
+		d.deleteKV(ctx, kvDying)
+		d.dyingSaved = ""
+		return
+	}
+	for uuid, rs := range rec.Procs {
+		for _, r := range rs {
+			if r.PID > 0 && r.Start != "" && d.procAlive(r.PID, r.Start) {
+				if d.dying == nil {
+					d.dying = map[string][]procRef{}
+				}
+				d.dying[uuid] = append(d.dying[uuid], procRef{r.PID, r.Start, r.Exe})
+			}
+		}
+	}
+	if n := len(d.dying); n > 0 {
+		d.log.Printf("waiting for the claudes of %d conversations still shutting down (killed or quit before this daemon started)", n)
+	}
+	d.persistDying(ctx)
+}
+
+// dyingRefs returns the processes adhoc killed (a kill or a quit) that
+// still hold conversation uuid, pruning d.dying of the ones gone. Callers
+// hold d.mu (and call persistDying later).
+func (d *Daemon) dyingRefs(uuid string) []procRef {
+	if uuid == "" || d.dying[uuid] == nil {
 		return nil
 	}
 	var out []procRef
@@ -143,6 +247,19 @@ func (d *Daemon) claudeHolders(uuid string) []procRef {
 	} else {
 		d.dying[uuid] = append([]procRef(nil), out...)
 	}
+	return out
+}
+
+// claudeHolders returns the live processes holding conversation uuid:
+// those of a killed session still shutting down (dyingRefs) and any
+// claude whose sessions json names uuid (one started outside adhoc with
+// claude --resume, or a killed one adhoc never saw the pid of). Callers
+// hold d.mu.
+func (d *Daemon) claudeHolders(uuid string) []procRef {
+	if uuid == "" {
+		return nil
+	}
+	out := d.dyingRefs(uuid)
 	procs, _ := claude.ReadSessionsDir(d.sessionsDir())
 	for _, ps := range procs {
 		if ps.SessionID != uuid || !d.procAlive(ps.PID, ps.ProcStart) {
@@ -153,17 +270,52 @@ func (d *Daemon) claudeHolders(uuid string) []procRef {
 			dup = dup || r.pid == ps.PID
 		}
 		if !dup {
-			out = append(out, procRef{ps.PID, ps.ProcStart})
+			out = append(out, procRef{ps.PID, ps.ProcStart, ""})
 		}
 	}
 	return out
 }
 
+// busyError is the error of a launch refused because another claude
+// still runs on the conversation (ensureRunning).
+type busyError struct {
+	pid  int
+	uuid string
+}
+
+func (e *busyError) Error() string {
+	return fmt.Sprintf("a claude (pid %d) is still running on its conversation %s "+
+		"(still shutting down, or started outside adhoc); try again when it has exited", e.pid, short(e.uuid))
+}
+
+// waitProcs waits until every process of refs has exited, at most d (it
+// reports whether they all did). Called without d.mu.
+func (d *Daemon) waitProcs(ctx context.Context, refs []procRef, wait time.Duration) bool {
+	deadline := d.after(wait)
+	for {
+		alive := false
+		for _, r := range refs {
+			alive = alive || d.procAlive(r.pid, r.start)
+		}
+		if !alive {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline:
+			return false
+		case <-d.after(suspendPoll):
+		}
+	}
+}
+
 // awaitArchivedExit is the first step of session.restore, without d.mu:
-// when the killed session ref names still has a claude running on its
-// conversation (the kill's SIGHUP was just sent), it waits for those
-// processes to exit, at most suspendWait. restoreArchived checks again
-// and refuses if one is still there.
+// when a claude adhoc killed (d.dying) is still shutting down on the
+// conversation of the killed session ref names (the kill's SIGHUP was
+// just sent), it waits for it to exit, at most suspendWait. A claude
+// adhoc did not kill (one started by hand) is not waited for: it does not
+// exit by itself, and restoreArchived refuses at once.
 func (d *Daemon) awaitArchivedExit(ctx context.Context, ref string) {
 	d.mu.Lock()
 	if !d.ready {
@@ -172,35 +324,71 @@ func (d *Daemon) awaitArchivedExit(ctx context.Context, ref string) {
 	}
 	var refs []procRef
 	if rec, err := d.resolveArchived(ctx, ref); err == nil && !d.conversationOpen(rec.ClaudeSessionID) {
-		refs = d.claudeHolders(rec.ClaudeSessionID)
+		refs = d.dyingRefs(rec.ClaudeSessionID)
+		d.persistDying(ctx)
 	}
 	d.mu.Unlock()
-	if len(refs) == 0 {
+	if len(refs) > 0 {
+		d.waitProcs(ctx, refs, suspendWait)
+	}
+}
+
+// awaitQuitExits is the first step of the startup restore, without d.mu,
+// taken once for every session: the claudes adhoc stopped (a quit, or a
+// kill then a daemon restart) that are still shutting down on the
+// conversation of a session in the list get suspendWait together to exit,
+// then SIGTERM and quitTermWait more. This also covers a quit from the
+// sidebar, the placeholder or the palette, whose `adhoc quit` dies with
+// the tmux server before it can wait. ensureRunning refuses a launch while
+// one is still there (the session is then left suspended); a claude adhoc
+// did not stop (one started by hand) is never signalled. A daemon
+// stopping meanwhile signals nothing: the record stays in kvDying for the
+// next one.
+func (d *Daemon) awaitQuitExits(ctx context.Context) {
+	d.mu.Lock()
+	var refs []procRef
+	if d.ready {
+		for _, s := range d.sessions {
+			if s.rec.Kind != store.KindBG {
+				refs = append(refs, d.dyingRefs(s.rec.ClaudeSessionID)...)
+			}
+		}
+		d.persistDying(ctx)
+	}
+	d.mu.Unlock()
+	if len(refs) == 0 || d.waitProcs(ctx, refs, suspendWait) || ctx.Err() != nil {
 		return
 	}
-	deadline := d.after(suspendWait)
-	for {
-		alive := false
-		for _, r := range refs {
-			alive = alive || d.procAlive(r.pid, r.start)
-		}
-		if !alive {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-deadline:
-			return
-		case <-d.after(suspendPoll):
-		}
+	same := d.stillClaude
+	if same == nil {
+		same = sameProgram
 	}
+	for _, r := range refs {
+		if !d.procAlive(r.pid, r.start) {
+			continue
+		}
+		if !same(r) {
+			d.log.Printf("restore: pid %d outlived the quit by %v but no longer runs %q; not signalled", r.pid, suspendWait, r.exe)
+			continue
+		}
+		d.log.Printf("restore: claude pid %d outlived the quit by %v; sending SIGTERM", r.pid, suspendWait)
+		_ = d.signal(r.pid, syscall.SIGTERM)
+	}
+	if ctx.Err() == nil {
+		d.waitProcs(ctx, refs, quitTermWait)
+	}
+}
+
+// sameProgram is the default stillClaude: r is still the process adhoc
+// recorded, running the same executable.
+func sameProgram(r procRef) bool {
+	return claude.SameProgram(r.pid, r.start, r.exe)
 }
 
 // forgetExited drops the d.dying entries whose processes have all exited
 // (a kill that was never restored), so the map stays small. Callers hold
 // d.mu.
-func (d *Daemon) forgetExited() {
+func (d *Daemon) forgetExited(ctx context.Context) {
 	for uuid, refs := range d.dying {
 		alive := false
 		for _, r := range refs {
@@ -210,6 +398,7 @@ func (d *Daemon) forgetExited() {
 			delete(d.dying, uuid)
 		}
 	}
+	d.persistDying(ctx)
 }
 
 // conversationOpen reports whether a live session uses claude session
@@ -647,6 +836,7 @@ func (d *Daemon) restoreArchived(ctx context.Context, ref string) (rpc.RestoreRe
 		return rollback(fmt.Errorf("cannot restore %q: claude would start with %s instead of --resume", name, mode))
 	}
 	delete(d.dying, rec.ClaudeSessionID)
+	d.persistDying(ctx)
 	d.deleteKV(ctx, kvKilledRepoPrefix+rec.ID)
 	d.sessions = append(d.sessions, s)
 	d.sortSessions()

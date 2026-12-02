@@ -130,7 +130,9 @@
 // Esc also interrupts a busy turn (no Stop). Lines typed while busy are
 // queued. The positional prompt is the first input. SIGHUP exits 129
 // (SIGTERM 143, SIGINT 130) after removing the sessions file; stdin EOF
-// exits 0 once idle.
+// exits 0 once idle. $FAKECLAUDE_HUP_DELAY (seconds) delays the exit on a
+// hangup, like slow SessionEnd hooks; exits are logged to
+// $FAKECLAUDE_LOG.exits.
 //
 // # Headless
 //

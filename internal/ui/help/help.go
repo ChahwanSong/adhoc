@@ -80,7 +80,7 @@ func Sections(bindings []tmux.Binding) []Section {
 	}
 	out := append([]Section{global}, fixedSections...)
 	if r := byAction["focus"]; r != nil && len(r.Keys) > 0 {
-		out[1].Note = r.Keys[0] + " focuses it"
+		out[1].Note = r.Keys[0] + " or a click focuses it"
 	}
 	// The restore row names the palette key in effect ([keys] may rebind
 	// or unbind it); fixedSections is shared, so the section is copied.
@@ -140,7 +140,10 @@ var fixedSections = []Section{
 		row("git popup: status, diff, log, commit, push", "g"),
 		row("this help", "?"),
 		row("back to the session", "q", "Esc"),
-		row("select / show (double-click) / scroll", "click", "wheel"),
+		row("sidebar narrower / wider by 2 / default width (kept; dragging the border works too)", "<", ">", "="),
+		row("detach (sessions keep running; sidebar and empty slot only, every tab)", "C-c"),
+		row("quit adhoc: stop all sessions (asks; conversations kept, adhoc resumes them)", "C-d"),
+		row("focus the sidebar / select / show (double-click) / scroll", "click", "wheel"),
 		row("Hangul jamo act as their Latin key", "ㅓ=j"),
 		row("in Hangul mode Shift+j/k/g give ㅓ/ㅏ/ㅎ (= j/k/g) again: use these", "S-↓", "S-↑", "End"),
 		row("next / previous tab: Sessions, Hosts, Flows, Reports", "Tab", "S-Tab"),

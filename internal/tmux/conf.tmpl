@@ -71,6 +71,11 @@ unbind -n {{.}}
 bind -n {{.Key}} {{.Command}}
 {{- end}}
 set -g @adhoc_keys {{.KeyList}}
+# A mouse drag of a pane border resizes as tmux's default binding does and
+# counts the drag in the window's @adhoc_drags: the daemon keeps a sidebar
+# width the user dragged to, and only then (a terminal resize must never be
+# taken for a drag).
+bind -n MouseDrag1Border { resize-pane -M ; set -wF -t = @adhoc_drags '#{e|+:#{@adhoc_drags},1}' }
 {{define "styles"}}
 # --- theme ------------------------------------------------------------------
 # Only colours live here: adhoc re-sources this block alone (RenderStyles) to

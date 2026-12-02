@@ -52,7 +52,7 @@ func TestHelpRenderGroups(t *testing.T) {
 	m := newModel(t, nil, 110, 100)
 	out := plain(strings.Join(screen(t, m), "\n"))
 	for _, want := range []string{
-		"adhoc help", "GLOBAL · no prefix", "SIDEBAR · M-s focuses it", "POPUPS", "CLAUDE CODE", "WSL & WINDOWS TERMINAL",
+		"adhoc help", "GLOBAL · no prefix", "SIDEBAR · M-s or a click focuses it", "POPUPS", "CLAUDE CODE", "WSL & WINDOWS TERMINAL",
 		"M-j ㅓ", "next session", "M-1…M-9", "M-x ㅌ", "command palette", "M-/ M-?", "M-w ㅈ",
 		"M-Enter C-j", "C-o", "Esc×2", "adhoc setup-wsl", "esc clear/close",
 	} {
@@ -84,7 +84,7 @@ func TestHelpReflectsKeyConfig(t *testing.T) {
 	m := newModel(t, map[string]string{"next": "M-l", "jump3": "M-F3", "grid": "none", "focus": "C-M-s"}, 70, 200)
 	out := plain(strings.Join(screen(t, m), "\n"))
 	for _, want := range []string{"M-l ㅣ", "next session", "M-F3", "show session 3", "M-1", "show session 1",
-		"SIDEBAR · C-M-s focuses it"} {
+		"SIDEBAR · C-M-s or a click focuses it"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help lacks %q:\n%s", want, out)
 		}
@@ -103,8 +103,12 @@ func TestHelpSearch(t *testing.T) {
 	if !strings.Contains(out, "M-q ㅂ") || strings.Contains(out, "next session") || !strings.Contains(out, "GLOBAL") {
 		t.Errorf("search detach:\n%s", out)
 	}
+	// v0.10.5: C-c in the sidebar detaches too.
+	if !strings.Contains(out, "C-c  detach") {
+		t.Errorf("search detach lacks the sidebar's C-c:\n%s", out)
+	}
 	shown, total := m.counts()
-	if shown != 1 || !strings.Contains(out, " 1/"+strconv.Itoa(total)) {
+	if shown != 2 || !strings.Contains(out, " 2/"+strconv.Itoa(total)) {
 		t.Errorf("counts %d/%d:\n%s", shown, total, out)
 	}
 
@@ -151,7 +155,7 @@ func TestHelpTinyTerminal(t *testing.T) {
 	if plain(lines[2]) == first || strings.Contains(plain(lines[len(lines)-1]), "↓ lines") {
 		t.Errorf("pgdown did not reach the end: %q / %q", plain(lines[2]), plain(lines[len(lines)-1]))
 	}
-	for range 200 {
+	for range 400 {
 		m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	}
 	if got := plain(screen(t, m)[2]); got != first {
@@ -173,7 +177,7 @@ func TestHelpCursorOnSearch(t *testing.T) {
 func TestPlain(t *testing.T) {
 	bs := tmux.DefaultBindings("/x")
 	out := Plain(bs)
-	for _, want := range []string{"Global (no prefix)\n", "Sidebar (M-s focuses it)\n", "  M-j ㅓ", "next session",
+	for _, want := range []string{"Global (no prefix)\n", "Sidebar (M-s or a click focuses it)\n", "  M-j ㅓ", "next session",
 		"Claude Code\n", "WSL & Windows Terminal\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("plain lacks %q:\n%s", want, out)

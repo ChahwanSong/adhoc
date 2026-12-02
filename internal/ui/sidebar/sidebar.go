@@ -12,6 +12,10 @@
 // the wheel moves the selection. Below compactHeight rows the layout turns
 // compact (one line per session).
 //
+// In every tab (quit.go, v0.10.5) Ctrl+C detaches the client, Ctrl+D asks
+// to quit adhoc, and < > = make the sidebar narrower, wider or the
+// configured width again (persisted by the daemon).
+//
 // Tab switches to the Hosts tab (hosts.go, v0.7): the remote inventory
 // with reachability, SSH windows and quick exec. M-h (a daemon focus
 // request, Snapshot.TabSeq) opens it from anywhere. The Flows tab
@@ -283,6 +287,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.flash = ""
 		}
 	case tea.KeyPressMsg:
+		if s := msg.String(); !m.haveSnap && (s == "ctrl+c" || s == "ctrl+d") {
+			// Detaching and quitting need no snapshot (nor a daemon).
+			cmd, _ := m.commonKey(msg)
+			return m, cmd
+		}
 		if !m.haveSnap {
 			if len(m.pending) == maxPending {
 				m.pending = m.pending[1:]
@@ -552,6 +561,9 @@ func keyName(k tea.KeyPressMsg) string {
 func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	if m.editing {
 		return m.filterKey(k)
+	}
+	if cmd, ok := m.commonKey(k); ok {
+		return cmd
 	}
 	switch m.tab {
 	case rpc.TabHosts:

@@ -222,7 +222,7 @@ func (d *Daemon) observe(ctx context.Context, procs []claude.ProcStatus) {
 			d.adoptPane(s, p)
 			if ps, ok := byPane[p.PID]; ok {
 				s.proc = &ps
-				s.rec.ClaudePID = ps.PID
+				s.rec.ClaudePID, s.claudeStart = ps.PID, ps.ProcStart
 			}
 			switch {
 			case s.info.HookAt.IsZero() && s.proc != nil:
@@ -792,6 +792,7 @@ func (d *Daemon) killSession(ctx context.Context, s *session, avoid map[*session
 		nb = d.neighbour(s, avoid)
 	}
 	d.rememberDying(s)
+	d.persistDying(ctx)
 	if s.rec.Worktree != "" {
 		if repo := worktreeRepo(s.rec.Worktree); repo != "" {
 			if err := d.st.SetKV(ctx, kvKilledRepoPrefix+s.rec.ID, repo); err != nil {
@@ -855,7 +856,7 @@ func (d *Daemon) killSession(ctx context.Context, s *session, avoid map[*session
 	if flash {
 		d.flash(ctx, d.killedMessage(s.rec.Name, res.NoRestore))
 	}
-	d.forgetExited()
+	d.forgetExited(ctx)
 	d.pruneArchived(ctx)
 	return res, nil
 }

@@ -11,6 +11,9 @@
 // is respawned as `--tile --exited <session id>` (RunExitedTile) and says
 // so.
 //
+// Ctrl+C detaches the client and Ctrl+D asks to quit adhoc (quit.go,
+// v0.10.5), as in the sidebar.
+//
 // Snapshots arrive with every hook event, but the screen changes only with
 // the theme, the key table, the summary or the size: View renders once per
 // such change and returns the cached frame otherwise.
@@ -30,6 +33,7 @@ import (
 
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/status"
+	"github.com/ChahwanSong/adhoc/internal/ui/form"
 	"github.com/ChahwanSong/adhoc/internal/ui/keyhint"
 	"github.com/ChahwanSong/adhoc/internal/ui/theme"
 )
@@ -62,6 +66,8 @@ func cheats(bound map[string]string, ic theme.Icons) [][2]string {
 	add(keyhint.Global(bound, "hosts"), "hosts / SSH windows")
 	add(keyhint.Global(bound, "help"), "keys and tips")
 	add(keyhint.Global(bound, "detach"), "detach (sessions keep running)")
+	// Fixed keys of the placeholder itself (quit.go), no Alt needed.
+	add("C-c / C-d", "detach / quit adhoc")
 	return rows
 }
 
@@ -123,6 +129,8 @@ type model struct {
 	summary       string            // session summary line, "" until the first snapshot
 	keys          map[string]string // Snapshot.Keys; nil = the default keys
 	keysSig       string            // keys in a comparable form
+	running       int               // sessions with a running claude (the quit question)
+	snapped       bool              // a snapshot arrived (running is known)
 	cache         *frameCache
 }
 
@@ -158,7 +166,8 @@ func newModel(sock string, tile bool, ex *exitedTile) model {
 }
 
 func run(m model) error {
-	// The program never quits by itself (keys and Ctrl-C are ignored;
+	// The program never quits by itself (keys are ignored but Ctrl+C,
+	// which detaches, and Ctrl+D, which asks to quit adhoc: quit.go;
 	// SIGTERM/SIGHUP keep their default fatal action). Should it ever end
 	// cleanly, the process stays alive so the swap-pane anchor survives.
 	if _, err := tea.NewProgram(m, tea.WithoutSignalHandler(), theme.ProgramColorProfile()).Run(); err != nil {
@@ -223,12 +232,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case !m.tile:
 			m.summary = summarize(msg.snap)
 		}
+		m.running, m.snapped = form.RunningSessions(msg.snap), true
 		if sig := keysSignature(msg.snap.Keys); sig != m.keysSig {
 			m.keys, m.keysSig = msg.snap.Keys, sig
 		}
 		return m, waitSnap(msg.ch)
 	case lostMsg:
 		return m, m.connect(redialEvery)
+	case tea.KeyPressMsg:
+		return m, m.key(msg)
 	}
 	return m, nil
 }

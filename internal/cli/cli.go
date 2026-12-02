@@ -21,7 +21,7 @@
 // hook-tmux died <pane> <status> <signal>, hook <Event>, flow
 // new|list|show|logs|resume|cancel|approve|promote|run, report
 // list|open|serve, usage [--json] [--since D], bg list|attach <id>,
-// self-update [--check] [--version V], restart-daemon, version,
+// self-update [--check] [--version V], restart-daemon, quit [--yes], version,
 // help [--popup]; launcher flag --no-attach.
 //
 // Files: cli.go (router and shared helpers), launch.go (launcher),
@@ -30,7 +30,7 @@
 // doctor.go (doctor, setup-wsl), git.go (git view and git commands),
 // exec.go (remote exec), sshloop.go (SSH windows, quick-exec popup),
 // flow.go (the flow engine's commands and runner), polish.go (report,
-// usage, bg, self-update), restart.go (restart-daemon).
+// usage, bg, self-update), restart.go (restart-daemon), quit.go (quit).
 package cli
 
 import (
@@ -274,6 +274,8 @@ func (a *app) run(args []string) error {
 		return a.cmdSelfUpdate(rest)
 	case "restart-daemon":
 		return a.cmdRestartDaemon(rest)
+	case "quit":
+		return a.cmdQuit(rest)
 	default:
 		return usagef("unknown command %q", cmd)
 	}
@@ -422,6 +424,10 @@ Usage:
   adhoc restart-daemon                restart the daemon (rereads [notify],
                                       [reports] …; runs a self-updated
                                       binary); sessions keep running
+  adhoc quit [--yes]                  quit adhoc: stop every session and the
+                                      tmux server, like a reboot; the
+                                      conversations are kept and the next
+                                      adhoc restores the sessions
   adhoc notify test                   send a test notification ([notify] config)
   adhoc doctor [--json] [--probe]     check the environment (WSL, tmux, claude,
                                       gateway env, ...); --probe sends two tiny

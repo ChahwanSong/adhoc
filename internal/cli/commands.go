@@ -108,6 +108,7 @@ func (a *app) cmdPlaceholder(args []string) error {
 	cfg := a.loadConfig(p)
 	placeholder.UseTheme(theme.ByName(storedTheme(p, cfg)))
 	placeholder.UseIcons(theme.IconSet(cfg.UI.Icons))
+	placeholder.UseTmux(p.Socket) // Ctrl+C detaches, Ctrl+D asks to quit
 	// The placeholder follows the daemon's snapshots (theme switches).
 	return run(p.CtlSocket)
 }

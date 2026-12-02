@@ -141,7 +141,15 @@ type Daemon struct {
 	rs        restoreState // restore reconciler (restore.go)
 	lastShown string       // id of the session last put in the slot (kvLastShown)
 	theme     string       // active theme name (ActiveTheme, ui.theme)
-	grid      gridState    // grid view (grid.go)
+	// userSidebarWidth is the sidebar width the user chose (0 = [ui]
+	// sidebar_width; sidebarwidth.go) and sbSeen what the last resize
+	// sync left, to tell a border drag from a terminal resize.
+	userSidebarWidth int
+	sbSeen           sbSeen
+	// quitting is set by daemon.quit (quit.go): the daemon records
+	// nothing more and the tmux server is about to be killed.
+	quitting atomic.Bool
+	grid     gridState // grid view (grid.go)
 
 	unmatched int  // hook events that matched no session (debug log)
 	foreign   int  // hook events of a claude running inside a session (dropped)
@@ -258,6 +266,12 @@ type Daemon struct {
 	// waits for them to exit before claude --resume opens the same
 	// conversation. Guarded by d.mu.
 	dying map[string][]procRef
+	// dyingSaved is the kvDying value last written (persistDying).
+	dyingSaved string
+	// stillClaude reports whether a dying process is still the program
+	// it was when recorded (its executable, procRef.exe), checked before
+	// adhoc sends it SIGTERM; tests replace it. nil = sameProgram.
+	stillClaude func(r procRef) bool
 	// onFlash, if set (tests), sees every status-line message flash
 	// shows. It is called with d.mu held.
 	onFlash func(msg string)
@@ -272,6 +286,10 @@ type session struct {
 	// proc is the live sessions json of the pane's claude at the last tick
 	// (nil = none), the input status.Merge weighs hooks against.
 	proc *claude.ProcStatus
+	// claudeStart is the start time (pidStart) of rec.ClaudePID when this
+	// daemon learned it ("" = unknown, e.g. loaded from the store):
+	// rememberDying never records a process that reused that pid.
+	claudeStart string
 	// trust: created with trust=true, so adhoc answers claude's trust
 	// dialog; trustLaunch is the launch (LaunchCount) last answered.
 	trust       bool
@@ -491,6 +509,8 @@ func (d *Daemon) startup(ctx context.Context) error {
 	}
 	d.sortSessions()
 	d.loadLastShown(ctx)
+	d.loadSidebarWidth(ctx)
+	d.loadDying(ctx)
 	if err := d.ensureLayout(ctx); err != nil {
 		return err
 	}
@@ -632,6 +652,10 @@ func (d *Daemon) controlLoop(ctx context.Context, fail context.CancelCauseFunc) 
 			return
 		}
 		if !d.tm.HasServer(ctx) {
+			if d.quitting.Load() {
+				fail(nil) // daemon.quit killed it: a clean stop
+				return
+			}
 			if ctx.Err() == nil {
 				d.log.Printf("tmux server is gone; stopping")
 				fail(errServerGone)
@@ -905,6 +929,14 @@ func (d *Daemon) handleLocked(ctx context.Context, method string, params json.Ra
 			return nil, err
 		}
 		return nil, d.setTheme(ctx, p.Name)
+	case rpc.MethodUISidebarWidth:
+		p, err := decode[rpc.SidebarWidthParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.sidebarWidthRPC(ctx, p)
+	case rpc.MethodDaemonQuit:
+		return d.quit(ctx)
 	case rpc.MethodDaemonReload:
 		return nil, d.reload(ctx)
 	case rpc.MethodSSHOpen:

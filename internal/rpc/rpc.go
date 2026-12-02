@@ -169,7 +169,91 @@ const (
 	// id, cwd, profile, model and permission mode, started with claude
 	// --resume and no prompt, then shown.
 	MethodSessionRestore = "session.restore"
+
+	// v0.10.5 sidebar width and quit.
+
+	// MethodUISidebarWidth changes the sidebar width (params
+	// SidebarWidthParams, result SidebarWidthResult). The daemon persists
+	// the chosen width (it outlives reattach, a daemon restart and a
+	// reboot) and resizes the sidebar at once; Reset goes back to
+	// [ui] sidebar_width.
+	MethodUISidebarWidth = "ui.sidebarWidth"
+	// MethodDaemonQuit stops adhoc entirely (no params, result
+	// QuitResult): the daemon stops recording, answers, then kills the
+	// tmux server with every session in it. The sessions stay in the
+	// store as after a reboot, so the next `adhoc` restores them
+	// (claude.restore).
+	MethodDaemonQuit = "daemon.quit"
 )
+
+// SidebarWidthParams are the ui.sidebarWidth parameters: Delta columns
+// wider (negative = narrower) from the width in effect, or Reset to the
+// configured width ([ui] sidebar_width), or Width (> 0) exactly. Zero
+// params only report the widths.
+//
+// Flash makes the daemon show the result on the status line (the palette,
+// which closes at once; the sidebar flashes it in its footer itself).
+type SidebarWidthParams struct {
+	Delta int  `json:"delta,omitempty"`
+	Reset bool `json:"reset,omitempty"`
+	Width int  `json:"width,omitempty"`
+	Flash bool `json:"flash,omitempty"`
+}
+
+// SidebarWidthResult is the ui.sidebarWidth result: the chosen width
+// (Custom: chosen by the user, else [ui] sidebar_width = Default), the
+// width in effect in the current window (a narrow window narrows it) and
+// the widest the current window allows (Max; Min is the narrowest).
+type SidebarWidthResult struct {
+	Width     int  `json:"width"`
+	Effective int  `json:"effective"`
+	Default   int  `json:"default"`
+	Min       int  `json:"min"`
+	Max       int  `json:"max"`
+	Custom    bool `json:"custom,omitempty"`
+}
+
+// SidebarMaxWidth is the widest sidebar a user can choose.
+const SidebarMaxWidth = 80
+
+// Message is the short line (at most 33 cells: the footer of a 34-column
+// sidebar) shown after ui.sidebarWidth with p changed the width from
+// before (the width in effect before the call) to r.
+func (r SidebarWidthResult) Message(p SidebarWidthParams, before int) string {
+	narrowed := r.Effective < r.Width // the window narrows the chosen width
+	switch {
+	case p.Delta > 0 && r.Effective == before && (narrowed || r.Max < SidebarMaxWidth):
+		return fmt.Sprintf("width %d: widest for this window", r.Effective)
+	case p.Delta > 0 && r.Effective == before:
+		return fmt.Sprintf("width %d: widest", r.Effective)
+	case p.Delta < 0 && r.Effective <= r.Min && r.Effective == before:
+		return fmt.Sprintf("width %d: narrowest", r.Effective)
+	case narrowed:
+		return fmt.Sprintf("width %d (%d when wider)", r.Effective, r.Width)
+	case p.Reset:
+		return fmt.Sprintf("width %d (default)", r.Effective)
+	}
+	return fmt.Sprintf("width %d · = resets", r.Effective)
+}
+
+// QuitResult is the daemon.quit result: how many sessions had a running
+// claude (they are stopped and restored by the next adhoc) and those
+// claude processes (`adhoc quit` waits for them to exit).
+type QuitResult struct {
+	Running int       `json:"running"`
+	Procs   []ProcRef `json:"procs,omitempty"`
+}
+
+// ProcRef names a process: its pid and its start time (field 22 of
+// /proc/<pid>/stat), so a reused pid is not taken for it, and the
+// executable it ran when the daemon recorded it: `adhoc quit` signals it
+// only while it still runs that (an empty Exe is waited for, never
+// signalled).
+type ProcRef struct {
+	PID   int    `json:"pid"`
+	Start string `json:"start"`
+	Exe   string `json:"exe,omitempty"`
+}
 
 // KillEndedParams are the session.killEnded parameters: the sessions to
 // remove (id, name or id prefix), as confirmed by the user.

@@ -19,6 +19,9 @@ var (
 	killAliases    = []string{"delete", "remove", "close", "kill", "삭제", "종료", "제거", "닫기", "지우기", "지움", "없애기"}
 	endedAliases   = []string{"delete", "remove", "clean", "cleanup", "exited", "삭제", "정리", "종료", "지우기", "지움", "없애기"}
 	restoreAliases = []string{"restore", "undo", "undelete", "reopen", "archive", "복원", "복구", "되살리기", "보관"}
+	// v0.10.5: the sidebar width and quit items.
+	widthAliases = []string{"width", "resize", "sidebar", "너비", "폭", "크기", "사이드바"}
+	quitAliases  = []string{"quit", "exit", "shutdown", "stop all", "종료", "끝내기", "나가기"}
 )
 
 // maxEndedNames is how many names the bulk removal's confirmation lists.

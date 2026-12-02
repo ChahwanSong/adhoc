@@ -407,6 +407,7 @@ func (d *Daemon) ingestLocked(ctx context.Context, ev hook.Event) {
 		}
 		// Spec §6.4: SessionStart records the claude pid and transcript.
 		s.rec.ClaudePID = ev.ClaudePID
+		s.claudeStart = pidStart(ev.ClaudePID)
 		if ev.TranscriptPath != "" && ev.SessionID == s.rec.ClaudeSessionID {
 			s.rec.TranscriptPath = ev.TranscriptPath
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -135,6 +136,11 @@ func timerC(t *time.Timer) <-chan time.Time {
 func (a *app) input(ev inputEvent) (int, bool) {
 	if a.trust != nil {
 		return a.trustKey(ev)
+	}
+	if ev.name == "C-c" || ev.name == "C-d" {
+		// Logged so harnesses can tell these keys reached claude (adhoc
+		// v0.10.5 takes them only in its own panes).
+		logKey("input", ev.name)
 	}
 	if ev.kind == evKey {
 		if ev.name == "Escape" {
@@ -735,10 +741,34 @@ func (a *app) exit(code int) int {
 
 // die handles a fatal signal; the terminal may already be gone.
 func (a *app) die(code int) int {
+	if code == 129 {
+		// A hangup: $FAKECLAUDE_HUP_DELAY seconds stand for slow
+		// SessionEnd hooks (the sessions file stays until the exit).
+		if v, err := strconv.ParseFloat(os.Getenv("FAKECLAUDE_HUP_DELAY"), 64); err == nil && v > 0 {
+			logExit("hup")
+			time.Sleep(time.Duration(v * float64(time.Second)))
+		}
+	}
 	a.endSession("other")
 	a.s.removeSessionFile()
 	a.ui.restore()
+	logExit("exit")
 	return code
+}
+
+// logExit appends {pid, adhocSid, what, ts} to $FAKECLAUDE_LOG.exits, so
+// harnesses can tell when a session's claude went (what: "hup" when a
+// delayed hangup begins, "exit" at the exit).
+func logExit(what string) {
+	path := os.Getenv("FAKECLAUDE_LOG")
+	if path == "" {
+		return
+	}
+	line, err := json.Marshal(map[string]any{"pid": os.Getpid(), "adhocSid": os.Getenv("ADHOC_SID"), "what": what,
+		"ts": time.Now().UnixNano()})
+	if err == nil {
+		_ = appendLine(path+".exits", line, 0o755)
+	}
 }
 
 func (a *app) view() view {

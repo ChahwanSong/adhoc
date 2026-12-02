@@ -62,6 +62,12 @@ const (
 	// source-file only ever adds bindings, so a key dropped from [keys]
 	// would otherwise stay bound until the server restarts.
 	OptKeys = "@adhoc_keys"
+	// OptDrags (window) counts the mouse drags of a pane border in the
+	// window: the generated tmux.conf binds MouseDrag1Border to
+	// resize-pane -M plus an increment of it. The daemon adopts a new
+	// sidebar width only when it moved (a border drag), never after a
+	// terminal resize that happens to leave the window as wide as before.
+	OptDrags = "@adhoc_drags"
 	// OptRestored (global) is set once a daemon has reconciled the stored
 	// sessions with this server (the restore plan). Server options die with
 	// the server, so a daemon that finds it set is a respawn on a live server
@@ -386,18 +392,21 @@ func (c *Client) StartServer(ctx context.Context, o ServerOpts) error {
 
 // Pane is one row of `list-panes -a`.
 type Pane struct {
-	ID             string // %N
-	WindowID       string // @N
-	WindowName     string
-	SessionID      string // $N
-	PID            int
-	Dead           bool
-	DeadStatus     int
-	DeadSignal     int
-	Width          int
-	Height         int
-	Active         bool
-	Zoomed         bool // the pane's window is zoomed (window_zoomed_flag)
+	ID         string // %N
+	WindowID   string // @N
+	WindowName string
+	SessionID  string // $N
+	PID        int
+	Dead       bool
+	DeadStatus int
+	DeadSignal int
+	Width      int
+	Height     int
+	Active     bool
+	Zoomed     bool // the pane's window is zoomed (window_zoomed_flag)
+	// Drags counts the mouse drags of a pane border in the pane's window
+	// (OptDrags, set by the MouseDrag1Border binding; "" = none yet).
+	Drags          string
 	CurrentCommand string
 	Role           string // OptRole pane option
 	SID            string // OptSID pane option
@@ -409,11 +418,11 @@ var paneFormat = strings.Join([]string{
 	"#{pane_id}", "#{window_id}", "#{session_id}", "#{pane_pid}",
 	"#{pane_dead}", "#{pane_dead_status}", "#{pane_dead_signal}",
 	"#{pane_width}", "#{pane_height}", "#{pane_active}", "#{window_zoomed_flag}",
-	"#{" + OptRole + "}", "#{" + OptSID + "}",
+	"#{" + OptRole + "}", "#{" + OptSID + "}", "#{" + OptDrags + "}",
 	"#{pane_current_command}", "#{window_name}",
 }, "|")
 
-const paneFields = 15
+const paneFields = 16
 
 // ListPanes lists every pane on the server.
 func (c *Client) ListPanes(ctx context.Context) ([]Pane, error) {
@@ -448,8 +457,9 @@ func parsePanes(out string) ([]Pane, error) {
 			Zoomed:         f[10] == "1",
 			Role:           f[11],
 			SID:            f[12],
-			CurrentCommand: f[13],
-			WindowName:     f[14],
+			Drags:          f[13],
+			CurrentCommand: f[14],
+			WindowName:     f[15],
 		})
 	}
 	return panes, nil

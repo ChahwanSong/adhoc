@@ -49,7 +49,7 @@
 | v0.8 | flow 엔진: 목표 하나를 계획 → 병렬 작업자 → 통합 → 검토 → 요약으로 맡겨 두기 |
 | v0.9 | Reports 탭(`M-e`)과 HTML 리포트 skill, 세션별 토큰 사용량, Claude 백그라운드 세션 보기, `adhoc self-update`, 20세션 성능 |
 | v0.10 | 가드가 로컬 스크립트·편집기·`tmux send-keys`까지 따라감, 가드 설정 파일 보호, flow의 Claude 설정 커밋 금지, worktree를 저장소 밖으로, 유휴 세션 일시정지(`z`), `doctor --probe` 게이트웨이 점검과 [WSL 점검표](docs/verification/wsl-checklist.md) |
-| v0.10.5 | 종료(목록에서 삭제)한 세션 복원(팔레트 "Restore killed session…", `adhoc restore`), 끝난 세션 일괄 정리("Remove ended sessions", `adhoc kill --exited`), 팔레트에서 `삭제`·`delete`로 Kill session 찾기 |
+| v0.10.5 | 종료(목록에서 삭제)한 세션 복원(팔레트 "Restore killed session…", `adhoc restore`), 끝난 세션 일괄 정리("Remove ended sessions", `adhoc kill --exited`), 팔레트에서 `삭제`·`delete`로 Kill session 찾기, 사이드바 폭 조절(`<` `>` `=`, 경계선 끌기; 저장됨), adhoc 끝내기(사이드바·안내 화면 `Ctrl+D`, `adhoc quit`)와 `Ctrl+C` detach |
 
 ## 목차
 
@@ -186,7 +186,10 @@ adhoc            # 서버가 없으면 만들고(사이드바 + 숨김 daemon) �
 3. `M-n`으로 세션을 더 만들고 `M-j`/`M-k` 또는 `M-1`…`M-9`로 전환합니다. 입력이 필요한 세션은 `M-u`로 바로 갑니다.
 4. `M-s`로 사이드바에 포커스를 주면 `j`/`k`로 고르고 `Enter`로 표시합니다. `Tab`은 Sessions → Hosts → Flows →
    Reports 탭을 돕니다.
-5. `M-q`로 detach해도 세션은 계속 돕니다. 다시 `adhoc`을 실행하면 그대로 돌아옵니다.
+5. `M-q`로 detach해도 세션은 계속 돕니다. 다시 `adhoc`을 실행하면 그대로 돌아옵니다. 사이드바나 안내
+   화면(placeholder)에 포커스가 있을 때는 `Ctrl+C`도 detach, `Ctrl+D`는 adhoc 끝내기(quit: 모든 세션을 멈춤, 확인
+   후)입니다. claude 세션 칸과 SSH 창에서는 두 키 모두 claude·셸에게 그대로 갑니다. Alt 없이 쓰려면 사이드바를
+   클릭해 포커스를 주세요(Mac은 아래 [사이드바](#사이드바-m-s-또는-클릭으로-포커스)의 Option 설정 참고).
 6. 모르는 키는 `M-/`(도움말, 검색 가능), 동작 이름은 `M-x`(명령 팔레트). 팔레트는 초성으로도 찾습니다: `ㄱㅈ`은 `결제-리팩터`
    같은 한글 세션 이름이나 리포트를 찾습니다(동작 이름은 영어입니다: `Reports`, `Theme: …`, `New session`).
 
@@ -241,6 +244,15 @@ adhoc doctor          # 환경 진단
 - **그리드 창**: `M-w`로 최대 4개 세션을 한 화면에 타일로 봅니다(아래 [그리드 보기](#그리드-보기)).
 - 창 높이가 20줄 미만이면 사이드바가 압축 모드(세션마다 한 줄, 선택한 세션만 두 줄)로 바뀌고, 터미널이 좁으면
   사이드바 폭이 창의 35%(최소 24칸)로 줄어 슬롯에 claude를 쓸 자리를 남깁니다.
+- **사이드바 폭 조절**: 사이드바에서 `<`/`>`는 2칸씩 좁게/넓게, `=`는 설정값(`[ui] sidebar_width`, 기본 34)으로
+  되돌립니다. 팔레트의 "Sidebar wider"/"Sidebar narrower"/"Sidebar default width"도 같습니다. 마우스로 사이드바와
+  슬롯 사이 경계선을 끌어도 됩니다(마우스로 경계선을 끌어 사이드바 폭이 바뀌면 daemon이 그 폭을 받아들입니다; 창
+  크기가 바뀔 때는 고른 폭을 다시 적용). 키와 끌기로 고르는 폭은 20칸부터 80칸까지입니다. 위의 좁은 창 규칙이 항상
+  먼저라 실제 폭은 창 폭의 35%를 넘지 않고(160칸 창이면 56칸, 80칸은 229칸 이상인 창에서), 좁은 창에서도 24칸(고른
+  폭이 더 좁으면 그 폭)보다 줄지 않습니다. 좁은 창이 줄인 폭은 저장된 폭을 바꾸지 않습니다: 창이 다시 넓어지면 고른
+  폭으로 돌아오고, 그런 창에서 `>`는 아무것도 저장하지 않고 "widest for this window"라고만 알립니다. 고른 폭은 daemon
+  DB에 저장되어 다시 붙기, daemon 재시작, 재부팅 뒤에도 유지됩니다(`[ui] sidebar_width`에는 80칸 제한이 없습니다). `[ui] sidebar_width`는 기본값일 뿐이라, 폭을 고른 뒤에 설정을 바꿔도 `=`를 누르기
+  전까지는 고른 폭이 이깁니다. 그리드 창과 팝업도 바뀐 폭을 따릅니다.
 
 사이드바 순서는 고정입니다(고정 세션 먼저, 그다음 생성 순서이고 `J`/`K`로 바꿀 수 있음; 화면에서 덜 움직이도록
 새로 고정한 세션은 고정 묶음의 끝으로, 고정을 푼 세션은 나머지의 맨 위로 갑니다). 상태가 바뀌어도 순서가
@@ -266,7 +278,8 @@ adhoc doctor          # 환경 진단
 
 - `M-x` 팔레트는 세션(Enter로 표시), 동작(새 세션, 표시 중인 세션의 재개·이름 변경·종료(목록에서 삭제)·고정·순서 이동·
   오케스트레이션 토글·이벤트·git·줌, 일시정지할 수 있는 세션마다 "Suspend session"과 한 번에 하는 "Suspend idle
-  sessions", 그리드, 테마, doctor, 도움말, detach, New flow…, Reports, 리포트 서버 시작/중지, 최근 리포트 20개 열기,
+  sessions", 그리드, 테마, 사이드바 폭("Sidebar wider/narrower/default width"), doctor, 도움말, detach,
+  "Quit adhoc (stop all sessions)"(adhoc 끝내기, 확인 후), New flow…, Reports, 리포트 서버 시작/중지, 최근 리포트 20개 열기,
   Token usage, Claude background sessions와 각 세션 attach, `Update: check for a new release`, `Update: install the latest release`(확인 후)), 최근
   폴더(Enter로 그 폴더에서 새 세션)를 한 목록에서 찾습니다. `Tab`/`Shift+Tab`은 종류
   필터(전체·세션·동작·폴더), 클릭으로 실행, `Esc`로 닫기. 한글은 초성으로도 찾습니다. 동작은 다른 낱말로도
@@ -312,7 +325,11 @@ adhoc doctor          # 환경 진단
 readline `M-b`·`M-f`·`M-d`·`M-y`)와 Windows Terminal(`M-Enter`, `M-Space`, `M-F4`, Alt+화살표 등)의 기본 단축키와
 겹치지 않습니다. tmux prefix는 기본값(`C-b`) 그대로라 claude의 `C-b`(백그라운드로 보내기)는 `C-b` 두 번입니다.
 
-### 사이드바 (`M-s`로 포커스)
+### 사이드바 (`M-s` 또는 클릭으로 포커스)
+
+Alt 없이도 됩니다: 사이드바를 클릭하면 포커스가 가고, 그다음 `<` `>` `=`, `Ctrl+C`(detach), `Ctrl+D`(adhoc 끝내기)를
+쓸 수 있습니다. Mac에서는 터미널이 Option을 Meta로 보내야 `M-` 키가 됩니다(iTerm2: Profiles › Keys › Left Option key =
+Esc+, Terminal.app: 설정 › 프로파일 › 키보드 › "Option을 Meta 키로 사용"). 그러면 `M-s`는 Option+s입니다.
 
 한글 자모도 같은 키로 인식합니다. 단 한글 모드에서 `Shift+j`/`k`/`g`는 `ㅓ`/`ㅏ`/`ㅎ` 그대로라 `J`/`K`/`G`가 되지
 않으니 `Shift+↓`/`Shift+↑`/`End`를 쓰세요(특히 `Shift+g`는 git 팝업이 열립니다).
@@ -328,7 +345,10 @@ readline `M-b`·`M-f`·`M-d`·`M-y`)와 Windows Terminal(`M-Enter`, `M-Space`, `
 | `n` | 새 세션 |
 | `?` | 도움말 |
 | `q` / `Esc` | 세션(슬롯)으로 포커스 (`Esc`는 필터, 그다음 그리드 표시를 먼저 지움) |
-| 마우스 | 클릭 = 선택, 더블클릭(0.4초 안) = 표시, 주의 띠 칩 클릭 = 그 세션 표시, 휠 = 이동 |
+| `<` / `>` / `=` | 사이드바 2칸 좁게 / 넓게 / 설정 폭으로 (저장되어 유지; 경계선 끌기도 됨) |
+| `Ctrl+C` | detach (`M-q`와 같음, 세션은 계속 실행). 안내 화면(placeholder)에서도 같음. 필터 입력 중에는 필터 지우기 |
+| `Ctrl+D` | adhoc 끝내기(quit): "Quit adhoc and stop its N running sessions?" 확인(기본 No) 뒤 모든 세션, flow, SSH 창과 tmux 서버를 멈춤. 대화는 남고, 다음 `adhoc` 실행 때 재부팅 뒤처럼 복구 (안내 화면에서도 같음) |
+| 마우스 | 클릭 = 사이드바에 포커스 + 선택, 더블클릭(0.4초 안) = 표시, 주의 띠 칩 클릭 = 그 세션 표시, 휠 = 이동 |
 
 **Sessions 탭**
 
@@ -476,6 +496,7 @@ flow가 끝나거나 실패하거나 승인을 기다리거나 예산이 바닥�
 | 사이드바·daemon 프로세스 크래시 | tmux `pane-died` hook이 자동으로 다시 띄움. daemon은 tmux pane 옵션과 DB로 세션 매핑을 복원 |
 | claude 종료·크래시 (`/exit`, 오류, kill) | pane이 남아 `exited`(사유 포함)로 표시. `M-r`이 같은 pane에서 `claude --resume <uuid>`로 같은 대화를 이어감. 끝난 세션이 쌓이면 팔레트 "Remove ended sessions (n)"이나 `adhoc kill --exited`로 한 번에 목록에서 지움(복원 가능) |
 | 재부팅 / WSL 종료 / tmux 서버 종료 | 모든 프로세스가 끝남. 다음 `adhoc` 실행 때 daemon이 복구 (아래) |
+| adhoc 끝내기(quit: 사이드바 `Ctrl+D`, 팔레트 "Quit adhoc (stop all sessions)", `adhoc quit`) | daemon이 먼저 기록을 멈추고 도는 claude의 pid를 적어 둔 뒤 tmux 서버를 끝냄: 재부팅과 같음. 세션은 목록에 남고(세션 종료(kill)와 다름) 다음 `adhoc` 실행 때 아래처럼 복구. 끝나는 중인 claude가 있으면 복구가 그 claude가 끝나기를 기다린 뒤(5초 뒤 SIGTERM) 띄우므로 같은 대화에 claude가 둘 붙지 않음. 터미널에서 실행한 `adhoc quit`은 직접 10초 기다린 뒤 SIGTERM을 보내고, 사이드바·팔레트의 quit은 이 대기를 다음 `adhoc`에 맡김 |
 
 **원리.** adhoc은 세션마다 claude의 대화 UUID를 정해서(`--session-id <uuid>`) DB(`~/.local/state/adhoc/adhoc.db`)에
 적어 둡니다. 재부팅 뒤 다음 `adhoc` 실행 때 daemon은 세션마다 대화 기록(`~/.claude/projects/*/<uuid>.jsonl`, 읽기만
@@ -1252,6 +1273,8 @@ adhoc suspend <id|name>... | --idle
 adhoc nav next|prev|jump <n>|attention
 adhoc focus sidebar|slot|toggle|hosts|sessions|flows|reports
 adhoc theme [<이름>]             테마 목록 / 실행 중인 adhoc의 테마 바꾸기 (유지됨)
+adhoc quit [--yes]               adhoc 끝내기: 모든 세션과 tmux 서버를 멈춤(재부팅과 같음; 대화는 남고 다음 adhoc이
+                                 복구). claude가 다 끝날 때까지 기다림. 터미널에서는 확인(기본 No), 아니면 --yes 필요
 adhoc grid toggle [<id|name>...] 그리드 보기 (세션 최대 4개)
 adhoc orchestrate [on|off|toggle|status] [<id|name>]  (status: 바꾸지 않고 상태만)
 adhoc events <id|name> [--limit N] [--plain]
@@ -1448,7 +1471,8 @@ root = ""                 # 빈 값 = ~/.local/share/adhoc/worktrees (<root>/<�
 ```toml
 [ui]
 theme = "tokyonight"      # tokyonight | catppuccin | light | contrast (실행 중 변경: 팔레트, adhoc theme)
-sidebar_width = 34        # 20 미만은 20
+sidebar_width = 34        # 기본 폭; 20 미만은 20. 사이드바 < > = 나 경계선 끌기로 고른 폭이 저장되어
+                          # 있으면 그 폭이 이김 (= 로 이 값으로 되돌림)
 icons = "unicode"         # unicode | ascii
 group_by_status = false   # true면 사이드바를 상태별 묶음으로 시작
 ```
@@ -1596,6 +1620,9 @@ WSL이 마지막 창이 닫힌 뒤 꺼졌습니다. `adhoc setup-wsl` → PowerS
 **Alt 키가 안 먹어요 / 다른 동작이 일어나요.**
 `adhoc doctor`의 `keys`가 겹치는 단축키를 알려 줍니다. Windows Terminal이 Alt 조합을 가로채는지(설정의 actions),
 한글 모드라면 `M-ㅓ` 같은 자모 키가 바인딩되어 있으니 그대로 누르면 됩니다. 원하는 키로 바꾸려면 `[keys]`.
+Mac에서는 터미널이 Option을 Meta로 보내게 하세요(iTerm2: Profiles › Keys › Left Option key = Esc+, Terminal.app:
+"Option을 Meta 키로 사용"). Alt 없이는 사이드바를 클릭해 포커스를 준 뒤 사이드바 키(`j`/`k`, `Enter`, `<` `>` `=`,
+`Ctrl+C` detach, `Ctrl+D` 끝내기)를 쓰면 됩니다.
 사이드바에서 한글 모드의 `Shift+j`/`k`/`g`는 `J`/`K`/`G`가 되지 않으니 `Shift+↓`/`Shift+↑`/`End`를 쓰세요.
 
 **claude 입력창에서 줄바꿈은?**

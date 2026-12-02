@@ -835,13 +835,14 @@ func TestRestoreWaitsForKilledClaude(t *testing.T) {
 }
 
 // A claude running on the conversation outside adhoc (its sessions json
-// names the conversation) blocks the restore after the bounded wait.
+// names the conversation) blocks the restore at once: adhoc did not stop
+// it, so it is not waited for (v0.10.5 review).
 func TestRestoreRefusesConversationInUse(t *testing.T) {
 	e := newEnv(t)
 	e.beforeRun = func(d *Daemon) {
 		d.after = func(dur time.Duration) <-chan time.Time {
 			if dur == suspendWait {
-				dur = 300 * time.Millisecond
+				dur = 3 * time.Second
 			}
 			return time.After(dur)
 		}
@@ -863,7 +864,11 @@ func TestRestoreRefusesConversationInUse(t *testing.T) {
 	if len(av.Sessions) != 1 || av.Sessions[0].Problem != problemStillRunning {
 		t.Errorf("archived = %+v, want problem %q", av.Sessions, problemStillRunning)
 	}
+	t0 := time.Now()
 	err := e.call(rpc.MethodSessionRestore, rpc.IDParams{ID: "busy"}, nil)
+	if el := time.Since(t0); el >= 2*time.Second {
+		t.Errorf("restore waited %v for a claude adhoc did not stop", el)
+	}
 	want := fmt.Sprintf(`cannot restore "busy": a claude (pid %d) is still running on its conversation %s`, pid, rec.ClaudeSessionID[:8])
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("restore = %v, want %s…", err, want)

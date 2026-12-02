@@ -207,14 +207,14 @@ func TestListClientsEmpty(t *testing.T) {
 }
 
 func TestParsePanes(t *testing.T) {
-	out := "%0|@0|$0|10|0|||30|49|1|0|sidebar||adhoc|main\n" +
-		"%4|@3|$0|12|1|0|9|169|49|0|1||sid-1|claude|s-a|b c\n"
+	out := "%0|@0|$0|10|0|||30|49|1|0|sidebar||3|adhoc|main\n" +
+		"%4|@3|$0|12|1|0|9|169|49|0|1||sid-1||claude|s-a|b c\n"
 	panes, err := parsePanes(out)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []Pane{
-		{ID: "%0", WindowID: "@0", SessionID: "$0", PID: 10, Width: 30, Height: 49, Active: true, Role: "sidebar", CurrentCommand: "adhoc", WindowName: "main"},
+		{ID: "%0", WindowID: "@0", SessionID: "$0", PID: 10, Width: 30, Height: 49, Active: true, Role: "sidebar", Drags: "3", CurrentCommand: "adhoc", WindowName: "main"},
 		{ID: "%4", WindowID: "@3", SessionID: "$0", PID: 12, Dead: true, DeadSignal: 9, Width: 169, Height: 49, Zoomed: true, SID: "sid-1", CurrentCommand: "claude", WindowName: "s-a|b c"},
 	}
 	if len(panes) != len(want) {

@@ -3,7 +3,8 @@ package daemon
 // This file holds main-window layout management (spec §6.2): finding panes
 // by @adhoc_role, building/repairing the sidebar + placeholder split, the
 // placeholder swap-pane chain (one Batch per switch) and resize sync on
-// %layout-change of the main window (re-pin sidebar width, resize every
+// %layout-change of the main window (re-pin the sidebar width, or adopt a
+// width the user dragged the border to (sidebarwidth.go), resize every
 // session home window to the slot size, ignore slot widths < 20, never
 // resize the main window itself).
 
@@ -268,6 +269,7 @@ func (d *Daemon) ensureLayout(ctx context.Context) error {
 		d.log.Printf("layout: main %s sidebar %s placeholder %s slot %s", mainW, sb.ID, phID, slotID)
 	}
 	d.lay = layout{session: sb.SessionID, mainW: mainW, sidebar: sb.ID, placeholder: phID, slot: slotID}
+	d.sbSeen = sbSeen{} // the window was laid out again: nothing to adopt
 	if d.panes, err = d.queryPanes(ctx); err != nil {
 		return err
 	}
@@ -343,22 +345,44 @@ func (d *Daemon) syncSizes(ctx context.Context) {
 	}
 	slot, ok := paneByID(d.panes, d.lay.slot)
 	if !ok || slot.WindowID != sb.WindowID {
+		d.sbSeen = sbSeen{}
 		return
 	}
 	if slot.Zoomed {
 		// M-z: the zoomed slot spans the whole window. Propagating that
 		// width would reflow every hidden claude twice per zoom toggle,
-		// and resizing the sidebar would unzoom the window.
+		// and resizing the sidebar would unzoom the window. The drag
+		// baseline goes too: a terminal resize during the zoom (tmux
+		// hands columns back unevenly) must not look like a drag once
+		// the slot is unzoomed.
+		d.sbSeen = sbSeen{}
 		return
 	}
 	slotW, slotH := slot.Width, slot.Height
 	var cmds [][]string
 	// The two panes plus the 1-column border span the window.
 	total := sb.Width + 1 + slot.Width
+	if d.sbSeen.ok && d.sbSeen.total == total && d.sbSeen.width != sb.Width && d.sbSeen.drags != sb.Drags {
+		// The window kept its width but the sidebar did not, and the
+		// user dragged a border of the window since the last sync
+		// (tmux.OptDrags): adopt the width rather than snap back
+		// (v0.10.5). Without a drag it was a terminal resize that ended
+		// at the same width (tmux takes and gives back columns
+		// unevenly): the width is pinned again.
+		d.adoptSidebarDrag(ctx, sb.Width, total)
+	}
+	// seen is the sidebar width once this sync is applied. It is recorded
+	// as the baseline for drag adoption only when the resize-pane really
+	// ran: a sync that backed off or failed leaves no baseline (the next
+	// one sets it), else a terminal resize tmux applied in its own way
+	// would look like a border drag.
+	seen := sb.Width
 	if width := d.sidebarWidth(total); sb.Width != width && total >= width+2 {
 		cmds = append(cmds, []string{"resize-pane", "-t", sb.ID, "-x", strconv.Itoa(width)})
 		slotW = total - width - 1
+		seen = width
 	}
+	d.sbSeen = sbSeen{}
 	if slotW >= minSlotWidth && slotH > 0 {
 		count := map[string]int{}
 		for _, p := range d.panes {
@@ -380,6 +404,7 @@ func (d *Daemon) syncSizes(ctx context.Context) {
 		}
 	}
 	if len(cmds) == 0 {
+		d.sbSeen = sbSeen{total: total, width: seen, drags: sb.Drags, ok: true}
 		return
 	}
 	now := time.Now()
@@ -397,7 +422,9 @@ func (d *Daemon) syncSizes(ctx context.Context) {
 	d.resizes = append(d.resizes, now)
 	if _, err := d.tm.Batch(ctx, cmds...); err != nil {
 		d.logOnce("resize sync: %v", err)
+		return
 	}
+	d.sbSeen = sbSeen{total: total, width: seen, drags: sb.Drags, ok: true}
 }
 
 // On a narrow terminal the sidebar takes at most narrowSidebarShare
@@ -408,12 +435,13 @@ const (
 )
 
 // sidebarWidth is the sidebar width for a main window total cells wide
-// (0 = unknown): ui.sidebar_width, narrowed on a small terminal so the slot
-// keeps room for claude (60 columns leave it 35, not 25).
+// (0 = unknown): the user's width (sidebarwidth.go) or ui.sidebar_width,
+// narrowed on a small terminal so the slot keeps room for claude (60
+// columns leave it 35, not 25).
 func (d *Daemon) sidebarWidth(total int) int {
-	w := d.cfg.UI.SidebarWidth
+	w := d.baseSidebarWidth()
 	if total > 0 {
-		w = min(w, max(narrowSidebarMin, total*narrowSidebarShare/100))
+		w = min(w, narrowLimit(total))
 	}
 	return w
 }

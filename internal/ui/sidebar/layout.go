@@ -863,7 +863,8 @@ func (p painter) footer(s rpc.Snapshot, flash string, editing bool, marked int) 
 		hints = globalHints(s)
 	case len(s.Sessions) == 0:
 		// Nothing to show, filter or kill yet.
-		hints = []hint{{"n", "new"}, {"?", "keys"}, {"q", "back"}}
+		// v0.10.5: ^D quit before q back, so it shows at the default width.
+		hints = []hint{{"n", "new"}, {"?", "keys"}, {"^D", "quit"}, {"q", "back"}}
 		if len(visibleTabs(s, rpc.TabSessions)) > 1 {
 			hints = slices.Insert(hints, 1, hint{"tab", tabName(nextTab(s, rpc.TabSessions, 1))})
 		}

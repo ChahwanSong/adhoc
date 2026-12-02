@@ -112,6 +112,7 @@ type popupEnv struct {
 	bin    string
 	pane   string                                  // $TMUX_PANE: popup anchor
 	start  func(argv []string) error               // non-blocking exec
+	run    func(argv []string) error               // blocking exec with a timeout (nil = runTmux)
 	size   func(socket string) (w, h int, e error) // attached client size
 }
 

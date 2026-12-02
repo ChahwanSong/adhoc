@@ -104,6 +104,15 @@ claude ──hook──▶ adhoc hook <Event> ──unix socket, hook.ingest─�
 슬롯 전환은 claude를 다시 시작하지 않습니다: 세션 pane을 `s-<id>` 창과 main 창의 슬롯 사이에서 `swap-pane`하고, 숨은
 창은 미리 슬롯 크기로 맞춰 두어 표시할 때 다시 그리기만 합니다.
 
+**사이드바 폭 (v0.10.5, `internal/daemon/sidebarwidth.go`).** `ui.sidebarWidth`(사이드바 `<` `>` `=`, 팔레트)가 사용자 폭을
+KV `ui/sidebar_width`에 저장하고(없으면 `[ui] sidebar_width`), 실제 폭은 min(그 폭, 창의 35%·최소 24칸)입니다. 좁은
+창이 줄인 폭은 저장하지 않습니다(`>`는 저장된 폭보다 넓어질 때만 저장). 경계선 끌기는 resize sync(`syncSizes`)가
+알아챕니다: 생성된 tmux.conf가 `MouseDrag1Border`를 `resize-pane -M`과 창 옵션 `@adhoc_drags`(끌기 횟수) 증가로
+바인딩하고, 지난 sync가 실제로 적용한 창 폭·사이드바 폭·끌기 횟수(`sbSeen`)와 비교해 창 폭은 같은데 사이드바 폭이
+다르고 끌기 횟수가 늘었을 때만 그 폭을 받아들여 저장합니다. 끌기 없이 폭만 다르면(터미널이 줄었다 같은 폭으로
+돌아오며 tmux가 칸을 고르지 않게 돌려준 경우) 고른 폭으로 되돌립니다. sync가 resize-pane을 보내지 못했거나(연속
+resize 제한) 실패하거나 슬롯이 확대(M-z)되어 있으면 기준을 지워, 터미널 크기 변경이 끌기로 잘못 저장되지 않게 합니다.
+
 ### 3.3 세션 수명주기
 
 ```text
@@ -114,7 +123,7 @@ session.new ─▶ 대화 UUID 생성, DB 행 ─▶ s-<id> 창에서 claude --s
   working ⇄ needs_input ⇄ done/idle ... ─▶ exited (pane 남음) ─▶ M-r: 같은 pane에서 --resume <uuid>
      │                           │
      │                           └─ session.suspend (z, 팔레트, adhoc suspend, suspend_idle_after) ─▶ suspended (3.3.1)
-     └─ 재부팅/서버 종료 ─▶ 다음 adhoc: 복구 reconciler (3.4)
+     └─ 재부팅/서버 종료/daemon.quit ─▶ 다음 adhoc: 복구 reconciler (3.4)
 session.kill ─▶ claude 프로세스(pid·시작 시각) 기억 ─▶ pane 종료(SIGHUP), DB 행 보관(archived, archived_at; 대화는
                 claude에 남음), worktree는 정책대로(저장소 경로는 KV killed-repo/<id>), 이벤트 "kill", 상태 줄
                 "killed <이름> · restore: M-x Restore"(transcript가 없으면 "nothing to restore", bg면 "reattach"),
@@ -126,6 +135,29 @@ session.restore ─▶ (d.mu 없이) 그 UUID로 아직 도는 claude가 끝나�
                    (이름이 겹치면 이름-2, 목록 끝) ─▶ ensureRunning ─▶ claude --resume <uuid> (프롬프트 없음) ─▶ 표시
                    (실패하면 행을 원래대로 되돌림; 토큰 사용량은 복원 시점부터 다시 셈)
 ```
+
+daemon.quit (v0.10.5, `internal/daemon/quit.go`; 사이드바·안내 화면 `Ctrl+D`, 팔레트, `adhoc quit`):
+
+```text
+daemon.quit ─▶ (locked) 도는 세션마다 claude pid·시작 시각·실행 파일을 d.dying에, KV dying(boot id와 함께)에 저장 ─▶ ready = false
+   (이후 아무것도 기록하지 않음: 상태 루프·RPC 처리기는 손대지 않고 hook은 스풀로) ─▶ 응답(Running, Procs)
+   ─▶ 150 ms 뒤 kill-server(모든 claude에 SIGHUP) ─▶ daemon 정지
+adhoc quit ─▶ 서버가 사라지길 기다림 ─▶ Procs가 끝나길 최대 10초, 그다음 SIGTERM(같은 실행 파일일 때만)과 2초
+   (daemon.quit이 8초 안에 답하지 않으면 오래된 daemon처럼 daemon.shutdown 후 직접 kill-server)
+   (사이드바·안내 화면·팔레트의 quit은 같은 tmux 서버 안의 popup/run-shell에서 `adhoc quit`을 돌리므로 그 CLI도
+   서버와 함께 끝나 이 대기를 하지 못함: 다음 adhoc이 대신함)
+다음 adhoc ─▶ KV dying 읽기(같은 boot이고 살아 있는 것만) ─▶ 복구(3.4)가 첫 실행 전에 한 번, 목록의 모든 세션(복구
+   대기열에 없는 세션 포함, bg 제외)의 그 claude들이 함께 끝나길 최대 5초, 남은 것에 SIGTERM(같은 실행 파일일 때만) 후
+   2초 더(daemon이 그사이 멈추면 신호 없이 그만두고 기록은 다음 daemon에 남김)
+   ─▶ 그래도 살아 있으면 ensureRunning이 거절하고 세션은 suspended(표시할 때 다시 시도)
+```
+
+기록하는 프로세스는 신원을 확인한 것뿐입니다: sessions json의 claude(pid·시작 시각을 `/proc`과 맞춰 본 것), tmux 서버의
+자식인 pane 프로세스(adhoc이 띄운 것), SessionStart hook이 준 pid는 그 pane 프로세스이거나 그 자손이고 daemon이 처음
+알았을 때와 시작 시각이 같을 때만. 손으로 띄운 claude나 pid를 재사용한 다른 프로세스에는 신호를 보내지 않습니다.
+
+세션 행은 DesiredRunning 그대로라 재부팅 뒤처럼 복구됩니다. `ensureRunning`은 어느 경로에서든 sessions json이나
+`d.dying`에 같은 UUID로 살아 있는 claude가 있으면 띄우지 않습니다(같은 대화에 claude 두 개 금지).
 
 #### 3.3.1 일시정지 (v0.10, `internal/daemon/suspend.go`)
 
@@ -152,10 +184,12 @@ session.suspend ─▶ suspendable? idle/done · 화면·그리드에 없음 · 
   `cwd not responding`, `no transcript`, `open as <이름>`, `claude still running`)를 붙입니다. Claude 백그라운드
   세션(`kind = bg`) 행은 빠집니다.
 - kill-pane은 SIGHUP만 보내고 claude는 SessionEnd hook 등으로 1초 가까이 더 살 수 있습니다. kill이 그 claude의 pid와
-  `/proc` 시작 시각(sessions json, SessionStart hook의 pid, pane 프로세스)을 `d.dying`에 기억하고, 복원은 그 프로세스와
-  sessions json에서 같은 UUID를 가진 살아 있는 claude(adhoc 밖에서 연 `claude --resume` 포함)가 끝나기를 `d.mu` 없이
-  최대 `suspendWait`(5초) 기다린 뒤, 잠금 아래에서 다시 확인해 남아 있으면 거절합니다. 같은 대화에 claude 두 개가
-  붙지 않게 하기 위해서입니다.
+  `/proc` 시작 시각·실행 파일(sessions json, pane 프로세스, 그 pane 아래에 있는 SessionStart hook의 pid)을 `d.dying`에
+  기억하고 KV `dying`에도
+  저장합니다(restart-daemon이나 quit 뒤의 daemon도 기다리도록; 모두 끝나면 지움). 복원은 adhoc이 끝낸 그 프로세스가
+  끝나기를 `d.mu` 없이 최대 `suspendWait`(5초) 기다린 뒤, 잠금 아래에서 sessions json에서 같은 UUID를 가진 살아 있는
+  claude(adhoc 밖에서 연 `claude --resume` 포함; 이것은 기다리지 않고 바로 거절)까지 다시 확인해 남아 있으면
+  거절합니다. 같은 대화에 claude 두 개가 붙지 않게 하기 위해서입니다.
 - 복원은 같은 adhoc id를 쓰므로 kill 때 사용량을 killed 합계로 옮긴 세션이 두 번 세지지 않게 `usageTarget.restored`가
   transcript를 끝까지 읽은 뒤 그 세션의 합계·시간별 기록을 0으로 만듭니다(같은 FIFO 큐라 kill 직후 복원도 순서대로).
 - kill이 `interrupted/<id>`를 지우므로 복원은 resume_prompt를 넣지 않습니다. `--resume`이 아닌 시작 방식이 나오면
@@ -260,7 +294,8 @@ BG:      30초마다(그리고 요청 시) claude agents --json (BGCache, 실패
   pinned, sort_order, pane/window id, claude pid, transcript 경로, launch_count, 시각들; v0.5 `max_subagents`, v0.6
   `worktree`·`branch`, v0.9 `kind`(`""` 일반, `bg` Claude 백그라운드 attach)·`attach_id`, v0.10.5 `archived_at`
   (kill한 시각; 보관 행은 최근 200개까지).
-- `kv`: 작은 상태(테마 선택, 복구 표시, 일시정지 표시 `suspended/<id>`, 최근 폴더, 등록한 리포트와 서버 상태,
+- `kv`: 작은 상태(테마 선택, v0.10.5 사이드바 폭 `ui/sidebar_width`와 끝나는 중인 claude `dying`, 복구 표시,
+  일시정지 표시 `suspended/<id>`, 최근 폴더, 등록한 리포트와 서버 상태,
   transcript별 사용량 위치 등).
 - `events`: 세션별 이벤트 로그(hook, 상태 변화). 버퍼에 모았다가 상태 틱마다 한 트랜잭션으로 쓰고, 새 행이 생긴
   세션만 오래된 행을 정리합니다.
@@ -285,6 +320,7 @@ Claude의 파일은 읽기만 하며, 읽을 때 NUL·쓰다 만 줄·잘린 파
 | 가드: 로컬 스크립트 (v0.10) | 명령이 실행하는 로컬 파일(`bash f`, `source f`, `. f`, `./f`, 경로, 감싸기 뒤)을 제한된 리더(크기 상한, 일반 파일만, FIFO·장치 거부, 공유 시간·작업 예산)로 읽어 셸 스크립트는 같은 규칙으로 3단계까지(순환 안전), 인터프리터 스크립트와 64 KiB 넘는·더 깊은 스크립트는 텍스트로 검사. 사유는 `file:line`만, 파일 내용은 인용하지 않음. `vim -c`/`+`/`--cmd`/`-S`/`-s`의 셸(Ex 수식어, `:normal`, `feedkeys()` 포함)과 `:w FILE`, `tmux send-keys`(pane별 줄 편집기로 여러 명령에 나눠 보낸 글자를 이어 봄; `ssh-<host>`·`=`·접두사·패턴 대상은 그 호스트의 명령, critical 호스트가 있으면 pane id·번호 대상도), tmux의 셸 명령 인자, `make`/`just` 레시피(요청한 대상과 선행 대상), 같은 줄에서 PATH에 넣은 폴더, 인터프리터 코드의 `system(…)` 문자열과 따옴표 안 셸 스크립트도 평가 (`internal/remote/guard_exec.go`, `guard_launch.go`, `guard_make.go`, `guard_interp.go`) |
 | 가드 입력 (v0.10) | config.toml, hosts.toml, ssh 설정과 Include(패턴 포함), hosts-cache.json, 플러그인 폴더(`remote.GuardInputFiles`; 쓴 경로와 심볼릭 링크를 푼 경로 모두)를 바꾸는 Bash 명령(리디렉션, tee, sed/perl -i, cp/mv/install/ln/rsync 대상, rm/unlink/truncate/shred, chmod/chown, dd of=, 편집기)과 `Edit\|Write\|MultiEdit\|NotebookEdit` 도구(새 PreToolUse hook)는 확인, 무인은 거부. 읽기는 허용. doctor는 `permissions.deny` 스니펫만 출력 (`internal/remote/guard_protect.go`, `internal/hook/guard.go`) |
 | 일시정지 (v0.10) | SIGTERM은 세션의 sessions json이 가리키는 claude pid에만, `/proc` 시작 시각이 맞을 때만 보냄. 그 밖의 프로세스는 pane을 닫을 때의 SIGHUP뿐 |
+| quit 뒤 SIGTERM (v0.10.5) | quit이 기록한(신원을 확인한, 위 3.3) 프로세스에만, 같은 boot·같은 시작 시각·같은 실행 파일일 때만 보냄. 손으로 띄운 claude는 기다리지도 신호를 보내지도 않음(그 세션은 suspended로 남음) |
 | flow 작업자 | 역할별 `--permission-mode`/`--allowedTools`/`--disallowedTools`; 사용자 설정만(`--setting-sources user`); MCP 없음; `.claude/**`·`.mcp.json` Edit/Write 금지, 그리고 v0.10부터 그 경로의 변경은 커밋·병합하지 않음(`--allow-claude-config` 제외); `TMUX`·`ADHOC_SID` 제거; 가드는 항상 거부 + 파괴적 로컬 명령 거부; 플러그인(가드)이 로드되지 않은 작업자는 flow를 멈춤 |
 | 원격 인증 | 시스템 OpenSSH와 사용자의 ssh 설정·agent에 맡김. 비밀번호·OTP를 저장하거나 입력하지 않음. exec는 `BatchMode=yes`, 직접 여는 연결은 포워딩 끔(SSH 창의 ControlMaster를 재사용하면 그 연결의 설정을 따름) |
 | 리포트 서버 | `127.0.0.1`에만 바인딩. Host 헤더 검사(DNS rebinding 방지), 깨끗한 경로만(`..`·`%2e%2e`·`//`·백슬래시·NUL 거부), 등록된 파일이나 리포트 루트 아래만, `os.Root`로 루트 밖을 가리키는 심볼릭 링크 거부, 일반 파일만, 디렉터리 목록 없음(`/`는 알려진 리포트 목록). 응답마다 `nosniff`, `no-store`, 리포트에는 sandbox CSP(불투명 origin → 한 리포트의 스크립트가 다른 리포트를 못 읽음) |
