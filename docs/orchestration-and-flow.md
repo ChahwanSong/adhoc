@@ -310,7 +310,7 @@ Orca를 직접 언급하지 않습니다(어느 항목이 어느 기능에 해�
 | AI 커밋 메시지, push | 있음(Ctrl+G, 안전한 push) | – |
 | PR 만들기, checks, 병합 대기열, stacked PR | 의도적으로 없음(사내 git, forge API 안 씀) | 없음 |
 | 충돌을 AI로 풀기 | flow 안에서만(resolver 작업자) | – |
-| `~/.claude`의 세션 기록 다시 열기 | 없음(살아 있는 Claude 백그라운드 세션 attach만 있고, 지난 대화나 kill한 세션은 adhoc 안에서 다시 열 수 없음) | core-N1 |
+| `~/.claude`의 세션 기록 다시 열기 | 일부: kill한 세션은 복원(팔레트 "Restore killed session…", `adhoc restore`, v0.10.5). adhoc 밖에서 시작한 지난 대화는 다시 열 수 없음(살아 있는 Claude 백그라운드 세션은 attach) | – (core-N1, v0.10.5) |
 | 계정 전환, rate limit 미터 | 일부: 세션·날짜별 토큰 사용량. rate limit 미터 없음(게이트웨이 뒤에서는 어차피 쓸모없음) | D3 USD 어림값 |
 | 30개 넘는 에이전트 CLI, 채팅 화면 | 없음(Claude만, 터미널만) | 없음 |
 | 내장 브라우저(worktree마다), computer use, 에뮬레이터 | 없음 | 없음 |

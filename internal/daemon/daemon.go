@@ -253,6 +253,14 @@ type Daemon struct {
 	// latter (guarded by d.mu).
 	viewerAttached func(context.Context) bool
 	viewer         viewerState
+	// dying holds, per claude session UUID, the processes of a killed
+	// session's claude as they were at the kill (archive.go): restore
+	// waits for them to exit before claude --resume opens the same
+	// conversation. Guarded by d.mu.
+	dying map[string][]procRef
+	// onFlash, if set (tests), sees every status-line message flash
+	// shows. It is called with d.mu held.
+	onFlash func(msg string)
 }
 
 // session is the in-memory view of one non-archived store row.
@@ -495,6 +503,7 @@ func (d *Daemon) startup(ctx context.Context) error {
 	d.syncSizes(ctx)
 	d.drainSpool(ctx)
 	d.pruneEvents(ctx)
+	d.pruneArchived(ctx)
 	d.ready = true
 	d.publishLocked(ctx)
 	return nil
@@ -717,11 +726,21 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return nil, d.flowUpdate(p)
-	case rpc.MethodReportsList, rpc.MethodReportsOpen, rpc.MethodReportsServe, rpc.MethodUsageGet, rpc.MethodBGList:
+	case rpc.MethodReportsList, rpc.MethodReportsOpen, rpc.MethodReportsServe, rpc.MethodUsageGet, rpc.MethodBGList,
+		rpc.MethodSessionArchived:
 		if err := d.readyErr(); err != nil {
 			return nil, err
 		}
 		return d.handleIO(ctx, method, params)
+	case rpc.MethodSessionRestore:
+		p, err := decode[rpc.IDParams](params)
+		if err != nil {
+			return nil, err
+		}
+		// The killed session's claude may still be shutting down: wait
+		// for it without d.mu, then restore (which checks again).
+		d.awaitArchivedExit(ctx, p.ID)
+		return d.locked(ctx, func() (any, error) { return d.restoreArchived(ctx, p.ID) })
 	}
 	return d.locked(ctx, func() (any, error) { return d.handleLocked(ctx, method, params) })
 }
@@ -767,6 +786,12 @@ func (d *Daemon) handleIO(ctx context.Context, method string, params json.RawMes
 			return nil, err
 		}
 		return d.bgList(ctx, p), nil
+	case rpc.MethodSessionArchived:
+		p, err := decode[rpc.ArchivedParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.archivedList(ctx, p)
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
 }
@@ -817,6 +842,12 @@ func (d *Daemon) handleLocked(ctx context.Context, method string, params json.Ra
 			return nil, err
 		}
 		return d.kill(ctx, p.ID)
+	case rpc.MethodSessionKillEnded:
+		p, err := decode[rpc.KillEndedParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.killEnded(ctx, p)
 	case rpc.MethodSessionResume:
 		p, err := decode[rpc.IDParams](params)
 		if err != nil {

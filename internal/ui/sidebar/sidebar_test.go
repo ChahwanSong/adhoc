@@ -458,10 +458,12 @@ func fakeDaemon(t *testing.T, record func(string)) *rpc.Client {
 
 func TestPopupArgv(t *testing.T) {
 	e := popupEnv{socket: "adhoc-test-x", bin: "/opt/my bin/adhoc", pane: "%3"}
-	v := rpc.SessionView{ID: "id-1", Name: "it's", Cwd: "/srv/x"}
+	v := rpc.SessionView{ID: "id-1", Name: "it's", Cwd: "/srv/x", LastMessage: "done"}
 	got := e.argv(popupKill(v), 200, 50)
-	want := []string{"tmux", "-L", "adhoc-test-x", "display-popup", "-E", "-w", "56", "-h", "11", "-T", " kill session ", "-t", "%3",
-		`'/opt/my bin/adhoc' form confirm 'Kill it'\''s?' 'id-1 · /srv/x` + "\nThe conversation is kept (claude --resume can continue it).' && '/opt/my bin/adhoc' kill id-1 --yes"}
+	want := []string{"tmux", "-L", "adhoc-test-x", "display-popup", "-E", "-w", "56", "-h", "12", "-T", " kill session ", "-t", "%3",
+		`'/opt/my bin/adhoc' form confirm 'Kill it'\''s?' 'id-1 · /srv/x` + "\nStops claude and removes the session from the list.\n" +
+			"The conversation is kept. Bring it back with\n" +
+			`"Restore killed session" or adhoc restore id-1' && '/opt/my bin/adhoc' kill id-1 --yes`}
 	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
 		t.Errorf("argv =\n%q\nwant\n%q", got, want)
 	}

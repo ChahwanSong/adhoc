@@ -219,13 +219,14 @@ func (d *Daemon) move(ctx context.Context, id string, delta int) error {
 // neighbour is the session to show after s (the shown one) is killed: the
 // next showable session in the stable order, else the previous one, else
 // nil (the placeholder). Showable means show can display it: it has a pane
-// (an exited one too) or show starts it (suspended or queued).
-func (d *Daemon) neighbour(s *session) *session {
+// (an exited one too) or show starts it (suspended or queued). Sessions
+// in avoid (about to be killed with s, v0.10.5) are never picked.
+func (d *Daemon) neighbour(s *session, avoid map[*session]bool) *session {
 	i := slices.Index(d.sessions, s)
 	if i < 0 {
 		return nil
 	}
-	showable := func(x *session) bool { return !x.missing || awaitingLaunch(x) }
+	showable := func(x *session) bool { return !avoid[x] && (!x.missing || awaitingLaunch(x)) }
 	for k := i + 1; k < len(d.sessions); k++ {
 		if showable(d.sessions[k]) {
 			return d.sessions[k]

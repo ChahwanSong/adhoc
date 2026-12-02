@@ -127,6 +127,8 @@ func TestPaletteItemsFromSnapshot(t *testing.T) {
 		"Update: check for a new release": "", "Update: install the latest release": "",
 		// v0.10: the done session 리포트-gpu can be suspended.
 		"Suspend session": "", "Suspend idle sessions": "",
+		// v0.10.5: notes has exited.
+		"Remove ended sessions (1)": "",
 	}
 	n := 0
 	for _, it := range items {
@@ -205,7 +207,8 @@ func TestPaletteItemsFromSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := strings.Join(rec.calls, "; "); got != "confirm Kill api-refactor?\naaaaaaaa · ~/src/api\n"+
-		`The conversation is kept (claude --resume can continue it).; call session.kill {"id":"aaaaaaaa-1"}` {
+		"Stops claude and removes the session from the list.\n"+
+		"It has no conversation yet (never prompted), so\nthere may be nothing to restore."+`; call session.kill {"id":"aaaaaaaa-1"}` {
 		t.Errorf("kill ran %q", got)
 	}
 
@@ -217,7 +220,8 @@ func TestPaletteItemsFromSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := strings.Join(rec.calls, "; "); got != "details Kill api-refactor? | aaaaaaaa · ~/src/api\n"+
-		`The conversation is kept (claude --resume can continue it).; call session.kill {"id":"aaaaaaaa-1"}` {
+		"Stops claude and removes the session from the list.\n"+
+		"It has no conversation yet (never prompted), so\nthere may be nothing to restore."+`; call session.kill {"id":"aaaaaaaa-1"}` {
 		t.Errorf("kill with ConfirmDetails ran %q", got)
 	}
 
@@ -354,7 +358,7 @@ func TestPaletteRenderHighlights(t *testing.T) {
 	if cur == nil || cur.Y != 0 || cur.X != 3 {
 		t.Errorf("cursor = %+v, want the query caret at (3,0)", cur)
 	}
-	for _, tab := range []string{"All 36", "Sessions 4", "Actions 28", "Dirs 4"} {
+	for _, tab := range []string{"All 37", "Sessions 4", "Actions 29", "Dirs 4"} {
 		if !strings.Contains(plain(lines[1]), tab) {
 			t.Errorf("tabs line %q lacks %q", plain(lines[1]), tab)
 		}
@@ -403,7 +407,7 @@ func TestPaletteRenderHighlights(t *testing.T) {
 	press(m, tea.KeyPressMsg{Code: tea.KeyTab})
 	s, _ := m.render()
 	lines = checkBox(t, s, 72, 18)
-	if !strings.Contains(plain(lines[0]), "28/28") {
+	if !strings.Contains(plain(lines[0]), "29/29") {
 		t.Errorf("actions filter count: %q", plain(lines[0]))
 	}
 	if strings.Contains(plain(s), "infra-check") || !strings.Contains(plain(s), "New session") {

@@ -57,9 +57,19 @@ func (a *app) cmdKill(args []string) error {
 	fs.BoolVar(yes, "y", false, "do not ask for confirmation")
 	wtMode := fs.String("worktree", "", "worktree session: keep (default), remove (only if nothing would be lost) or force")
 	confirm := fs.String("confirm", "", `with --worktree force without a terminal: must be "delete"`)
+	exited := fs.Bool("exited", false, "remove every ended session (claude not running, not suspended); worktrees are kept")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
+	}
+	if *exited {
+		switch {
+		case len(pos) > 0:
+			return usagef("kill --exited: takes no session names")
+		case *wtMode != "" || *confirm != "":
+			return usagef("kill --exited: worktrees are always kept; remove them later with adhoc worktree remove <path>")
+		}
+		return a.killExited(*yes)
 	}
 	if len(pos) != 1 {
 		return usagef("kill: want <id|name>")
@@ -104,6 +114,7 @@ func (a *app) cmdKill(args []string) error {
 		}
 	}
 	if !*yes && !confirmed {
+		fmt.Fprintf(a.stdout, "Stops claude and removes it from the list; the conversation is kept (adhoc restore %s).\n", shellArg(pos[0]))
 		fmt.Fprintf(a.stdout, "Kill session %s? [y/N] ", oneLine(pos[0]))
 		if ans := strings.ToLower(strings.TrimSpace(a.readLine())); ans != "y" && ans != "yes" {
 			return exitError(1)
@@ -113,10 +124,20 @@ func (a *app) cmdKill(args []string) error {
 	if err := a.call(rpc.MethodSessionKill, rpc.IDParams{ID: pos[0]}, &kr); err != nil {
 		return err
 	}
+	removing := kr.Worktree != "" && (*wtMode == wtRemove || *wtMode == wtForce)
+	switch {
+	case kr.NoRestore != "":
+		fmt.Fprintln(a.stdout, killedLine(pos[0], kr.NoRestore))
+	case removing:
+		// The restore hint waits for the outcome of the removal.
+		fmt.Fprintf(a.stdout, "killed %s\n", oneLine(pos[0]))
+	default:
+		fmt.Fprintln(a.stdout, killedLine(pos[0], ""))
+	}
 	if kr.Worktree == "" {
 		return nil
 	}
-	if *wtMode == wtKeep || *wtMode == "" {
+	if !removing {
 		fmt.Fprintf(a.stdout, "worktree kept: %s (branch %s)\nremove it later with: %s\n",
 			oneLine(kr.Worktree), oneLine(kr.Branch), removeCommand(kr.Worktree, false))
 		return nil
@@ -137,7 +158,50 @@ func (a *app) cmdKill(args []string) error {
 			return exitError(1)
 		}
 	}
-	return a.removeWorktree(kr.Worktree, kr.Branch, force, !force, "session stopped; ")
+	repo := worktreeMainRepo(kr.Worktree)
+	err = a.removeWorktree(kr.Worktree, kr.Branch, force, !force, "session stopped; ")
+	if kr.NoRestore == "" {
+		if _, serr := os.Lstat(kr.Worktree); serr == nil {
+			fmt.Fprintf(a.stdout, "restore it with: adhoc restore %s\n", shellArg(pos[0]))
+		} else {
+			fmt.Fprintf(a.stdout, "the conversation is kept; restoring it needs the worktree back: %s, then: adhoc restore %s\n",
+				worktreeAddCommand(repo, kr.Worktree, kr.Branch), shellArg(pos[0]))
+		}
+	}
+	return err
+}
+
+// killedLine is what `adhoc kill` prints after killing ref; why is the
+// daemon's rpc.KillResult.NoRestore.
+func killedLine(ref, why string) string {
+	switch why {
+	case rpc.NoRestoreBG:
+		return fmt.Sprintf("killed %s; its Claude background session goes on: reattach it from the palette (Claude background sessions)", oneLine(ref))
+	case rpc.NoRestoreFresh:
+		return fmt.Sprintf("killed %s (no conversation yet; nothing to restore)", oneLine(ref))
+	}
+	return fmt.Sprintf("killed %s; restore it with: adhoc restore %s", oneLine(ref), shellArg(ref))
+}
+
+// worktreeMainRepo is the main work tree of the repository of the linked
+// worktree wt, "" when git cannot tell (in time).
+func worktreeMainRepo(wt string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), mainCheckoutTimeout)
+	defer cancel()
+	repo, err := gitx.MainWorktree(ctx, wt)
+	if err != nil || sameDir(repo, wt) {
+		return ""
+	}
+	return repo
+}
+
+// worktreeAddCommand recreates the worktree path of branch (in repo when
+// known).
+func worktreeAddCommand(repo, path, branch string) string {
+	if repo == "" {
+		return "git worktree add " + shellArg(path) + " " + shellArg(branch) + " (inside its repository)"
+	}
+	return "git -C " + shellArg(repo) + " worktree add " + shellArg(path) + " " + shellArg(branch)
 }
 
 // forcePrompt asks for the typed confirmation of a forced removal.

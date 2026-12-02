@@ -40,6 +40,9 @@ type Item struct {
 	Subtitle string // dim text after the title; also searched (weighted lower)
 	Key      string // key hint drawn right-aligned, e.g. "M-n"
 	State    string // session items: status.State string, picks the icon
+	// Aliases are other words the item is found by (v0.10.5: "삭제" and
+	// "delete" find Kill session); searched, never drawn. See matchItem.
+	Aliases []string
 	// Run performs the item after the palette closes, on the popup's
 	// terminal (forms may take it over). An error reopens the palette with
 	// the message in its footer.
@@ -68,6 +71,8 @@ type Env struct {
 	Exec func(hold bool, args ...string) error
 	// Tmux runs one command on adhoc's tmux server.
 	Tmux func(args ...string) error
+	// Restore opens the restore picker of killed sessions (v0.10.5).
+	Restore func() error
 
 	Themes []string // selectable theme names (theme.Names)
 	// Theme is the current theme, marked in its item; the snapshot's
@@ -97,6 +102,7 @@ func DefaultEnv(sock string) Env {
 		Confirm:        form.RunConfirm,
 		ConfirmDetails: form.RunConfirmDetails,
 		Events:         func(id, name string) error { return form.RunEvents(sock, id, name) },
+		Restore:        func() error { return form.RunRestore(sock) },
 		Home:           home,
 	}
 }
@@ -172,6 +178,8 @@ func Items(s rpc.Snapshot, env Env) []Item {
 	action := func(title, sub, key string, run func() error) {
 		items = append(items, Item{Kind: KindAction, Title: title, Subtitle: sub, Key: key, Run: run})
 	}
+	// aliased adds aliases to the item just added.
+	aliased := func(aliases []string) { items[len(items)-1].Aliases = aliases }
 	if env.NewSession != nil {
 		action("New session", "open the new-session form", key("new"), func() error { return env.NewSession("") })
 	}
@@ -189,6 +197,7 @@ func Items(s rpc.Snapshot, env Env) []Item {
 			action("Kill session", name+sep+"and keep or remove its worktree", "", func() error {
 				return env.Exec(false, "form", "kill", v.ID)
 			})
+			aliased(killAliases)
 		} else if env.Call != nil && (env.Confirm != nil || env.ConfirmDetails != nil) {
 			action("Kill session", name, "", func() error {
 				id := v.ID
@@ -196,8 +205,7 @@ func Items(s rpc.Snapshot, env Env) []Item {
 					id = id[:8]
 				}
 				question := "Kill " + name + "?"
-				details := cleanLine(id) + sep + shortPath(cleanLine(v.Cwd), env.Home) +
-					"\nThe conversation is kept (claude --resume can continue it)."
+				details := form.KillDetails(id, shortPath(cleanLine(v.Cwd), env.Home), form.KillRestoreOf(*v))
 				var yes bool
 				var err error
 				if env.ConfirmDetails != nil {
@@ -210,6 +218,7 @@ func Items(s rpc.Snapshot, env Env) []Item {
 				}
 				return env.Call(rpc.MethodSessionKill, rpc.IDParams{ID: v.ID}, nil)
 			})
+			aliased(killAliases)
 		}
 		if env.Call != nil {
 			if v.Pinned {
@@ -254,6 +263,20 @@ func Items(s rpc.Snapshot, env Env) []Item {
 				return env.Tmux("run-shell", "-C", `resize-pane -Z -t "`+tmux.ZoomTargetFormat+`"`)
 			})
 		}
+	}
+	if shown == nil && env.Call != nil && len(s.Sessions) > 0 {
+		// Nothing to act on (no session shown, or a free grid tile): say
+		// where a session is killed instead of hiding the action.
+		action("Kill session…", "pick it in the sidebar, then press x", "",
+			rpcCall(rpc.MethodUIFocus, rpc.FocusParams{Target: rpc.FocusSidebar}))
+		aliased(killAliases)
+	}
+	if env.Call != nil {
+		items = append(items, endedItems(s, env, sep)...)
+	}
+	if env.Restore != nil {
+		action("Restore killed session…", "reopen a killed session with its conversation", "", env.Restore)
+		aliased(restoreAliases)
 	}
 	if env.Call != nil {
 		items = append(items, suspendItems(s, env, sep)...)

@@ -58,7 +58,7 @@ tmux가 들고 있게 해서 adhoc 프로세스가 어떻게 되든 claude는 �
 **daemon 내부 동시성.** RPC 핸들러, 상태 루프, hook 처리, 화면 폴러는 `d.mu`를 잡고 일합니다. 오래 걸리는 일은 모두
 `d.mu` 밖의 자기 루프와 잠금에서 돕니다: git 폴러, 호스트 탐지, 리포트 스캔·서버, transcript 사용량 파싱, `claude
 agents --json` 캐시, 알림 전송, 이벤트 로그 쓰기. 그래서 느린 git(`/mnt/c`)이나 멈춘 네트워크 마운트가 사이드바를
-멈추지 않습니다. `reports.list/open/serve`, `usage.get`, `bg.list` RPC는 `d.mu` 없이 응답합니다.
+멈추지 않습니다. `reports.list/open/serve`, `usage.get`, `bg.list`, `session.archived`(v0.10.5) RPC는 `d.mu` 없이 응답합니다.
 
 ## 3. 데이터 흐름
 
@@ -115,7 +115,16 @@ session.new ─▶ 대화 UUID 생성, DB 행 ─▶ s-<id> 창에서 claude --s
      │                           │
      │                           └─ session.suspend (z, 팔레트, adhoc suspend, suspend_idle_after) ─▶ suspended (3.3.1)
      └─ 재부팅/서버 종료 ─▶ 다음 adhoc: 복구 reconciler (3.4)
-session.kill ─▶ pane 종료, DB 행 보관(archived; 대화는 claude에 남음), worktree는 정책대로
+session.kill ─▶ claude 프로세스(pid·시작 시각) 기억 ─▶ pane 종료(SIGHUP), DB 행 보관(archived, archived_at; 대화는
+                claude에 남음), worktree는 정책대로(저장소 경로는 KV killed-repo/<id>), 이벤트 "kill", 상태 줄
+                "killed <이름> · restore: M-x Restore"(transcript가 없으면 "nothing to restore", bg면 "reattach"),
+                보관 행을 최근 200개로 정리
+session.killEnded ─▶ (d.mu 한 번) 받은 id마다 아직 끝났는지(Exited, 일시정지·대기 아님) 다시 확인 ─▶ 끝난 것만 kill
+                     (이웃 표시는 함께 지울 세션을 건너뜀, worktree는 항상 보존), 나머지는 이유와 함께 skipped
+session.restore ─▶ (d.mu 없이) 그 UUID로 아직 도는 claude가 끝나기를 최대 5초 대기
+                   ─▶ 보관 행(id/이름/접두어) ─▶ 같은 UUID 열림·도는 claude·폴더·transcript·claude 확인 ─▶ 같은 행을 running으로
+                   (이름이 겹치면 이름-2, 목록 끝) ─▶ ensureRunning ─▶ claude --resume <uuid> (프롬프트 없음) ─▶ 표시
+                   (실패하면 행을 원래대로 되돌림; 토큰 사용량은 복원 시점부터 다시 셈)
 ```
 
 #### 3.3.1 일시정지 (v0.10, `internal/daemon/suspend.go`)
@@ -132,6 +141,25 @@ session.suspend ─▶ suspendable? idle/done · 화면·그리드에 없음 · 
 ```
 
 시계(`Daemon.now`, `Daemon.after`)와 신호·프로세스 확인(`Daemon.signal`, `Daemon.procAlive`)은 테스트에서 바꿔 끼웁니다.
+
+#### 3.3.2 종료한 세션 보관과 복원 (v0.10.5, `internal/daemon/archive.go`)
+
+- kill은 행을 지우지 않고 `desired_state = archived`, `archived_at = 지금`으로 남깁니다(스키마 8). daemon 시작과
+  kill 뒤에 `store.PruneArchived`가 최근 `store.MaxArchivedSessions`(200)개만 남기고 더 오래된 행(이벤트는
+  `ON DELETE CASCADE`)과 그 세션의 KV(`trust/`, `last/`, `usage/` 등)를 지웁니다. claude transcript는 지우지 않습니다.
+- `session.archived`는 `handleIO`에서 `d.mu` 없이 돌며(살아 있는 UUID만 잠깐 잠금 아래에서 읽음) 행마다 폴더를
+  병렬·2초 제한으로 stat하고 transcript를 찾아 복원할 수 없는 이유(`cwd missing`, `worktree missing`,
+  `cwd not responding`, `no transcript`, `open as <이름>`, `claude still running`)를 붙입니다. Claude 백그라운드
+  세션(`kind = bg`) 행은 빠집니다.
+- kill-pane은 SIGHUP만 보내고 claude는 SessionEnd hook 등으로 1초 가까이 더 살 수 있습니다. kill이 그 claude의 pid와
+  `/proc` 시작 시각(sessions json, SessionStart hook의 pid, pane 프로세스)을 `d.dying`에 기억하고, 복원은 그 프로세스와
+  sessions json에서 같은 UUID를 가진 살아 있는 claude(adhoc 밖에서 연 `claude --resume` 포함)가 끝나기를 `d.mu` 없이
+  최대 `suspendWait`(5초) 기다린 뒤, 잠금 아래에서 다시 확인해 남아 있으면 거절합니다. 같은 대화에 claude 두 개가
+  붙지 않게 하기 위해서입니다.
+- 복원은 같은 adhoc id를 쓰므로 kill 때 사용량을 killed 합계로 옮긴 세션이 두 번 세지지 않게 `usageTarget.restored`가
+  transcript를 끝까지 읽은 뒤 그 세션의 합계·시간별 기록을 0으로 만듭니다(같은 FIFO 큐라 kill 직후 복원도 순서대로).
+- kill이 `interrupted/<id>`를 지우므로 복원은 resume_prompt를 넣지 않습니다. `--resume`이 아닌 시작 방식이 나오면
+  창을 닫고 거절합니다.
 
 ### 3.4 복구
 
@@ -230,7 +258,8 @@ BG:      30초마다(그리고 요청 시) claude agents --json (BGCache, 실패
 
 - `sessions`: id, claude 대화 UUID, 이름, cwd, 프로필·모델·권한 모드, orchestrate, desired_state, 상태와 상세, unread,
   pinned, sort_order, pane/window id, claude pid, transcript 경로, launch_count, 시각들; v0.5 `max_subagents`, v0.6
-  `worktree`·`branch`, v0.9 `kind`(`""` 일반, `bg` Claude 백그라운드 attach)·`attach_id`.
+  `worktree`·`branch`, v0.9 `kind`(`""` 일반, `bg` Claude 백그라운드 attach)·`attach_id`, v0.10.5 `archived_at`
+  (kill한 시각; 보관 행은 최근 200개까지).
 - `kv`: 작은 상태(테마 선택, 복구 표시, 일시정지 표시 `suspended/<id>`, 최근 폴더, 등록한 리포트와 서버 상태,
   transcript별 사용량 위치 등).
 - `events`: 세션별 이벤트 로그(hook, 상태 변화). 버퍼에 모았다가 상태 틱마다 한 트랜잭션으로 쓰고, 새 행이 생긴

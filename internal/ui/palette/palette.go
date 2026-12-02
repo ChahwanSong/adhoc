@@ -173,21 +173,35 @@ func newModel(items []Item, th theme.Theme, ic theme.Icons) *model {
 const subtitleWeight = 2
 
 // matchItem scores it against the query terms: every term must match the
-// title or the subtitle (whichever scores better; subtitle scores are
-// divided by subtitleWeight).
+// title, the subtitle or one of the aliases (whichever scores best;
+// subtitle scores are divided by subtitleWeight). An alias counts only
+// when the term matches from its first letter ("re" finds "remove", "mv"
+// does not); it then scores in full, so a word typed whole ("delete")
+// ranks its item before a title that merely contains its letters
+// scattered ("Update: install the latest release"). Aliases are never
+// highlighted.
 func matchItem(terms []string, it Item) (hit, bool) {
 	var h hit
 	for _, t := range terms {
 		ts, tp, tok := fuzzy.Match(t, it.Title)
 		ss, sp, sok := fuzzy.Match(t, it.Subtitle)
 		ss /= subtitleWeight
+		as, aok := 0, false
+		for _, a := range it.Aliases {
+			s, p, ok := fuzzy.Match(t, a)
+			if ok && len(p) > 0 && p[0] == 0 && (!aok || s > as) {
+				as, aok = s, true
+			}
+		}
 		switch {
-		case tok && (!sok || ts >= ss):
+		case tok && (!sok || ts >= ss) && (!aok || ts >= as):
 			h.score += ts
 			h.titlePos = append(h.titlePos, tp...)
-		case sok:
+		case sok && (!aok || ss >= as):
 			h.score += ss
 			h.subPos = append(h.subPos, sp...)
+		case aok:
+			h.score += as
 		default:
 			return hit{}, false
 		}

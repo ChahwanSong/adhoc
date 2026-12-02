@@ -1,6 +1,6 @@
 # adhoc 로드맵과 백로그
 
-최신 릴리스는 **v0.10.0**(hardening)입니다. 이 문서는 아직 남은 일을 정확하게 모은 백로그입니다. 2026-11-30에 v0.9.2
+최신 릴리스는 **v0.10.5**(세션 종료·복원)입니다. 이 문서는 아직 남은 일을 정확하게 모은 백로그입니다. 2026-11-30에 v0.9.2
 기준으로 전체 코드를 감사했고(항목 id: flow `A`, 원격 `B`, 코어 `C`, 리포트·환경 `D`, 검증 `E`, 감사에서 새로 찾은
 항목 `*-N`), v0.10을 구현한 뒤 코드와 다시 대조했습니다.
 
@@ -24,6 +24,7 @@
 | v0.10 | C17 (D5) | 유휴 세션 일시정지: 사이드바 `z`/`ㅋ`, 팔레트, `adhoc suspend <이름>… \| --idle`, `[limits] suspend_idle_after`. 표시하면 `--resume`(프롬프트 없음) |
 | v0.10 | E2, rep-N1 (D6) | `adhoc doctor --probe`가 flow planner와 같은 `--json-schema` 호출로 구조화 출력, 응답 모델, 비용 보고를 점검. 회사 PC용 [WSL 점검표](verification/wsl-checklist.md) |
 | v0.10 | E4 | 이 문서와 README를 감사 결과에 맞게 정정 |
+| v0.10.5 | core-N1 | kill한 세션 복원: 팔레트 "Restore killed session…"(퍼지 선택), `adhoc restore [<이름>]`. 같은 세션 행·claude UUID·폴더·프로필·모델로 `--resume`(프롬프트 없음). 끝난 세션 일괄 정리(팔레트 "Remove ended sessions (n)", `adhoc kill --exited`, worktree는 항상 보존). 팔레트 검색어 `삭제`·`delete`·`remove`·`종료`로 Kill session을 찾고, 사이드바 footer에 `x kill`/`M-s x kill` 힌트. 보관 행은 최근 200개까지(transcript는 지우지 않음) (`internal/daemon/archive.go`, e2e `TestKillRestoreResumes`, `TestKillEndedKeepsSuspendedRunningAndWorktrees`) |
 
 ## 1. ultracode 비교에서 나온 flow 엔진 개선 (열림)
 
@@ -139,7 +140,6 @@ flow 엔진(v0.8)은 ultracode를 못 쓰는 사내 게이트웨이 환경을 �
 
 | 우선순위 | 항목 | 왜 | 어디를 고치나 | 크기 |
 |---|---|---|---|---|
-| P2 | core-N1 kill한(보관된) 세션 다시 열기 | kill해도 대화가 남는다고 안내하지만 adhoc 안에서 다시 열 방법(보관 목록, `new --resume`)이 없습니다. 실수로 kill했을 때 되돌리기 어렵습니다. | `internal/daemon/sessions.go`(`DesiredArchived`), `internal/rpc/rpc.go`(스냅샷에서 제외, `session.new`의 `Resume`은 flow promote에서만 씀), `internal/cli/cli.go` | S |
 | P2 | C1 종료 사유를 알아볼 수 있게 표시 | `signal 9`, `exit 1` 같은 숫자만 보이고 `/exit` 같은 SessionEnd 사유도 `exit 0`으로 덮어써집니다. 세션 20개를 쓰는 WSL에서 OOM(SIGKILL)인지 바로 알 수 없습니다. | `internal/status/status.go`, `internal/daemon/sessions.go`, `internal/ui/sidebar/render.go`, `internal/ui/placeholder/placeholder.go` | S |
 | P2 | C15 Windows 로그온 때 자동 시작 (`setup-wsl --autostart`) | 재부팅 뒤 사용자가 `adhoc`을 실행하기 전까지 세션 복구와 flow가 시작되지 않습니다. 실제 WSL·Windows에서만 확인할 수 있습니다. | `internal/doctor/wsl.go`(setup-wsl), systemd 사용자 유닛 또는 Windows 시작 작업으로 `adhoc --no-attach` | M |
 | P2 | C7 에이전트 팀 트리에 맡은 일(description) 표시 | 같은 역할의 에이전트를 여러 개 병렬로 돌리면 역할과 실행 시간만 보여 구분할 수 없습니다. | Agent/Task의 `tool_input.description` 저장: `internal/status/status.go`, `rpc.AgentView`, `internal/ui/sidebar/tree.go` | M |

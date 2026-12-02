@@ -148,7 +148,106 @@ const (
 	// returns once the processes were signalled; the snapshot shows each
 	// session Suspended once its process has gone.
 	MethodSessionSuspend = "session.suspend"
+
+	// v0.10.5 methods (removing ended sessions, restoring killed ones).
+
+	// MethodSessionKillEnded kills the given sessions that are still
+	// ended (claude exited or never started, not suspended, not being
+	// launched) in one pass; any other is skipped with its reason
+	// (params KillEndedParams, result KillEndedResult). Worktrees are
+	// always kept: they are reported, never removed.
+	MethodSessionKillEnded = "session.killEnded"
+	// MethodSessionArchived lists the killed (archived) sessions, newest
+	// first, each with why it cannot be restored now, if so (params
+	// ArchivedParams, result ArchivedResult). The daemon answers it
+	// without its state lock (it stats directories and finds
+	// transcripts).
+	MethodSessionArchived = "session.archived"
+	// MethodSessionRestore brings a killed session back with its
+	// conversation (params IDParams: an archived session's id, name or id
+	// prefix; result RestoreResult): the same session row, claude session
+	// id, cwd, profile, model and permission mode, started with claude
+	// --resume and no prompt, then shown.
+	MethodSessionRestore = "session.restore"
 )
+
+// KillEndedParams are the session.killEnded parameters: the sessions to
+// remove (id, name or id prefix), as confirmed by the user.
+type KillEndedParams struct {
+	IDs []string `json:"ids"`
+}
+
+// KillEndedResult is the session.killEnded result: the sessions killed
+// and those skipped (gone meanwhile, or no longer ended).
+type KillEndedResult struct {
+	Killed  []KilledSession `json:"killed,omitempty"`
+	Skipped []KillSkip      `json:"skipped,omitempty"`
+}
+
+// KilledSession is one session session.killEnded removed; Worktree and
+// Branch are its isolated worktree, which is kept ("" for an ordinary
+// session).
+type KilledSession struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Worktree  string `json:"worktree,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	NoRestore string `json:"noRestore,omitempty"` // as in KillResult
+}
+
+// KillSkip is one session session.killEnded did not remove, and why.
+type KillSkip struct {
+	ID     string `json:"id,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Reason string `json:"reason"`
+}
+
+// ArchivedParams are the session.archived parameters: at most Limit rows
+// (0 = every one kept).
+type ArchivedParams struct {
+	Limit int `json:"limit,omitempty"`
+}
+
+// ArchivedResult is the session.archived result: the killed sessions,
+// newest first, and how many the daemon keeps (older ones are pruned).
+type ArchivedResult struct {
+	Sessions []ArchivedView `json:"sessions"`
+	Keep     int            `json:"keep"`
+}
+
+// ArchivedView is one killed session. Problem says why session.restore
+// would refuse it now ("" = restorable): "cwd missing", "worktree
+// missing", "cwd not responding", "no transcript" or "open as <name>".
+// Name, Cwd and the rest are user and file system text: UIs sanitize them
+// before drawing.
+type ArchivedView struct {
+	ID              string    `json:"id"`
+	Short           string    `json:"short"`
+	Name            string    `json:"name"`
+	Cwd             string    `json:"cwd"`
+	ClaudeSessionID string    `json:"claudeSessionId"`
+	KilledAt        time.Time `json:"killedAt"`
+	Worktree        string    `json:"worktree,omitempty"`
+	Branch          string    `json:"branch,omitempty"`
+	Profile         string    `json:"profile,omitempty"`
+	Model           string    `json:"model,omitempty"`
+	PermissionMode  string    `json:"permissionMode,omitempty"`
+	Problem         string    `json:"problem,omitempty"`
+}
+
+// RestoreResult is the session.restore result: the restored session's id
+// and name, Renamed when its old name was taken (Name is then the new
+// one), its worktree ("" for an ordinary session) and the claude
+// conversation it resumed.
+type RestoreResult struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Renamed         bool   `json:"renamed,omitempty"`
+	Worktree        string `json:"worktree,omitempty"`
+	ClaudeSessionID string `json:"claudeSessionId,omitempty"`
+	// OldName is the name the session was killed with, when Renamed.
+	OldName string `json:"oldName,omitempty"`
+}
 
 // SuspendParams are the session.suspend parameters: the sessions to
 // suspend (id, name or id prefix), or Idle for every session that can be
@@ -500,7 +599,19 @@ type KillResult struct {
 	// cwd is in it, e.g. one opened there with M-n): the worktree must be
 	// kept while they exist.
 	Others []string `json:"others,omitempty"`
+	// NoRestore says why session.restore cannot bring the session back
+	// (v0.10.5): NoRestoreBG or NoRestoreFresh; "" when it can.
+	NoRestore string `json:"noRestore,omitempty"`
 }
+
+// KillResult.NoRestore and KilledSession.NoRestore values.
+const (
+	// NoRestoreBG: the session only attached to a Claude background
+	// session, which goes on; it is reattached, not restored.
+	NoRestoreBG = "bg"
+	// NoRestoreFresh: claude kept no transcript (it never got a prompt).
+	NoRestoreFresh = "fresh"
+)
 
 // ContextTimeout bounds the session.context round trip of a sync hook,
 // dial included: past it the hook adds no context and claude goes on

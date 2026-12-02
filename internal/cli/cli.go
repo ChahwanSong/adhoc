@@ -224,6 +224,8 @@ func (a *app) run(args []string) error {
 		return a.cmdIDMethod(cmd, rpc.MethodSessionShow, rest)
 	case "kill":
 		return a.cmdKill(rest)
+	case "restore":
+		return a.cmdRestore(rest)
 	case "resume":
 		return a.cmdResume(rest)
 	case "suspend":
@@ -302,11 +304,20 @@ Usage:
                                       every idle session off screen
   adhoc rename <id|name> <new name>   rename a session
   adhoc kill <id|name> [--yes] [--worktree keep|remove|force] [--confirm delete]
-                                      stop a session (archived; conversation
-                                      kept); a worktree session's worktree is
-                                      kept, or removed if nothing would be lost
-                                      (remove), or deleted after typing
-                                      "delete" (force); its branch is kept
+                                      stop a session and remove it from the
+                                      list; the conversation is kept: adhoc
+                                      restore brings it back; a worktree
+                                      session's worktree is kept, or removed
+                                      if nothing would be lost (remove), or
+                                      deleted after typing "delete" (force);
+                                      its branch is kept
+  adhoc kill --exited [--yes]         remove every ended session (claude not
+                                      running, not suspended); worktrees and
+                                      conversations are kept
+  adhoc restore [<id|name>] [--json]  list killed sessions (newest first; the
+                                      newest 200 are kept), or bring one back
+                                      with its conversation (claude --resume,
+                                      no prompt)
   adhoc worktree remove [--force] <path>
                                       remove a kept worktree: refuses when
                                       anything would be lost, or while a
@@ -424,7 +435,7 @@ Usage:
   adhoc version                       print the version
 
 Internal (run by tmux and claude): daemon, sidebar, placeholder [--tile], palette,
-form new|rename|kill|confirm|flow-new|flow <verb>, hook-tmux died <pane> <status> <signal>,
+form new|rename|kill|restore|confirm|flow-new|flow <verb>, hook-tmux died <pane> <status> <signal>,
 hook <Event> (claude plugin hooks), ssh-loop <host> (SSH windows),
 exec-popup [-g GROUP] [-H HOST,...] [-t TAG] (quick exec), flow run <id>
 (a flow's runner).

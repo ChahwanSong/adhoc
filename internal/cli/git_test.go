@@ -266,6 +266,11 @@ func TestKillWorktreeCLI(t *testing.T) {
 	if code := ta.exec("kill", "api", "--yes", "--worktree", "remove"); code != 0 || exists(wt) {
 		t.Errorf("remove clean: exit %d (%s), exists %v", code, ta.errb, exists(wt))
 	}
+	// The worktree is gone: restoring needs it back, in this repository.
+	if out := ta.out.String(); !strings.HasPrefix(out, "killed api\n") || strings.Contains(out, "restore it with") ||
+		!strings.Contains(out, "the conversation is kept; restoring it needs the worktree back: git -C "+repo+" worktree add "+wt+" adhoc/clean, then: adhoc restore api\n") {
+		t.Errorf("remove clean output:\n%s", out)
+	}
 	if gitT(t, repo, "branch", "--list", "adhoc/clean") == "" {
 		t.Error("branch deleted")
 	}
@@ -276,6 +281,9 @@ func TestKillWorktreeCLI(t *testing.T) {
 	}
 	if code := ta.exec("kill", "api", "--yes", "--worktree", "remove"); code != 1 || !exists(wt) || !strings.Contains(ta.errb.String(), "1 untracked") {
 		t.Errorf("remove dirty (no terminal): exit %d, exists %v\n%s", code, exists(wt), ta.errb)
+	}
+	if out := ta.out.String(); !strings.Contains(out, "restore it with: adhoc restore api\n") {
+		t.Errorf("worktree kept: no restore hint:\n%s", out)
 	}
 	ta.interactive = true
 	ta.stdin = strings.NewReader("no\n")

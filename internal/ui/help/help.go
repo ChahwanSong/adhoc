@@ -6,6 +6,7 @@
 package help
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -81,8 +82,34 @@ func Sections(bindings []tmux.Binding) []Section {
 	if r := byAction["focus"]; r != nil && len(r.Keys) > 0 {
 		out[1].Note = r.Keys[0] + " focuses it"
 	}
+	// The restore row names the palette key in effect ([keys] may rebind
+	// or unbind it); fixedSections is shared, so the section is copied.
+	var paletteKeys []string
+	if r := byAction["palette"]; r != nil && len(r.Keys) > 0 {
+		paletteKeys = r.Keys[:1]
+	}
+	for i := range out {
+		for j, r := range out[i].Rows {
+			if r.Desc != restoreRowDesc {
+				continue
+			}
+			rows := slices.Clone(out[i].Rows)
+			rows[j].Keys = paletteKeys
+			if paletteKeys == nil {
+				rows[j].Desc = restoreRowCLI
+			}
+			out[i].Rows = rows
+		}
+	}
 	return out
 }
+
+// The Popups row about restoring killed sessions (Sections fills in the
+// palette key, or names the CLI when the palette is unbound).
+const (
+	restoreRowDesc = "palette: restore a killed session (Restore killed session; 삭제 / delete finds Kill)"
+	restoreRowCLI  = "restore a killed session: adhoc restore (the palette is unbound)"
+)
 
 func row(desc string, keys ...string) Row { return Row{Keys: keys, Desc: desc} }
 
@@ -99,7 +126,7 @@ var fixedSections = []Section{
 		row("filter: keep / clear", "Enter", "Esc"),
 		row("new session", "n"),
 		row("rename", "r"),
-		row("kill (asks first; worktree: keep or remove)", "x"),
+		row("kill: remove from the list (asks; restore from the palette; worktree: keep or remove)", "x"),
 		row("resume", "R"),
 		row("suspend: stop an idle session's claude to free memory (showing resumes it)", "z"),
 		row("pin / unpin (pinned rows come first)", "p"),
@@ -164,6 +191,7 @@ var fixedSections = []Section{
 		row("new: isolated git worktree on / off (on the worktree field)", "Space"),
 		row("palette: choose / run", "↑", "↓", "click"),
 		row("palette: next / previous kind filter", "Tab", "S-Tab"),
+		row(restoreRowDesc, "M-x"),
 		row("events: scroll, oldest / newest", "j", "k", "g", "G"),
 		row("events: close", "q", "Esc"),
 		row("git: Status / Diff / Log tab", "1", "2", "3", "Tab"),

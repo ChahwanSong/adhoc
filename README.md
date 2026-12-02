@@ -35,7 +35,7 @@
 
 (실제 화면을 가짜 claude로 캡처한 것을 바탕으로 경로만 보기 좋게 바꿨습니다.)
 
-**v0.10 (Hardening)** 까지의 기능:
+**v0.10.5** 까지의 기능:
 
 | 버전 | 기능 |
 |---|---|
@@ -49,11 +49,12 @@
 | v0.8 | flow 엔진: 목표 하나를 계획 → 병렬 작업자 → 통합 → 검토 → 요약으로 맡겨 두기 |
 | v0.9 | Reports 탭(`M-e`)과 HTML 리포트 skill, 세션별 토큰 사용량, Claude 백그라운드 세션 보기, `adhoc self-update`, 20세션 성능 |
 | v0.10 | 가드가 로컬 스크립트·편집기·`tmux send-keys`까지 따라감, 가드 설정 파일 보호, flow의 Claude 설정 커밋 금지, worktree를 저장소 밖으로, 유휴 세션 일시정지(`z`), `doctor --probe` 게이트웨이 점검과 [WSL 점검표](docs/verification/wsl-checklist.md) |
+| v0.10.5 | 종료(목록에서 삭제)한 세션 복원(팔레트 "Restore killed session…", `adhoc restore`), 끝난 세션 일괄 정리("Remove ended sessions", `adhoc kill --exited`), 팔레트에서 `삭제`·`delete`로 Kill session 찾기 |
 
 ## 목차
 
 - [설치](#설치) · [빠른 시작](#빠른-시작) · [화면 구성](#화면-구성) · [전체 단축키](#전체-단축키)
-- [상태와 알림](#상태와-알림) · [복구 원리와 한계](#복구-원리와-한계)
+- [상태와 알림](#상태와-알림) · [복구 원리와 한계](#복구-원리와-한계) · [세션 종료(목록에서 삭제)와 복원](#세션-종료목록에서-삭제와-복원)
 - [오케스트레이션과 flow 엔진](#오케스트레이션과-flow-엔진) ([모델 선택](#모델-선택)) · [git과 worktree](#git과-worktree) · [원격 노드](#원격-노드)
 - [리포트](#리포트) · [사용량](#사용량) · [Claude 백그라운드 세션](#claude-백그라운드-세션)
 - [명령 요약](#명령-요약) · [설정 레퍼런스](#설정-레퍼런스) · [문제 해결 FAQ](#문제-해결-faq) · [개발과 테스트](#개발과-테스트)
@@ -196,7 +197,9 @@ adhoc new --name api --cwd ~/src/api --profile default
 adhoc list            # 사이드바와 같은 순서; --json 은 전체 스냅샷
 adhoc show api        # <id|id 접두어|이름>
 adhoc rename api api-refactor
-adhoc kill api-refactor --yes
+adhoc kill api-refactor --yes   # 종료(목록에서 삭제); 대화는 남음
+adhoc restore         # 종료한 세션 목록; adhoc restore api-refactor 로 복원
+adhoc kill --exited --yes       # claude가 끝난 세션을 한 번에 정리 (worktree는 남김)
 adhoc usage           # 세션별 토큰 사용량
 adhoc report list     # HTML 리포트 목록
 adhoc doctor          # 환경 진단
@@ -261,12 +264,14 @@ adhoc doctor          # 환경 진단
 
 ### 명령 팔레트, 도움말, 테마
 
-- `M-x` 팔레트는 세션(Enter로 표시), 동작(새 세션, 표시 중인 세션의 재개·이름 변경·종료·고정·순서 이동·
+- `M-x` 팔레트는 세션(Enter로 표시), 동작(새 세션, 표시 중인 세션의 재개·이름 변경·종료(목록에서 삭제)·고정·순서 이동·
   오케스트레이션 토글·이벤트·git·줌, 일시정지할 수 있는 세션마다 "Suspend session"과 한 번에 하는 "Suspend idle
   sessions", 그리드, 테마, doctor, 도움말, detach, New flow…, Reports, 리포트 서버 시작/중지, 최근 리포트 20개 열기,
   Token usage, Claude background sessions와 각 세션 attach, `Update: check for a new release`, `Update: install the latest release`(확인 후)), 최근
   폴더(Enter로 그 폴더에서 새 세션)를 한 목록에서 찾습니다. `Tab`/`Shift+Tab`은 종류
-  필터(전체·세션·동작·폴더), 클릭으로 실행, `Esc`로 닫기. 한글은 초성으로도 찾습니다.
+  필터(전체·세션·동작·폴더), 클릭으로 실행, `Esc`로 닫기. 한글은 초성으로도 찾습니다. 동작은 다른 낱말로도
+  찾습니다: `삭제`·`delete`·`remove`·`종료`·`close`는 "Kill session", `복원`·`restore`·`undo`는 "Restore killed
+  session…", `정리`·`clean`은 "Remove ended sessions (n)"([세션 종료와 복원](#세션-종료목록에서-삭제와-복원)).
 - `M-/`(또는 `M-?`, 사이드바 `?`) 도움말은 실제 바인딩(설정의 `[keys]` 반영)·사이드바·탭·팝업 키와 Claude Code·
   WSL 팁을 검색해 보여 줍니다. [docs/keybindings.md](docs/keybindings.md)는 이 도움말과 같은 내용의 치트시트입니다.
 - 테마는 `tokyonight`(기본), `catppuccin`, `light`, `contrast` 네 가지이며 모두 대비 검사(글자 ≥ 4.5:1, 강조색과
@@ -331,7 +336,7 @@ readline `M-b`·`M-f`·`M-d`·`M-y`)와 Windows Terminal(`M-Enter`, `M-Space`, `
 |---|---|
 | `Enter` | 선택한 세션 표시 (종료된 세션은 재개, 일시정지 `⏸` 세션은 시작) |
 | `r` | 이름 변경 |
-| `x` | 종료 (확인 후; 표시 중이면 이웃 세션을 표시; worktree 세션이면 worktree를 남길지·지울지 물음) |
+| `x` (한글 `ㅌ`) | 종료(목록에서 삭제) (확인 후; 대화는 남아 팔레트 "Restore killed session…"이나 `adhoc restore`로 복원; 표시 중이면 이웃 세션을 표시; worktree 세션이면 worktree를 남길지·지울지 물음) |
 | `R` | 재개 |
 | `z` (한글 `ㅋ`) | 일시정지: claude를 내려 메모리를 확보 (표시하면 `--resume`으로 재개, 아래 [유휴 세션 일시정지](#유휴-세션-일시정지)) |
 | `p` | 고정 / 해제 (고정 세션은 맨 위, 이름 뒤 `▪`) |
@@ -469,7 +474,7 @@ flow가 끝나거나 실패하거나 승인을 기다리거나 예산이 바닥�
 |---|---|
 | 터미널 창 닫기 / `M-q` detach | 세션 계속 실행. `adhoc` 재실행 시 그대로 붙음 (WSL은 `.wslconfig` 설정 필요) |
 | 사이드바·daemon 프로세스 크래시 | tmux `pane-died` hook이 자동으로 다시 띄움. daemon은 tmux pane 옵션과 DB로 세션 매핑을 복원 |
-| claude 종료·크래시 (`/exit`, 오류, kill) | pane이 남아 `exited`(사유 포함)로 표시. `M-r`이 같은 pane에서 `claude --resume <uuid>`로 같은 대화를 이어감 |
+| claude 종료·크래시 (`/exit`, 오류, kill) | pane이 남아 `exited`(사유 포함)로 표시. `M-r`이 같은 pane에서 `claude --resume <uuid>`로 같은 대화를 이어감. 끝난 세션이 쌓이면 팔레트 "Remove ended sessions (n)"이나 `adhoc kill --exited`로 한 번에 목록에서 지움(복원 가능) |
 | 재부팅 / WSL 종료 / tmux 서버 종료 | 모든 프로세스가 끝남. 다음 `adhoc` 실행 때 daemon이 복구 (아래) |
 
 **원리.** adhoc은 세션마다 claude의 대화 UUID를 정해서(`--session-id <uuid>`) DB(`~/.local/state/adhoc/adhoc.db`)에
@@ -514,6 +519,43 @@ flow가 끝나거나 실패하거나 승인을 기다리거나 예산이 바닥�
 - 대화 기록이 없거나 다른 곳으로 옮겨졌으면 이어 갈 수 없습니다(새로 시작).
 - 복구는 `adhoc`을 실행해야 시작됩니다(부팅 때 자동 실행은 하지 않음).
 - adhoc 밖에서 시작한 claude 세션은 관리하지 않습니다(Claude 백그라운드 세션은 보기·attach만).
+
+### 세션 종료(목록에서 삭제)와 복원
+
+세션을 **종료**하면 claude를 멈추고 세션을 사이드바 목록에서 지웁니다. 대화 기록(`~/.claude/projects/*/<uuid>.jsonl`),
+worktree와 브랜치는 남으므로 나중에 **복원(restore)** 할 수 있습니다(재부팅 뒤의 "복구"와는 다른 기능입니다).
+
+- **종료하는 법**: 세션 칸에서는 키가 claude로 가므로 먼저 `M-s`로 사이드바에 포커스를 옮기고 `x`(한글 `ㅌ`)를
+  누릅니다. 사이드바 아래 힌트에 `M-s x kill`(세션 칸에 포커스) / `x kill`(사이드바에 포커스)로 보입니다. 팔레트(`M-x`)에서
+  `삭제`·`지우기`·`delete`·`kill`을 입력해도 "Kill session"이 나옵니다. CLI: `adhoc kill <이름> [--yes]`. 확인 창의
+  복원 명령은 짧은 id(`adhoc restore 1a2b3c4d`)로 보여 줍니다. 한 번도 프롬프트를 받지 않은 세션은 복원할 대화가 없어
+  종료 메시지에 `nothing to restore`라고 나오고, Claude 백그라운드 세션에 붙었던 세션은 복원 대신 다시 attach하라고 알려 줍니다.
+- **끝난 세션 한 번에 정리**: claude가 끝났는데(`/exit`, 크래시, 시작 실패, 폴더 없음) 목록에 남은 세션을 팔레트
+  "Remove ended sessions (n)"(이름 목록을 보여 주고 확인)이나 `adhoc kill --exited`로 한꺼번에 지웁니다. 일시정지(`⏸`)한
+  세션, 시작·복구 중인 세션, 실행 중인 세션은 건드리지 않고, 확인한 뒤 상태가 바뀐 세션은 건너뜁니다. worktree는
+  **항상 남깁니다**(나중에 `adhoc worktree remove <경로>`). 터미널이 아니면 `--yes`가 있어야 합니다.
+- **복원하는 법**: 팔레트 "Restore killed session…"(`복원`·`restore`로 검색)이 종료한 세션을 최근 것부터 보여 주고(이름·
+  폴더로 퍼지 검색, 초성 가능), `Enter`로 복원합니다. CLI: `adhoc restore`(목록: 종료 시각·이름·폴더·worktree·프로필·모델·id·
+  메모), `adhoc restore <이름|id>`. 같은 이름을 여러 번 종료했으면 이름은 가장 최근 것을 고르고, 나머지는 id 앞부분으로
+  고릅니다.
+- **복원하면**: 같은 세션(같은 id, 같은 claude 대화 UUID, 폴더, 프로필, 모델, 권한 모드)이 목록 끝에 돌아와
+  `claude --resume <uuid>`로 시작하고(프롬프트 없음) 바로 표시됩니다. 이름을 그새 다른 세션이 쓰고 있으면 `이름-2`로
+  돌아옵니다. 종료 직후 상태 줄에 `killed <이름> · restore: M-x Restore`가 잠깐 보입니다. 종료한 claude가 아직 끝나는
+  중이면(SessionEnd hook 등) 복원은 그 claude가 끝날 때까지 최대 5초 기다린 뒤 시작해서, 같은 대화에 claude 두 개가 동시에
+  뜨지 않게 합니다.
+- **복원할 수 없는 경우**(이유를 알려 주고 아무것도 바꾸지 않음): 폴더가 없어짐(worktree 세션이면 브랜치 `adhoc/<이름>`은
+  남아 있을 수 있으니 `git -C <저장소> worktree add <경로> adhoc/<이름>`으로 worktree를 다시 만든 뒤 복원. 종료할 때 기록해
+  둔 저장소 경로를 메시지에 넣어 줍니다), 폴더가 응답하지 않음(멈춘 마운트), 대화 기록이 없음(한 번도 프롬프트를 받지
+  않았거나 `~/.claude/projects`를 지움), 같은 대화가 이미 다른 세션으로 열려 있음, 그 대화로 claude가 아직 돌고 있음(종료한
+  claude가 5초 안에 끝나지 않았거나 adhoc 밖에서 `claude --resume`으로 연 경우), Claude 백그라운드 세션에 붙었던
+  세션(팔레트 "Claude background sessions"에서 다시 attach). 목록의 NOTE 칸(`cwd missing`, `worktree missing`, `no
+  transcript`, `open as <이름>`, `claude still running` 등)이 미리 알려 줍니다.
+- **보관 개수**: 종료한 세션은 최근 200개까지 DB에 남기고, 더 오래된 행(과 그 이벤트 기록)은 daemon이 시작할 때와
+  세션을 종료(kill)할 때마다 지웁니다. 대화 기록 파일은 adhoc이 지우지 않습니다.
+- **토큰 사용량**: 복원한 세션의 토큰 수는 복원한 때부터 다시 셉니다. 종료 전에 쓴 토큰은 종료한 세션 합계(`(killed
+  sessions)`)에 남아 두 번 세지 않습니다.
+- worktree 세션을 종료할 때 worktree를 지우면(`r`/`f`, `adhoc kill --worktree remove|force`) worktree를 다시 만들기
+  전에는 복원할 수 없으니, 다시 열 생각이면 `k`로 남기세요. CLI는 지운 뒤 worktree를 다시 만드는 명령을 알려 줍니다.
 
 ### 유휴 세션 일시정지
 
@@ -843,6 +885,9 @@ worktree 세션을 종료하면(사이드바 `x`, 팔레트 "Kill session") 무�
   `delete`를 입력하면 그래도 지웁니다.
 - `f` `delete`를 입력해 확인한 뒤 worktree를 내용째 지움.
 
+세션을 복원하려면([세션 종료와 복원](#세션-종료목록에서-삭제와-복원)) worktree가 있어야 하므로 다시 열 생각이면 `k`를 고르세요.
+끝난 세션을 한 번에 정리할 때(`adhoc kill --exited`, 팔레트 "Remove ended sessions")는 worktree를 항상 남깁니다.
+
 어느 경우든 브랜치 `adhoc/<이름>`은 지우지 않습니다(강제로 지울 때 detached HEAD나 reflog에만 있던 커밋은
 `refs/adhoc/removed/<이름>-<id>`로 보존). 지우기 전에 claude와 그것이 띄운 프로세스가 worktree를 떠나기를 최대 10초
 기다리고, 그래도 그 안에서 일하는 프로세스나 다른 세션이 있으면 지우지 않습니다. CLI: `adhoc kill <세션> [--worktree
@@ -1146,6 +1191,7 @@ claude가 만든 HTML 리포트를 모아 보고 Windows 브라우저로 여는 
 
 - **사이드바**: 머리에 오늘(현지 시각 자정부터) 합계 `4.5M today`, 상세 패널에 선택한 세션의 `── tokens 4.5M ──`과
   `in 420k · out 61k · cache 3.8M/250k`(캐시 읽기/쓰기). 오늘 합계에는 오늘 종료(kill)한 세션이 쓴 토큰도 들어갑니다.
+  종료했다가 복원한 세션은 복원한 때부터 다시 세고, 그 전 토큰은 종료한 세션 합계에 남습니다.
 - **CLI**:
 
   ```text
@@ -1195,6 +1241,10 @@ adhoc new --name N [--cwd D] [--profile P] [--trust] [--worktree [--base REF]]
 adhoc list|ls [--json]           사이드바 순서; GIT 칸에 main*↑2 같은 배지
 adhoc show|rename <id|name> ...
 adhoc kill <id|name> [--yes] [--worktree keep|remove|force] [--confirm delete]
+                                 종료(목록에서 삭제); 대화는 남아 adhoc restore로 복원
+adhoc kill --exited [--yes]      claude가 끝난 세션(일시정지 제외)을 한 번에 종료; worktree는 항상 남김
+adhoc restore [<id|name>] [--json]
+                                 종료한 세션 목록(최근 200개) / 복원 (claude --resume, 프롬프트 없음)
 adhoc worktree remove [--force [--confirm delete]] <경로>
 adhoc resume [<id|name>]         인자가 없으면 표시 중인 세션
 adhoc suspend <id|name>... | --idle
@@ -1597,7 +1647,12 @@ WSL에서는 `wslview`(패키지 `wslu`)가 있으면 그것을, 없으면 `expl
 `adhoc suspend --idle`로 일시정지하고, `[limits] suspend_idle_after = "30m"`으로 자동 일시정지를 켜 두면 표시할 때만
 다시 뜹니다([유휴 세션 일시정지](#유휴-세션-일시정지)). MCP 서버가 많으면 `mcp = "none"` 프로필을 쓰고,
 `claude.restore = "active"`(기본)를 유지해 재부팅 뒤 안 쓰는 세션은 띄우지 않게 하세요. 안 쓰는 세션은 `x`로 종료해도
-대화는 남습니다.
+대화는 남고 팔레트 "Restore killed session…"이나 `adhoc restore`로 복원합니다.
+
+**세션을 삭제하고 싶어요 / 실수로 지웠어요.**
+`M-s`로 사이드바에 포커스를 옮겨 `x`(한글 `ㅌ`)로 종료(목록에서 삭제)하거나, 팔레트에서 `삭제`를 검색하세요. 끝난
+세션은 "Remove ended sessions (n)"이나 `adhoc kill --exited`로 한 번에 지웁니다. 실수로 지웠으면 팔레트 "Restore killed
+session…"이나 `adhoc restore <이름>`으로 같은 대화를 되살립니다([세션 종료와 복원](#세션-종료목록에서-삭제와-복원)).
 
 **daemon만 다시 띄우고 싶어요 / 설정을 다시 읽게 하고 싶어요.**
 `[keys]`, `ui.theme`, `[orchestration]`, `[worktree]`는 `adhoc`을 다시 실행하면 적용됩니다(서버가 떠 있어도 daemon이 다시
@@ -1716,9 +1771,13 @@ Global (no prefix; every Alt+letter is also bound to its Hangul 2-beolsik jamo, 
 `M-/` or `M-?` help, `M-w` grid of up to 4 sessions, `M-a` orchestration on/off, `M-g` git popup, `M-h` Hosts tab,
 `M-e` Reports tab, `M-r` resume, `M-z` zoom, `M-q` detach. None clashes with Claude Code or Windows Terminal defaults;
 `M-Enter`, `M-[` and `M-]` are never bound. `[keys]` rebinds them by action name. Sidebar: `j`/`k` move, `Enter` show,
-`/` filter, `n` new, `r` rename, `x` kill, `R` resume, `z` suspend, `p` pin, `a` orchestration, `J`/`K` reorder, `o` group by
+`/` filter, `n` new, `r` rename, `x` kill (removes it from the list; the conversation is kept), `R` resume, `z` suspend, `p` pin, `a` orchestration, `J`/`K` reorder, `o` group by
 status, `Space` mark for the grid, `w` grid, `l` events, `g` git, `N` new flow, `Tab` cycles Sessions, Hosts, Flows and
-Reports. The full tables are in the Korean [keys section](#전체-단축키) and in [docs/keybindings.md](docs/keybindings.md).
+Reports. The footer shows `M-s x kill` (`x kill` with the sidebar focused); in the palette "삭제", "delete" or "remove"
+find Kill session. A killed session comes back with its conversation from the palette ("Restore killed session…") or
+`adhoc restore [<name>]` (claude --resume, no prompt; the newest 200 are kept); `adhoc kill --exited` or "Remove ended
+sessions (n)" clears every session whose claude has ended, keeping worktrees. The full tables are in the Korean
+[keys section](#전체-단축키) and in [docs/keybindings.md](docs/keybindings.md).
 
 ### Features
 

@@ -34,7 +34,9 @@ type fakeDaemon struct {
 	kill   rpc.KillResult  // session.kill result
 	// results answers other methods (v0.9 report, usage, bg commands).
 	results map[string]any
-	pid     int // daemon.ping's PID (0: 1)
+	// errs makes a method fail with that message (v0.10.5 tests).
+	errs map[string]string
+	pid  int // daemon.ping's PID (0: 1)
 }
 
 // setPID changes the PID daemon.ping reports (a restarted daemon).
@@ -50,6 +52,9 @@ func (f *fakeDaemon) Handle(_ context.Context, method string, params json.RawMes
 	f.calls = append(f.calls, strings.TrimSpace(method+" "+string(params)))
 	if method == f.fail {
 		return nil, errors.New("boom")
+	}
+	if msg, ok := f.errs[method]; ok {
+		return nil, errors.New(msg)
 	}
 	switch method {
 	case rpc.MethodStateGet:

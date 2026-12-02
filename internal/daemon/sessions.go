@@ -660,6 +660,9 @@ func (d *Daemon) step(ctx context.Context, delta int) error {
 // flash shows msg on the attached client's status line (best effort: with
 // no client attached tmux has nowhere to show it).
 func (d *Daemon) flash(ctx context.Context, msg string) {
+	if d.onFlash != nil {
+		d.onFlash(msg)
+	}
 	_, _ = d.tm.Run(ctx, "display-message", "-d", "4000", tmux.FormatLiteral(msg))
 }
 
@@ -765,16 +768,36 @@ func (d *Daemon) attention(ctx context.Context) error {
 // the placeholder takes the slot (showing the neighbour would end the
 // grid), and a tiled session goes home before the kill, so its tile shows
 // the tile placeholder. A worktree session's worktree is left in place and
-// returned for the caller to remove (see worktree.go).
+// returned for the caller to remove (see worktree.go). The row keeps
+// everything session.restore needs (archive.go); a status-line message
+// says how to bring it back.
 func (d *Daemon) kill(ctx context.Context, id string) (rpc.KillResult, error) {
 	s, err := d.resolve(id)
 	if err != nil {
 		return rpc.KillResult{}, err
 	}
-	res := rpc.KillResult{Worktree: s.rec.Worktree, Branch: s.rec.Branch, Others: d.othersIn(s, s.rec.Worktree)}
+	return d.killSession(ctx, s, nil, true)
+}
+
+// killSession is kill of the resolved session s. The neighbour shown in
+// its place is never one in avoid (the other sessions a bulk removal is
+// about to kill). flash shows the kill message with the restore hint.
+// The archived rows beyond store.MaxArchivedSessions are pruned after.
+func (d *Daemon) killSession(ctx context.Context, s *session, avoid map[*session]bool, flash bool) (rpc.KillResult, error) {
+	var err error
+	res := rpc.KillResult{Worktree: s.rec.Worktree, Branch: s.rec.Branch, Others: d.othersIn(s, s.rec.Worktree),
+		NoRestore: d.noRestore(s)}
 	var nb *session
 	if d.isShown(s) && !d.gridActive() {
-		nb = d.neighbour(s)
+		nb = d.neighbour(s, avoid)
+	}
+	d.rememberDying(s)
+	if s.rec.Worktree != "" {
+		if repo := worktreeRepo(s.rec.Worktree); repo != "" {
+			if err := d.st.SetKV(ctx, kvKilledRepoPrefix+s.rec.ID, repo); err != nil {
+				d.logOnce("record the repository of %s: %v", short(s.rec.ID), err)
+			}
+		}
 	}
 	if !s.missing {
 		var cmds [][]string
@@ -809,6 +832,7 @@ func (d *Daemon) kill(ctx context.Context, id string) (rpc.KillResult, error) {
 		}
 	}
 	s.rec.DesiredState = store.DesiredArchived
+	s.rec.ArchivedAt = time.Now()
 	d.deleteKV(ctx, kvRestorePrefix+s.rec.ID)
 	d.deleteKV(ctx, kvInterruptedPrefix+s.rec.ID)
 	d.deleteKV(ctx, kvSuspendedPrefix+s.rec.ID)
@@ -823,10 +847,16 @@ func (d *Daemon) kill(ctx context.Context, id string) (rpc.KillResult, error) {
 		}
 	}
 	d.log.Printf("session %s %q killed", short(s.rec.ID), s.rec.Name)
+	d.addEvent(ctx, s, time.Now(), eventKindKill, "")
 	if d.panes, err = d.queryPanes(ctx); err != nil {
 		d.logOnce("list panes: %v", err)
 	}
 	d.shownAfterKill(ctx, nb)
+	if flash {
+		d.flash(ctx, d.killedMessage(s.rec.Name, res.NoRestore))
+	}
+	d.forgetExited()
+	d.pruneArchived(ctx)
 	return res, nil
 }
 

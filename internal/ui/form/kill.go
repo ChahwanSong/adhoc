@@ -62,11 +62,74 @@ func RunKill(sock string, t KillTarget) error {
 
 // RemoveHint is the command that removes the kept worktree at path later.
 func RemoveHint(path string) string {
-	q := path
-	if strings.ContainsAny(q, " '\"\\$`!*?[]{}()<>|&;#~") {
-		q = "'" + strings.ReplaceAll(q, "'", `'\''`) + "'"
+	return "adhoc worktree remove " + shellWord(path)
+}
+
+// RestoreHint is the command that restores the killed session ref (its
+// short id keeps the command short and unambiguous; a name works too).
+func RestoreHint(ref string) string {
+	return "adhoc restore " + shellWord(cleanText(ref))
+}
+
+// KillRestore is what a kill confirmation promises about restoring.
+type KillRestore int
+
+const (
+	// KillRestorable: session.restore brings the conversation back.
+	KillRestorable KillRestore = iota
+	// KillNoConversation: no conversation seen yet (never prompted).
+	KillNoConversation
+	// KillReattach: attached to a Claude background session, which goes on.
+	KillReattach
+)
+
+// KillRestoreOf guesses from v's sidebar row what killing it leaves to
+// restore: no token usage and no answer yet means claude never got a
+// prompt (the daemon checks the transcript when it kills).
+func KillRestoreOf(v rpc.SessionView) KillRestore {
+	switch {
+	case v.Kind == rpc.KindBG:
+		return KillReattach
+	case v.Usage == nil && v.LastMessage == "":
+		return KillNoConversation
 	}
-	return "adhoc worktree remove " + q
+	return KillRestorable
+}
+
+// shellWord quotes s for a command line shown to the user.
+func shellWord(s string) string {
+	if s == "" || strings.ContainsAny(s, " '\"\\$`!*?[]{}()<>|&;#~") {
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	}
+	return s
+}
+
+// KillDetails is what the kill confirmation says under "Kill <name>?"
+// (v0.10.5; the sidebar's popup, the palette): which session it is (its
+// short id and folder, cwd already shortened by the caller), what a kill
+// does and how to undo it. Every line fits 52 cells (the sidebar popup's
+// text width) when cwd does: the restore command names the short id.
+func KillDetails(id8, cwd string, r KillRestore) string {
+	head := cleanText(id8) + " · " + cleanText(cwd) + "\n" +
+		"Stops claude and removes the session from the list.\n"
+	switch r {
+	case KillReattach:
+		return head + "Its Claude background session goes on: reattach it\n" +
+			"from the palette (Claude background sessions)."
+	case KillNoConversation:
+		return head + "It has no conversation yet (never prompted), so\n" +
+			"there may be nothing to restore."
+	}
+	return head + "The conversation is kept. Bring it back with\n" +
+		`"Restore killed session" or ` + RestoreHint(id8)
+}
+
+// ConfirmHeight is how many rows RunConfirmDetails draws question and
+// details in on a terminal width cells wide (popups size themselves to
+// it, so the key hints never fall off the bottom).
+func ConfirmHeight(question, details string, width int) int {
+	m := &confirmModel{st: newStyles(popupTheme), title: question, details: details, width: width}
+	return len(m.titleLines()) + 5 // a blank row on top (screen), the choices and hints below
 }
 
 type killStep int
@@ -366,7 +429,7 @@ func (m *killModel) View() tea.View {
 	if len(id) > 8 {
 		id = id[:8]
 	}
-	lines = append(lines, wrapLines(st.muted, "session "+id+"; the conversation is kept (claude --resume can continue it)")...)
+	lines = append(lines, wrapLines(st.muted, "session "+id+" is removed from the list; the conversation is kept (restore: palette \"Restore killed session\", or "+RestoreHint(id)+")")...)
 	lines = append(lines, "")
 	var cur *tea.Cursor
 	switch m.step {
@@ -392,6 +455,7 @@ func (m *killModel) View() tea.View {
 		// The letters act at once; Enter takes the highlighted row (field
 		// demo git I4: "k/r/f choose · enter ok" read as two steps).
 		lines = append(lines, st.muted.Render("the branch is kept either way"),
+			st.muted.Render(ansi.Truncate("restoring it later needs the worktree: k keeps it", w, "…")),
 			st.hints("k/r/f", "do it now", "↑/↓ enter", "choose", "esc", "cancel"))
 	case killTyping, killRefused:
 		var tail []string

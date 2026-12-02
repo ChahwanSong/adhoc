@@ -195,6 +195,8 @@ func TestMigrateFromV1(t *testing.T) {
 		"ALTER TABLE sessions DROP COLUMN branch",
 		"ALTER TABLE sessions DROP COLUMN kind",
 		"ALTER TABLE sessions DROP COLUMN attach_id",
+		"DROP INDEX sessions_archived",
+		"ALTER TABLE sessions DROP COLUMN archived_at",
 		"DROP TABLE events",
 		"DROP TABLE flow_tasks",
 		"DROP TABLE flows",

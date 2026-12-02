@@ -78,7 +78,17 @@ type Session struct {
 	// stopping it only detaches (the background session keeps running).
 	Kind     string
 	AttachID string
+
+	// ArchivedAt is when the session was killed (v0.10.5; zero for a live
+	// row, and for a row archived by an older adhoc, which ListArchived
+	// sorts by UpdatedAt instead).
+	ArchivedAt time.Time
 }
+
+// MaxArchivedSessions is how many archived (killed) sessions the store
+// keeps for `adhoc restore` (v0.10.5): PruneArchived deletes older rows
+// with their events. Claude's transcripts are never touched.
+const MaxArchivedSessions = 200
 
 // KindBG is Session.Kind of a session attached to a Claude Code background
 // session (`claude attach <id>`).
@@ -179,6 +189,10 @@ var migrations = []string{
 	// v0.9: sessions attached to a Claude Code background session.
 	`ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT '';
 	ALTER TABLE sessions ADD COLUMN attach_id TEXT NOT NULL DEFAULT '';`,
+	// v0.10.5: when a session was killed (archived), for the restore list
+	// and the bound on archived rows.
+	`ALTER TABLE sessions ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0;
+	CREATE INDEX sessions_archived ON sessions (desired_state, archived_at);`,
 }
 
 // sessionCols is the column order shared by insert, update and scan.
@@ -188,7 +202,7 @@ var sessionCols = []string{
 	"status_detail", "unread", "pinned", "sort_order", "pane_id", "window_id",
 	"claude_pid", "transcript_path", "launch_count", "created_at",
 	"updated_at", "last_active_at", "max_subagents", "worktree", "branch",
-	"kind", "attach_id",
+	"kind", "attach_id", "archived_at",
 }
 
 var (
@@ -374,6 +388,77 @@ func (s *Store) ListSessions(ctx context.Context, includeArchived bool) ([]*Sess
 	return out, nil
 }
 
+// archivedOrder sorts archived rows newest first: by archived_at, or
+// updated_at for a row archived before v0.10.5 (kill stamped it last).
+const archivedOrder = " ORDER BY CASE archived_at WHEN 0 THEN updated_at ELSE archived_at END DESC, id ASC"
+
+// ListArchived returns the archived (killed) sessions, newest first, at
+// most limit of them (limit <= 0: all).
+func (s *Store) ListArchived(ctx context.Context, limit int) ([]*Session, error) {
+	q := selectSessions + " WHERE desired_state = ?" + archivedOrder
+	args := []any{DesiredArchived}
+	if limit > 0 {
+		q += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list archived sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []*Session
+	for rows.Next() {
+		sess, err := scanSession(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: list archived sessions: %w", err)
+		}
+		out = append(out, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list archived sessions: %w", err)
+	}
+	return out, nil
+}
+
+// PruneArchived deletes the archived sessions beyond the newest keep (in
+// ListArchived order) in one transaction and returns their ids; their
+// events go with them (ON DELETE CASCADE). Live rows are never touched.
+func (s *Store) PruneArchived(ctx context.Context, keep int) ([]string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("store: prune archived sessions: %w", err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM sessions WHERE desired_state = ?"+archivedOrder+" LIMIT -1 OFFSET ?",
+		DesiredArchived, max(keep, 0))
+	if err != nil {
+		return nil, fmt.Errorf("store: prune archived sessions: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("store: prune archived sessions: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, fmt.Errorf("store: prune archived sessions: %w", err)
+	}
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE id = ? AND desired_state = ?", id, DesiredArchived); err != nil {
+			return nil, fmt.Errorf("store: prune archived session %s: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("store: prune archived sessions: %w", err)
+	}
+	return ids, nil
+}
+
 // DeleteSession removes the session with id; it returns ErrNotFound if absent.
 func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE id = ?", id)
@@ -461,7 +546,7 @@ func sessionArgs(s *Session) []any {
 		s.StatusDetail, s.Unread, s.Pinned, s.SortOrder, s.PaneID, s.WindowID,
 		s.ClaudePID, s.TranscriptPath, s.LaunchCount, toMS(s.CreatedAt),
 		toMS(s.UpdatedAt), toMS(s.LastActiveAt), s.MaxSubagents, s.Worktree, s.Branch,
-		s.Kind, s.AttachID,
+		s.Kind, s.AttachID, toMS(s.ArchivedAt),
 	}
 }
 
@@ -471,19 +556,20 @@ type scanner interface {
 
 func scanSession(r scanner) (*Session, error) {
 	var s Session
-	var created, updated, lastActive int64
+	var created, updated, lastActive, archived int64
 	err := r.Scan(
 		&s.ID, &s.ClaudeSessionID, &s.Name, &s.Cwd, &s.Profile, &s.Model,
 		&s.PermissionMode, &s.Orchestrate, &s.DesiredState, &s.Status,
 		&s.StatusDetail, &s.Unread, &s.Pinned, &s.SortOrder, &s.PaneID, &s.WindowID,
 		&s.ClaudePID, &s.TranscriptPath, &s.LaunchCount, &created,
 		&updated, &lastActive, &s.MaxSubagents, &s.Worktree, &s.Branch,
-		&s.Kind, &s.AttachID,
+		&s.Kind, &s.AttachID, &archived,
 	)
 	if err != nil {
 		return nil, err
 	}
 	s.CreatedAt, s.UpdatedAt, s.LastActiveAt = fromMS(created), fromMS(updated), fromMS(lastActive)
+	s.ArchivedAt = fromMS(archived)
 	return &s, nil
 }
 

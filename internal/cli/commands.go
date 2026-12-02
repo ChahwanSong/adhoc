@@ -115,7 +115,7 @@ func (a *app) cmdPlaceholder(args []string) error {
 // cmdForm runs a popup form inside tmux display-popup.
 func (a *app) cmdForm(args []string) error {
 	if len(args) == 0 {
-		return usagef("form: want new|rename <id>|kill <id>|confirm <title>|flow-new|flow <verb> <id> [task]")
+		return usagef("form: want new|rename <id>|kill <id>|restore|confirm <title>|flow-new|flow <verb> <id> [task]")
 	}
 	p, err := a.paths()
 	if err != nil {
@@ -172,6 +172,12 @@ func (a *app) cmdForm(args []string) error {
 			t.Others = sessionsIn(snap, v.Worktree, v.ID)
 		}
 		return form.RunKill(p.CtlSocket, t)
+	case "restore":
+		if len(args) != 1 {
+			return usagef("form restore takes no arguments")
+		}
+		useTheme()
+		return form.RunRestore(p.CtlSocket)
 	case "confirm":
 		if len(args) != 2 && len(args) != 3 {
 			return usagef("form confirm: want <title> [<details>]")

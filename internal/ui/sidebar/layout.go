@@ -845,8 +845,9 @@ func splitHintKey(k string) (prefix, rest string) {
 // (sessions marked for the grid) the grid keys.
 func (p painter) footer(s rpc.Snapshot, flash string, editing bool, marked int) []string {
 	// In priority order: what does not fit is left out, and "?" lists
-	// every key.
-	hints := []hint{{"enter", "show"}, {"/", "filter"}, {"?", "keys"}, {"n", "new"}, {"x", "kill"}, {"p", "pin"},
+	// every key. The kill key comes second (v0.10.5: users did not find
+	// how to remove a session), so it shows at the default width.
+	hints := []hint{{"enter", "show"}, {"x", "kill"}, {"?", "keys"}, {"/", "filter"}, {"n", "new"}, {"p", "pin"},
 		{"r", "rename"}, {"o", "group"}, {"J/K", "move"}, {"space", "mark"}, {"w", "grid"}, {"R", "resume"},
 		{"g", "git"}, {"l", "events"}, {"q", "back"}}
 	if len(visibleTabs(s, rpc.TabSessions)) > 1 {
@@ -874,12 +875,18 @@ func (p painter) footer(s rpc.Snapshot, flash string, editing bool, marked int) 
 var editingHints = []hint{{"enter", "keep"}, {"esc", "clear"}, {"↑↓", "move"}}
 
 // globalHints are the global keys in effect ([keys]) while the slot has
-// the focus; unbound ones are left out.
+// the focus; unbound ones are left out. The first says how to kill a
+// session (the focus key, then x in the sidebar; v0.10.5).
 func globalHints(s rpc.Snapshot) []hint {
 	var hints []hint
+	focus := keyhint.Global(s.Keys, "focus")
+	killKey := ""
+	if focus != "" {
+		killKey = focus + " x"
+	}
 	for _, h := range []hint{
-		{keyhint.Global(s.Keys, "focus"), "focus"}, {keyhint.Global(s.Keys, "palette"), "cmds"},
-		{keyhint.Global(s.Keys, "new"), "new"}, {keyhint.Global(s.Keys, "attention"), "next!"},
+		{killKey, "kill"}, {keyhint.Global(s.Keys, "palette"), "cmds"},
+		{keyhint.Global(s.Keys, "new"), "new"}, {focus, "focus"}, {keyhint.Global(s.Keys, "attention"), "next!"},
 		{pairHint(keyhint.Global(s.Keys, "next"), keyhint.Global(s.Keys, "prev")), "switch"},
 		{keyhint.Global(s.Keys, "help"), "help"},
 	} {

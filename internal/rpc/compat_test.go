@@ -104,3 +104,48 @@ func TestSnapshotRestoreOptional(t *testing.T) {
 		t.Errorf("restore JSON = %s", b)
 	}
 }
+
+// v0.10.5: the killEnded and restore results omit what is empty and
+// round-trip.
+func TestKillEndedTypesJSON(t *testing.T) {
+	b, err := json.Marshal(KillEndedResult{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != `{}` {
+		t.Errorf("empty KillEndedResult = %s", b)
+	}
+	res := KillEndedResult{
+		Killed:  []KilledSession{{ID: "a1", Name: "api"}, {ID: "w1", Name: "wt", Worktree: "/r/.wt/wt", Branch: "adhoc/wt"}},
+		Skipped: []KillSkip{{ID: "s1", Name: "s", Reason: "s is no longer ended (suspended)"}},
+	}
+	if b, err = json.Marshal(res); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(b), `"worktree"`) != 1 {
+		t.Errorf("empty worktree not omitted: %s", b)
+	}
+	var back KillEndedResult
+	if err := json.Unmarshal(b, &back); err != nil || !reflect.DeepEqual(back, res) {
+		t.Errorf("round trip = %+v, %v", back, err)
+	}
+
+	at := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	arch := ArchivedResult{Keep: 200, Sessions: []ArchivedView{
+		{ID: "x", Short: "x", Name: "작업", Cwd: "/w", ClaudeSessionID: "u", KilledAt: at},
+		{ID: "y", Short: "y", Name: "b", Cwd: "/gone", KilledAt: at, Model: "haiku", Problem: "cwd missing"},
+	}}
+	if b, err = json.Marshal(arch); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(b), `"problem"`) != 1 || strings.Count(string(b), `"model"`) != 1 {
+		t.Errorf("empty fields not omitted: %s", b)
+	}
+	var archBack ArchivedResult
+	if err := json.Unmarshal(b, &archBack); err != nil || !reflect.DeepEqual(archBack, arch) {
+		t.Errorf("round trip = %+v, %v", archBack, err)
+	}
+	if b, _ = json.Marshal(RestoreResult{ID: "x", Name: "a"}); string(b) != `{"id":"x","name":"a"}` {
+		t.Errorf("RestoreResult = %s", b)
+	}
+}

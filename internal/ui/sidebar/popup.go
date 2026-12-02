@@ -15,6 +15,7 @@ import (
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/tmux"
+	"github.com/ChahwanSong/adhoc/internal/ui/form"
 )
 
 // popupSpec is one tmux display-popup running adhoc subcommands.
@@ -51,24 +52,30 @@ func popupKill(v rpc.SessionView) popupSpec {
 	if v.Worktree != "" {
 		return popupSpec{title: " kill session ", width: 76, height: 22, steps: [][]string{{"form", "kill", v.ID}}}
 	}
-	return popupSpec{title: " kill session ", width: 56, height: 11, steps: [][]string{
-		append([]string{"form", "confirm"}, killQuestion(v)...),
+	q := killQuestion(v)
+	// The popup's border takes 2 rows and 2 columns; a long name wraps
+	// the question, so the height follows the text.
+	h := max(form.ConfirmHeight(q[0], q[1], killPopupWidth-2)+2, 9)
+	return popupSpec{title: " kill session ", width: killPopupWidth, height: h, steps: [][]string{
+		append([]string{"form", "confirm"}, q...),
 		{"kill", v.ID, "--yes"},
 	}}
 }
 
+// killPopupWidth is the kill confirmation popup's width.
+const killPopupWidth = 56
+
 // killQuestion is the question and the details (`form confirm` draws them
 // muted) of killing v: which session it is (its short id and folder, so
-// two sessions of similar names differ) and that the conversation
-// survives.
+// two sessions of similar names differ), what a kill does and how to
+// restore it (form.KillDetails, shared with the palette).
 func killQuestion(v rpc.SessionView) []string {
 	id := v.ID
 	if len(id) > 8 {
 		id = id[:8]
 	}
 	return []string{"Kill " + cleanLine(v.Name) + "?",
-		cleanLine(id) + " · " + truncateLeft(shortPath(cleanLine(v.Cwd)), 40, "…") + "\n" +
-			"The conversation is kept (claude --resume can continue it)."}
+		form.KillDetails(id, truncateLeft(shortPath(cleanLine(v.Cwd)), 40, "…"), form.KillRestoreOf(v))}
 }
 
 // popupEvents shows the session's recent events (`adhoc events <id>`),

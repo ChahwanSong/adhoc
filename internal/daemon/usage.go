@@ -59,6 +59,9 @@ const (
 type usageTarget struct {
 	id, transcript, claudeID string
 	forget                   bool // the session was killed: drop its cache
+	// restored: the killed session came back (v0.10.5). Its tokens up
+	// to now are in the killed total, so its count starts again at zero.
+	restored bool
 }
 
 // sessionUsage is what KV stores per session: one cache per transcript,
@@ -170,6 +173,15 @@ func (d *Daemon) forgetUsage(id string) {
 	}
 }
 
+// restartUsage starts the usage of a restored session from zero (see
+// usageTarget.restored). It shares forget's queue, so a kill and a
+// restore in quick succession are handled in order. Callers hold d.mu.
+func (d *Daemon) restartUsage(s *session) {
+	if d.usage != nil {
+		d.usage.request(usageTarget{id: s.rec.ID, transcript: s.rec.TranscriptPath, claudeID: s.rec.ClaudeSessionID, restored: true})
+	}
+}
+
 // usageTargets lists the sessions to read: every session (all) or the
 // working ones.
 func (d *Daemon) usageTargets(all bool) []usageTarget {
@@ -241,6 +253,11 @@ func (d *Daemon) updateUsage(ctx context.Context, targets []usageTarget) bool {
 			u.forgotten[t.id] = true
 			continue
 		}
+		if t.restored {
+			d.restartSessionUsage(ctx, t, now)
+			seen[t.id] = true
+			continue
+		}
 		if seen[t.id] || u.forgotten[t.id] {
 			continue
 		}
@@ -307,6 +324,32 @@ func (d *Daemon) updateSessionUsage(ctx context.Context, t usageTarget, now time
 	}
 	u.caches[t.id] = su
 	return true
+}
+
+// restartSessionUsage handles a restored session (usageTarget.restored):
+// its transcripts are read to the end as they are now and their counts
+// dropped (they were folded into the killed total at the kill), so only
+// what the session spends from now on counts for it. The per-response
+// memory (Recent) is kept so a response streamed across the restore is
+// not counted again. Callers hold u.io.
+func (d *Daemon) restartSessionUsage(ctx context.Context, t usageTarget, now time.Time) {
+	u := d.usage
+	delete(u.forgotten, t.id)
+	delete(u.caches, t.id)
+	u.loaded[t.id] = true // kill deleted its KV row: start empty
+	d.updateSessionUsage(ctx, t, now)
+	su := d.loadUsage(ctx, t.id)
+	for _, c := range su.Caches {
+		c.Totals, c.Hours = usage.Totals{}, nil
+	}
+	su.Archive = nil
+	b, err := json.Marshal(su)
+	if err == nil {
+		err = d.st.SetKV(ctx, usage.KVPrefix+t.id, string(b))
+	}
+	if err != nil {
+		d.logOnce("usage: save cache of %s: %v", short(t.id), err)
+	}
 }
 
 // cache returns the cache of transcript p, or a new one (have false) the
