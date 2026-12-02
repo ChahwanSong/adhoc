@@ -408,6 +408,9 @@ type FlowView struct {
 	Tokens       int64   `json:"tokens,omitempty"`
 	BudgetUSD    float64 `json:"budgetUsd,omitempty"`
 	BudgetTokens int64   `json:"budgetTokens,omitempty"`
+	// Unpriced: the flow's claude calls reported no cost at all (a gateway
+	// without prices), so a USD budget is not enforced (v0.10.4).
+	Unpriced bool `json:"unpriced,omitempty"`
 	// Stalls and Timeouts count the workers the liveness watchdog stopped.
 	Stalls   int `json:"stalls,omitempty"`
 	Timeouts int `json:"timeouts,omitempty"`
@@ -691,6 +694,10 @@ type SessionView struct {
 	// wrapper that runs it) while the pane is alive, 0 otherwise (v0.9:
 	// `adhoc doctor` measures the live RSS of its process tree).
 	PanePID int `json:"panePid,omitempty"`
+	// Model is the --model the session runs with: its profile's model
+	// when it was created, kept across restarts ("" = no --model, claude's
+	// own default). v0.10.4: the git popup's AI commit message uses it.
+	Model string `json:"model,omitempty"`
 }
 
 // KindBG is SessionView.Kind of a session attached to a Claude Code

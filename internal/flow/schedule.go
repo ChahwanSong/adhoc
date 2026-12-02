@@ -20,7 +20,7 @@ import (
 // goroutines that report back with one event each:
 //
 //   - Ready tasks wait in plan order. One slot request at a time is open
-//     (per-flow max-par, then the global FIFO pool); when it is granted,
+//     (per-flow max workers, then the global FIFO pool); when it is granted,
 //     the first ready task in plan order gets the slot. Ties are thus
 //     broken by plan order, and the flow has at most one waiter in the
 //     global queue for new tasks (reviewers and retries of tasks in

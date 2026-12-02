@@ -54,7 +54,7 @@
 
 - [설치](#설치) · [빠른 시작](#빠른-시작) · [화면 구성](#화면-구성) · [전체 단축키](#전체-단축키)
 - [상태와 알림](#상태와-알림) · [복구 원리와 한계](#복구-원리와-한계)
-- [오케스트레이션과 flow 엔진](#오케스트레이션과-flow-엔진) · [git과 worktree](#git과-worktree) · [원격 노드](#원격-노드)
+- [오케스트레이션과 flow 엔진](#오케스트레이션과-flow-엔진) ([모델 선택](#모델-선택)) · [git과 worktree](#git과-worktree) · [원격 노드](#원격-노드)
 - [리포트](#리포트) · [사용량](#사용량) · [Claude 백그라운드 세션](#claude-백그라운드-세션)
 - [명령 요약](#명령-요약) · [설정 레퍼런스](#설정-레퍼런스) · [문제 해결 FAQ](#문제-해결-faq) · [개발과 테스트](#개발과-테스트)
 - 더 보기: [단축키 치트시트](docs/keybindings.md), [아키텍처](docs/architecture.md), [로드맵과 백로그](docs/roadmap.md),
@@ -91,8 +91,10 @@
    }
    ```
 
-   게이트웨이가 모델 별칭(`haiku`, `sonnet`)을 모르면 `ANTHROPIC_DEFAULT_HAIKU_MODEL` 같은 변수로 게이트웨이의
-   모델 이름을 지정합니다. 프록시가 있으면 `HTTPS_PROXY`/`NO_PROXY`도 함께 둡니다(adhoc은 이 변수들을 세션에
+   게이트웨이가 Anthropic 모델이 아니라 `glm-5.3` 같은 모델을 서비스하면 같은 `env`에 `"ANTHROPIC_MODEL": "glm-5.3"`을
+   두고(adhoc이 띄우는 모든 claude의 기본 모델), Claude Code의 백그라운드 호출이 쓰는 haiku 별칭도
+   `"ANTHROPIC_DEFAULT_HAIKU_MODEL": "glm-5.3"`처럼 게이트웨이 모델로 지정합니다. adhoc 설정의
+   `[profiles.default] model`·`[flow] model`에 직접 적어도 됩니다([모델 선택](#모델-선택)). 프록시가 있으면 `HTTPS_PROXY`/`NO_PROXY`도 함께 둡니다(adhoc은 이 변수들을 세션에
    그대로 넘깁니다).
 5. **adhoc 설치 (WSL 안)**:
 
@@ -218,9 +220,11 @@ adhoc doctor          # 환경 진단
 - **머리**: 오늘 쓴 토큰 합계(`4.5M today`), 오케스트레이션이 켜진 세션 수(`⚙n`), 상태별 개수, 복구 중이면
   `restoring n/m`.
 - **탭 줄**: `Sessions n`, `Hosts 응답/전체 · n ssh`, `Flows n`(`!`는 승인을 기다리는 flow), `Reports n`. 좁으면
-  짧은 이름(`Sess`, `Rpts`)을 먼저 쓰고, 그래도 넘치면 지금 탭의 개수와 Flows의 `!`만 남기며, 마지막에 개수를 모두
-  뺍니다. 호스트·flow·리포트가 없는 탭은 탭 줄에서
-  빠집니다. 탭이 Sessions 하나뿐이면 `Tab`이 빈 탭도 돌며 채우는 법을 알려 주고, `M-h`·`M-e`는 언제나 그 탭을 엽니다.
+  짧은 이름(`Sess`, `Rpts`, Hosts는 `· n ssh` 없이)과 좁은 간격을 먼저 쓰고, 그래도 넘치면 지금 탭의 개수와 Flows의
+  `!`만 남기며, 마지막에 개수를 모두 빼고 세 글자 이름(`Ses`, `Hst`, `Flw`, `Rpt`)을 씁니다. Flows는 flow가 0개여도
+  언제나 탭 줄에 있어 `Tab`으로 갈 수 있고(전역 키가 없으므로; 0개면 개수 없이 `Flows`만), 빈 탭은
+  `N`으로 새 flow를 만들라고 알려 줍니다. 호스트·리포트가 없는 Hosts·Reports 탭은 탭 줄에서 빠지며, 호스트·flow·리포트가
+  모두 없으면 `Tab`이 빈 Hosts·Reports 탭도 돌며 채우는 법을 알려 줍니다. `M-h`·`M-e`는 언제나 그 탭을 엽니다.
 - **주의 띠**: 입력이 필요하거나 안 본 완료가 있는 세션이 칩으로 보입니다(클릭하면 표시, `M-u`로 순회).
 - **Sessions 목록**: 행마다 번호(`M-1`…`M-9`), 상태 아이콘, 이름, 표시(`⚙` 오케스트레이션, `▪` 고정, `▦` 그리드
   표시, `↯n` 서브에이전트), 경과 시간. 둘째 줄은 폴더, git 배지, 실행 중인 도구나 `permission: <도구>` 같은
@@ -571,7 +575,8 @@ reviewer/tester로 결과를 검증하고 보고합니다. 오케스트레이터
   [<id|name>]`. 세션별로 DB에 저장되며 claude를 다시 시작하지 않고 **다음 프롬프트부터** 적용됩니다. 새 세션의
   기본값은 프로필의 `orchestrate`입니다(내장 `orchestrator` 프로필은 켜짐: `adhoc new --profile orchestrator`).
 - **역할 에이전트** (`subagent_type`은 `adhoc:<역할>`; 모두 `model: inherit`라 세션의 모델을 그대로 씁니다. 게이트웨이가
-  `haiku`/`sonnet` 별칭을 따로 제공하지 않아도 동작):
+  `haiku`/`sonnet` 별칭을 따로 제공하지 않아도 동작. 단 `CLAUDE_CODE_SUBAGENT_MODEL`이 있으면 Claude Code가 `inherit`보다
+  그 모델을 우선합니다):
 
   | 역할 | 하는 일 | 파일 수정 |
   |---|---|---|
@@ -624,7 +629,7 @@ reviewer/tester로 결과를 검증하고 보고합니다. 오케스트레이터
 
 ```sh
 adhoc flow new "README에 사용법을 추가하고 add 함수와 테스트를 작성해" --cwd ~/src/app
-adhoc flow new "로그 수집 스크립트의 에러 처리를 고치고 테스트를 추가해" --max-par 2 --model sonnet --verify 'go test ./...'
+adhoc flow new "로그 수집 스크립트의 에러 처리를 고치고 테스트를 추가해" --max-workers 2 --model sonnet --verify 'go test ./...'
 adhoc flow new "docs/ 오탈자 정리" --in-place         # worktree 없이 checkout에서 하나씩
 adhoc flow new "API 문서 정리" --budget-usd 2 --budget-tokens 3000000   # 예산 상한
 adhoc flow show <id> --follow                          # 실시간 보기 (j/k 작업 선택, q 닫기)
@@ -633,7 +638,8 @@ adhoc flow list
 ```
 
 사이드바의 `N`(Sessions·Hosts·Flows 탭) 또는 팔레트의 "New flow…"가 새 flow 폼을 엽니다: 목표(여러 줄; 줄바꿈은
-`M-Enter`/`C-j`), 폴더(기본: 표시 중인 세션의 폴더), max-par, worktree/in-place, 모델. Enter로 시작합니다.
+`M-Enter`/`C-j`), 폴더(기본: 표시 중인 세션의 폴더), Max workers, worktree/in-place, 모델. Enter로 시작합니다.
+Max workers와 Model 칸에 커서를 두면 그 뜻이 폼 아래에 짧게 나옵니다.
 
 **Flows 탭**: flow마다 상태 아이콘, 목표, 진행 막대와 끝난 작업 수, 상태, 경과 시간, 쓴 비용(예산이 있으면
 `$0.41/$1.00`, 토큰 예산이면 `182.4k/500k`)이 보이고, 끝나지 않은 flow는 작업 목록을 펼쳐 보여 줍니다(역할, 상태,
@@ -700,7 +706,11 @@ adhoc flow list
 **스케줄링**: 단계 사이 장벽이 없습니다. 작업은 의존하는 작업이 모두 끝나는 즉시 준비되고 자리가 나면 바로 시작합니다.
 병합은 한 번에 하나씩, 끝난 순서대로 하며 그 순서가 저널에 남아 재시작해도 같습니다. `--verify` 명령은 병합 줄이 빌 때
 한 번 돌고 그 결과를 리뷰어에게 줍니다. 실패하거나 승인을 기다리는 작업은 그 작업에 기대는 작업만 막습니다. 동시에
-도는 작업자 수는 flow마다 max-par, 모든 flow를 합쳐 CPU 수의 절반까지입니다.
+도는 claude 프로세스 수는 flow마다 max workers(`--max-workers`, `[flow] max_workers`; planner·작업자·리뷰어·
+충돌 해결·보고서 작성을 모두 셈), 모든 flow를 합쳐 CPU 수의 절반까지입니다. v0.10.4 전 이름인 `--max-par`와
+`[flow] max_par`도 그대로 읽습니다(둘 다 다른 값이면 `max_workers`가 이기고 경고, `max_par`만 있거나 같은 값이면
+`adhoc doctor`가 이름을 바꾸라고 알려 줌). `--max-par`와 `--max-workers`를 다른 값으로 함께 주면 오류입니다. 호환을 위해
+`flow show --json`의 `options.maxPar` 키 이름은 그대로입니다.
 
 **예산과 생존 감시**: `--budget-usd X`와 `--budget-tokens N`(또는 `[flow] budget_usd`·`budget_tokens`)은 flow 전체의
 상한입니다. 캐시 토큰까지 세므로 아주 짧은 호출도 3만 토큰 안팎입니다. 게이트웨이처럼 비용이 0으로 오는 모델에서는
@@ -725,6 +735,47 @@ merge를 남긴 채 멈춥니다(직접 해결하거나 `merge --abort` 뒤 resu
 있으면 작업자가 써 둔 hook·MCP 서버일 수 있으므로 `P`는 신뢰하지 않고 그 파일을 알려 주며, CLI는 경고를 출력합니다(`--trust`를
 주면 그대로 신뢰). 파일을 확인한 뒤 claude의 신뢰 질문에 답하세요. `--report`를 주면 끝에
 reporter가 HTML 보고서를 `~/.local/state/adhoc/flows/<id>/report/report.html`에 씁니다(요약의 `Report:` 줄).
+
+### 모델 선택
+
+adhoc에는 자체 모델 목록이 없고 게이트웨이에 모델을 묻지도 않습니다. 모델 이름은 적힌 그대로 `claude --model`에 넘기고,
+이름이 없으면 `--model`을 아예 빼서 Claude Code가 고르게 합니다(`ANTHROPIC_MODEL` → Claude 설정의 `model` → Claude 기본값).
+그래서 `haiku`·`sonnet`·`opus` 같은 별칭뿐 아니라 사내 게이트웨이가 서비스하는 `glm-5.3` 같은 id도 그대로 쓸 수 있습니다.
+
+| 어디서 | 모델 | 비어 있으면 |
+|---|---|---|
+| 대화형 세션 | 만들 때의 `[profiles.<이름>] model` (세션에 기록되어 재시작·재개에도 그대로) | `--model` 없이 → Claude가 고름 |
+| `M-a` 역할 에이전트 | 9개 모두 `model: inherit`: 그 세션의 모델 | `CLAUDE_CODE_SUBAGENT_MODEL`이 있으면 그 모델(Claude Code가 `inherit`보다 우선) |
+| flow (planner·작업자·리뷰어·충돌 해결·보고서가 모두 같은 모델) | `flow new --model` (새 flow 폼의 Model 칸) → `[flow] model` | `--model` 없이 → Claude가 고름 |
+| `adhoc doctor --probe` | `probe`는 기본 프로필의 model, `probe.schema`는 `[flow] model` | `--model` 없이 (flow와 같음) |
+| git 팝업의 AI 커밋 메시지(`C-g`) | 그 세션의 모델 | `--model` 없이 |
+
+**게이트웨이 모델(예: `glm-5.3`)을 쓰는 법**, 셋 중 편한 것:
+
+1. adhoc 설정에 직접: `[profiles.default] model = "glm-5.3"`(새 세션), `[flow] model = "glm-5.3"`(flow).
+2. Claude의 기본 모델로: `~/.claude/settings.json`에 `"env": {"ANTHROPIC_MODEL": "glm-5.3"}`. adhoc 설정은 비워 두면
+   adhoc이 띄우는 모든 claude가 이 모델을 씁니다.
+3. 별칭 매핑: `"ANTHROPIC_DEFAULT_SONNET_MODEL": "glm-5.3"`처럼 두면 `model = "sonnet"`도 게이트웨이 모델로 갑니다.
+   모델을 아무 데도 정하지 않았을 때의 Claude 기본 모델도 sonnet/opus 별칭이라 `ANTHROPIC_DEFAULT_SONNET_MODEL`·
+   `_OPUS_MODEL` 매핑을 따릅니다.
+   Claude Code는 백그라운드 호출(제목 생성 등)에 haiku 별칭을 쓰므로, 게이트웨이가 haiku를 모르면
+   `ANTHROPIC_DEFAULT_HAIKU_MODEL`도 게이트웨이 모델로 지정하세요.
+
+변수는 `~/.claude/settings.json`의 `env`에 두는 것이 가장 확실합니다. Claude Code가 직접 읽으므로 `[env] passthrough`가
+필요 없고, flow 작업자·doctor·AI 커밋이 쓰는 `--setting-sources user`에도 적용됩니다(프로젝트의 `.claude/settings.local.json`에
+둔 값은 대화형 세션에만 적용됨). 셸에서 export한 `ANTHROPIC_*`와 Claude Code의 게이트웨이·모델 변수(`CLAUDE_CODE_SUBAGENT_MODEL`,
+`CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`,
+`CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS`, `DISABLE_PROMPT_CACHING*`, `API_TIMEOUT_MS` 등, v0.10.4부터)도 adhoc이 띄우는
+모든 claude에 넘어가지만, adhoc의 tmux 서버가 처음 시작될 때의 값입니다([`[env]`](#env) 참고). `adhoc doctor --probe`는
+그것을 실행한 셸의 값을 쓰므로, 셸에서 값을 바꿨다면 probe가 통과해도 이미 떠 있는 세션·flow에는 반영되지 않습니다.
+모든 경로에 똑같이 적용되는 것은 `settings.json`의 `env`뿐입니다.
+
+**`adhoc doctor --probe`로 확인**: `probe` 줄의 `replied via <모델>`은 기본 프로필로 실제 응답한 모델입니다.
+`probe.schema`(Structured output probe)는 flow의 planner·리뷰어와 같은 `--json-schema` 호출을 `[flow] model`로 보내고
+`requested claude's default, served glm-5.3 ($ANTHROPIC_MODEL)`처럼 요청한 모델, 실제 응답한 모델과 그 값을 정한 변수를
+보여 줍니다. 여기가 `✗ no structured_output`이면 그 모델·게이트웨이 조합으로는 flow가 계획과 리뷰를 못 합니다(대화형 세션과
+`M-a`는 영향 없음). `gateway reports no cost`면 USD 예산이 지켜지지 않으니(flow 화면에 `USD budget not enforced`)
+`--budget-tokens`를 쓰세요.
 
 ## git과 worktree
 
@@ -1159,7 +1210,7 @@ adhoc git [status|diff|log|commit|push] [<id|name>] [--plain]
 adhoc exec [-g|--group G]... [-H|--host H,...] [-t|--tag T] [--timeout 30s] [--parallel 16] [--json]
            [--max-output 64k] [--connect-timeout 5s] [--yes] -- CMD
 adhoc ssh [--close] <host>       호스트의 SSH 창 열기(보여 주기) / 닫기
-adhoc flow new "<목표>" [--cwd D] [--max-par N] [--in-place] [--allow-remote] [--yolo] [--model M]
+adhoc flow new "<목표>" [--cwd D] [--max-workers N] [--in-place] [--allow-remote] [--yolo] [--model M]
                [--report] [--verify CMD] [--budget-usd X] [--budget-tokens N] [--budget-hard]
                [--allow-claude-config]
 adhoc flow list [--json] | show <id> [--json] [--follow [--task T]] | logs <id> [task] [--raw]
@@ -1210,13 +1261,13 @@ sha256을 확인한 뒤, 실행 중인 바이너리 자리에 임시 파일을 �
 | `gateway.env` | `ANTHROPIC_*`·`NODE_EXTRA_CA_CERTS` 변수의 **이름만** (값은 절대 출력하지 않음); 셸에만 있고 `~/.claude/settings.json`에 없으면 경고 |
 | `locale`, `terminal` | UTF-8 로케일, truecolor·Windows Terminal 여부 |
 | `memory`, `disk` | 실행 중인 세션의 실제 메모리(프로세스 트리 RSS)로 어림한 세션당 메모리와 남은 메모리, `[limits] max_sessions_warn` 초과, 상태 디렉터리 여유 공간 |
-| `plugin`, `trust`, `leak` | 내장 플러그인 버전, 세션 폴더 신뢰 여부, Claude Code 세션 안에서 실행했는지 |
+| `plugin`, `trust`, `leak` | 내장 플러그인 버전, 세션 폴더 신뢰 여부, Claude Code 세션 안에서 실행했는지와 셸에 있지만 세션에 넘어가지 않는 변수(허용 목록 밖의 `CLAUDE_CODE_*`, Bedrock·Vertex가 켜져 있으면 그 자격 증명) |
 | `ssh`, `ssh.control`, `hosts` | OpenSSH 설치, ControlMaster 소켓 디렉터리, 인벤토리(파싱 오류, 호스트 수). 어떤 호스트에도 접속하지 않음 |
 | `guard.inputs` | `Guard inputs`: 가드를 좌우하는 파일 수(config.toml, hosts.toml, ssh 설정과 Include, hosts-cache.json, 플러그인 폴더; [원격 명령 가드](#원격-명령-가드)). 힌트는 위의 `permissions.deny` 스니펫 (`--json`에서는 규칙 목록 JSON) |
 | `keys`, `theme` | `[keys]`의 거부·무시된 항목과 다른 프로그램 단축키와 겹치는 키, 알 수 없는 `ui.theme` |
-| `config` | `Config`: `[keys]` 밖의 설정 경고(`[limits]`, `[flow]`, `[reports]`, `[worktree]`, `[guard]`, `[remote]`, `[roles]` …의 잘못된 값을 기본값으로 바꾸거나 건너뛴 것). 경고가 없으면 설정 파일 경로만 |
+| `config` | `Config`: `[keys]` 밖의 설정 경고(`[limits]`, `[flow]`, `[reports]`, `[worktree]`, `[guard]`, `[remote]`, `[roles]` …의 잘못된 값을 기본값으로 바꾸거나 건너뛴 것)와 아직 읽히는 옛 설정 이름(`[flow] max_par` → `max_workers`). 경고가 없으면 설정 파일 경로만 |
 | `probe` | `--probe`일 때만: `claude -p`로 아주 짧은 요청 한 번(최대 90초). 인증·모델·네트워크 오류를 분류하고, 성공하면 응답한 모델, Agent·Workflow 도구 유무, Anthropic이 직접 응답했는지(게이트웨이 여부) |
-| `probe.schema` | `Structured output probe`, `--probe`일 때만 (v0.10): flow planner와 같은 호출(`claude -p --output-format json --json-schema <작은 스키마>`)을 `[flow] model`(비어 있으면 `haiku`)로 보냄(최대 60초). `✓ structured output OK; requested haiku, served <모델>; cost reported`. `✗ no structured_output in the result`는 게이트웨이가 `--json-schema`의 도구 스키마를 전달하지 않는다는 뜻으로, flow planner와 reviewer가 동작하지 않습니다. 경고는 `⚠ structured output OK; requested haiku, served <모델>` 줄 아래 힌트(`→`)로 나옵니다: `→ gateway reports no cost: …`는 `total_cost_usd`가 0이라 USD 예산이 어림값이라는 뜻(토큰 예산 권장), `→ the gateway serves <모델> for haiku; …`는 게이트웨이가 모델을 바꿔 보낸다는 뜻이며, 둘 다면 두 줄입니다. `ANTHROPIC_DEFAULT_*_MODEL`로 지정한 모델은 값 대신 `$ANTHROPIC_DEFAULT_HAIKU_MODEL`처럼 보이고 경고하지 않습니다. 자세한 해석은 [WSL 점검표 10번](docs/verification/wsl-checklist.md) |
+| `probe.schema` | `Structured output probe`, `--probe`일 때만 (v0.10): flow planner와 같은 호출(`claude -p --output-format json --json-schema <작은 스키마>`)을 `[flow] model`로 보냄(비어 있으면 flow처럼 `--model` 없이, 최대 60초). `✓ structured output OK; requested claude's default, served <모델>; cost reported`. `✗ no structured_output in the result`는 게이트웨이가 `--json-schema`의 도구 스키마를 전달하지 않는다는 뜻으로, flow planner와 reviewer가 동작하지 않습니다. 경고는 `⚠ structured output OK; requested …, served <모델>` 줄 아래 힌트(`→`)로 나옵니다: `→ gateway reports no cost: …`는 `total_cost_usd`가 0이라 USD 예산을 지킬 수 없다는 뜻(토큰 예산 권장), `→ the gateway serves <모델> for haiku; …`는 `[flow] model`의 별칭을 게이트웨이가 다른 모델로 바꿔 보낸다는 뜻이며, 둘 다면 두 줄입니다. 응답 모델이 `ANTHROPIC_MODEL`·`ANTHROPIC_DEFAULT_*_MODEL` 등의 값이면 `glm-5.3 ($ANTHROPIC_MODEL)`처럼 변수 이름이 붙고, 그 별칭의 매핑이면 경고하지 않습니다(모델 id는 가리지 않음). 자세한 해석은 [WSL 점검표 10번](docs/verification/wsl-checklist.md) |
 
 `--json`은 같은 결과를 JSON으로, `--probe`는 사용자 설정만 읽고(`--setting-sources user`) adhoc 상태 디렉터리에서
 실행하며 오류 메시지의 토큰·비밀번호는 `***`로 가립니다. 종료 코드는 실패가 있을 때만 1입니다.
@@ -1254,7 +1305,7 @@ resume_prompt = "시스템 재시작으로 이전 프로세스가 중단되었�
 
 ```toml
 [profiles.default]
-model = ""                # --model (빈 값 = Claude 설정 따름)
+model = ""                # --model, 그대로 넘김: "sonnet", 게이트웨이의 "glm-5.3" … (빈 값 = Claude 설정 따름; "모델 선택")
 permission_mode = ""      # --permission-mode (빈 값 = Claude 설정 따름; 재개 시에도 동일)
 mcp = "inherit"           # inherit | none(--strict-mcp-config) | <mcp json 파일 경로>
 orchestrate = false       # 새 세션의 오케스트레이션 기본값 (M-a로 세션별 토글)
@@ -1285,8 +1336,10 @@ max_parallel = 6          # 한 메시지에 띄우는 에이전트 수 상한 (
 
 ```toml
 [flow]
-max_par = 4               # flow 하나의 동시 작업자 수 (0 이하 = 4; flow new --max-par)
-model = ""                # planner·작업자 --model 기본값 (빈 값 = claude 기본; doctor --probe의 구조화 출력 점검은 haiku)
+max_workers = 4           # flow 하나가 동시에 돌리는 claude 수: planner·작업자·리뷰어·충돌 해결·보고서
+                          # (0 이하 = 4; flow new --max-workers; 모든 flow 합쳐 CPU/2까지; 옛 이름 max_par도 읽음)
+model = ""                # flow의 모든 claude(planner·작업자·리뷰어…)의 --model, 그대로 넘김 (예: "glm-5.3";
+                          # 빈 값 = --model 없이 claude 기본, "모델 선택" 참고)
 mcp = "none"              # 작업자의 MCP 서버: none | inherit | <mcp json 파일 경로>
 verify = ""               # 병합 뒤 flow worktree에서 돌릴 검사 명령, 예: "go test ./..."
 budget_usd = 0            # 새 flow의 비용 상한(USD, 0 = 없음)
@@ -1383,10 +1436,22 @@ passthrough = []          # 세션 환경에 추가로 넘길 변수 (끝에 * �
 ```
 
 세션의 환경 변수는 허용 목록(HOME, PATH, LANG, TERM, `LC_*`, `ANTHROPIC_*`, `WSL_*`, `WT_*`, 프록시 변수,
-`NODE_EXTRA_CA_CERTS`, `SSL_CERT_*`, `CLAUDE_CONFIG_DIR`, `SSH_AUTH_SOCK` 등)만 전달됩니다. `CLAUDECODE`,
-`CLAUDE_CODE_*`, `TMUX` 같은 변수는 passthrough로도 넘어가지 않으므로 Claude Code 세션 안이나 다른 tmux 안에서
-`adhoc`을 실행해도 안전합니다(adhoc이 직접 넣는 `CLAUDE_CODE_PLUGIN_DIRS`, `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`만
-예외).
+`NODE_EXTRA_CA_CERTS`, `SSL_CERT_*`, `CLAUDE_CONFIG_DIR`, `SSH_AUTH_SOCK` 등)만 전달됩니다. v0.10.4부터 Claude Code의
+게이트웨이·모델 설정 변수도 허용 목록에 있습니다: `CLAUDE_CODE_SUBAGENT_MODEL(_FORCE)`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`,
+`CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `CLAUDE_CODE_DISABLE_1M_CONTEXT`,
+`CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING`, `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
+`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`, `CLAUDE_CODE_API_KEY_HELPER_TTL_MS`, `CLAUDE_CODE_USE_{BEDROCK,VERTEX,FOUNDRY,ANTHROPIC_AWS}`,
+`CLAUDE_CODE_SKIP_{BEDROCK,VERTEX,FOUNDRY}_AUTH`, `CLAUDE_CODE_CLIENT_{CERT,KEY,KEY_PASSPHRASE}`, `DISABLE_PROMPT_CACHING*`,
+`API_TIMEOUT_MS`, `MAX_THINKING_TOKENS`, `DISABLE_COMPACT`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `CLOUD_ML_REGION`,
+`VERTEX_REGION_*`, `AWS_REGION`, `AWS_PROFILE`. 이 환경은 tmux 서버가 시작될 때 한 번 정해지고, flow 작업자·AI 커밋도
+같은 환경을 씁니다(셸에서 바꾼 값은 모든 세션을 끝내고 adhoc을 다시 시작해야 반영되므로 `~/.claude/settings.json`의
+`env`가 낫습니다). 다른 클라우드의 자격 증명(`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
+`AWS_BEARER_TOKEN_BEDROCK`, `GOOGLE_APPLICATION_CREDENTIALS`)과 그 밖의 `CLAUDE_CODE_*`는 passthrough에 정확한 이름으로
+적어야 넘어가며, 셸에 있는데 넘어가지 않으면 `adhoc doctor`의 `leak` 항목이 이름을 알려 줍니다(클라우드 자격 증명은
+그것을 쓰는 `CLAUDE_CODE_USE_BEDROCK`·`CLAUDE_CODE_USE_VERTEX`가 켜져 있을 때만; S3 같은 다른 도구용 키는 알리지 않음). `CLAUDECODE`,
+`CLAUDE_PID`, `TMUX`와 Claude Code가 자기 자식에게 넣는 `CLAUDE_CODE_ENTRYPOINT`·`CLAUDE_CODE_SESSION_ID`·`CLAUDE_CODE_SSE_PORT`
+같은 변수는 넘어가지 않으므로 Claude Code 세션 안이나 다른 tmux 안에서 `adhoc`을 실행해도 안전합니다(adhoc이 직접 넣는
+`CLAUDE_CODE_PLUGIN_DIRS`, `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`만 예외).
 
 ### `[reports]`
 
@@ -1496,7 +1561,9 @@ Claude가 그 폴더를 신뢰하지 않아 신뢰 대화상자에서 기본값�
 
 **게이트웨이 연결 오류 (401, 모델 없음, TLS).**
 `adhoc doctor --probe`가 오류를 분류해 줍니다. 401이면 `ANTHROPIC_AUTH_TOKEN`(Bearer)과 `ANTHROPIC_API_KEY`(x-api-key)
-중 게이트웨이가 원하는 쪽으로, 모델이 없으면 `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL`을 게이트웨이의 모델 이름으로,
+중 게이트웨이가 원하는 쪽으로, 모델이 없으면 `ANTHROPIC_MODEL`(또는 adhoc의 `[profiles.default] model`·`[flow] model`)을
+`glm-5.3` 같은 게이트웨이 모델 id로, 별칭을 쓴다면 `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL`도 그 id로
+([모델 선택](#모델-선택)),
 TLS 검사(사내 인증서)면 `NODE_EXTRA_CA_CERTS`. 셸에만 두지 말고 `~/.claude/settings.json`의 `env`에 두세요.
 
 **상태가 안 바뀌어요 (계속 working, 또는 아무 상태도 없음).**
@@ -1630,7 +1697,7 @@ reboot or `wsl --shutdown` the next `adhoc` brings every session back to its con
 6. `adhoc doctor` checks everything; `adhoc doctor --probe` sends two tiny `claude -p` requests through the gateway: a
    plain one (the model, and whether the Agent and Workflow tools are available) and a structured-output one shaped like
    the flow planner's `--json-schema` call (whether the gateway passes structured output through, which model actually
-   served the alias, and whether it reports cost; a zero cost means USD budgets are estimates, so prefer token budgets).
+   served it, and whether it reports cost; a zero cost means USD budgets cannot be enforced, so use token budgets).
 7. Optional, Windows Terminal Shift+Enter newline: add
    `{ "command": { "action": "sendInput", "input": "\u001b\r" }, "keys": "shift+enter" }` to `"actions"`.
 8. Then walk through the manual corporate-PC checklist
@@ -1670,7 +1737,13 @@ Reports. The full tables are in the Korean [keys section](#전체-단축키) and
   survives reboots, with per-role permission profiles, approvals for denied calls and budgets: use it to hand off a
   multi-step goal (a task that changes `.claude/**` or `.mcp.json` is not committed unless `--allow-claude-config`).
   If your gateway exposes Claude Code's Workflow tool (`doctor --probe` says "Workflow yes"), ultracode
-  works too.
+  works too. `--max-workers N` (`[flow] max_workers`, formerly `max-par`/`max_par`, still accepted) caps the claude
+  processes one flow runs at once (planner, workers, reviewers, resolver, reporter); all flows share CPUs/2.
+- **Models:** adhoc has no model list: a model name (profile `model`, `[flow] model`, `flow new --model`) goes verbatim
+  to `claude --model`, so gateway ids such as `glm-5.3` work; with none, adhoc sends no `--model` and Claude Code picks
+  (`ANTHROPIC_MODEL`, settings, `ANTHROPIC_DEFAULT_*_MODEL` alias mappings). Role agents inherit the session's model; a
+  flow uses one model for every stage. `doctor --probe` shows the requested and served model and whether the gateway
+  supports the structured output the flow planner and reviewers need (Korean section "모델 선택").
 - **Git and worktrees:** live badges, a git popup (status, diff, log, commit with an optional `claude -p` message
   suggestion, push that never prompts for credentials), and isolated worktree sessions whose removal refuses to lose
   work.

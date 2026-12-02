@@ -25,7 +25,7 @@ func TestRunReadOnlyParallel(t *testing.T) {
 		tasks = append(tasks, ptask(id, "explorer", KindRead, "look around\nFAKE work sleep 300", nil))
 	}
 	h.fake.setPlan(t, 0, Plan{Tasks: tasks, Notes: "n"})
-	h.newFlow("par1", Options{MaxPar: 2, Model: "haiku"})
+	h.newFlow("par1", Options{MaxWorkers: 2, Model: "haiku"})
 
 	err, ups := h.run(context.Background(), "par1")
 	if err != nil {
@@ -826,7 +826,7 @@ func TestReport(t *testing.T) {
 }
 
 func TestOptionsJSON(t *testing.T) {
-	o := Options{MaxPar: 3, InPlace: true, Model: "haiku", Allow: []string{"Bash(x)"}}
+	o := Options{MaxWorkers: 3, InPlace: true, Model: "haiku", Allow: []string{"Bash(x)"}}
 	got, err := ParseOptions(o.JSON())
 	if err != nil || !reflect.DeepEqual(got, o) {
 		t.Errorf("round trip = %+v, %v", got, err)

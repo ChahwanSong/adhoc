@@ -33,20 +33,15 @@ const SchemaProbePrompt = "Return ok set to true."
 // checks' DefaultProbeTimeout).
 const SchemaProbeTimeout = 60 * time.Second
 
-// SchemaProbeDefaultModel is the probe's model when [flow] model is empty:
-// the cheapest alias.
-const SchemaProbeDefaultModel = "haiku"
+// requestedDefault is how the probe names the model it asks for when
+// [flow] model is empty: it sends no --model, like the flow, so claude
+// picks (ANTHROPIC_MODEL, the settings' model, its own default).
+const requestedDefault = "claude's default"
 
 // modelAliases are the aliases claude resolves itself (through
 // ANTHROPIC_DEFAULT_<ALIAS>_MODEL behind a gateway): only for these can the
 // probe tell that the served model is not the requested one.
 var modelAliases = []string{"haiku", "sonnet", "opus"}
-
-// modelVarNames are the variables that map claude's model names; a served
-// model equal to one of their values is shown by the variable's name, since
-// doctor never prints an ANTHROPIC_* value. Alias-specific names come first.
-var modelVarNames = []string{"ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
-	"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_MODEL"}
 
 // maxShownModels caps the served models listed in a detail.
 const maxShownModels = 4
@@ -54,31 +49,36 @@ const maxShownModels = 4
 // SchemaProbeArgs returns the probe's claude arguments (without the binary).
 // Like the planner's call it is one --output-format json turn with a
 // --json-schema; like ProbeArgs it leaves no transcript, loads no MCP server
-// and reads only the user's settings. An empty model means
-// SchemaProbeDefaultModel.
+// and reads only the user's settings. An empty model sends no --model, as
+// the flow does when [flow] model is empty (claude's own default, which a
+// gateway may map to a model such as glm-5.3).
 func SchemaProbeArgs(model string) []string {
-	if model == "" {
-		model = SchemaProbeDefaultModel
+	args := []string{"-p", "--output-format", "json", "--json-schema", SchemaProbeSchema,
+		"--no-session-persistence", "--strict-mcp-config", "--setting-sources", "user"}
+	if model != "" {
+		args = append(args, "--model", model)
 	}
-	return []string{"-p", "--output-format", "json", "--json-schema", SchemaProbeSchema,
-		"--no-session-persistence", "--strict-mcp-config", "--setting-sources", "user",
-		"--model", model, "--", SchemaProbePrompt}
+	return append(args, "--", SchemaProbePrompt)
 }
 
 // SchemaProbeResult is the outcome of the structured-output probe.
 type SchemaProbeResult struct {
 	// OK: the request succeeded (no error class). Structured: its result
 	// carried a structured_output that matches SchemaProbeSchema.
-	OK         bool   `json:"ok"`
-	Structured bool   `json:"structured"`
-	Requested  string `json:"requested"`
+	OK         bool `json:"ok"`
+	Structured bool `json:"structured"`
+	// Requested is the --model sent ("" = none: claude's default).
+	Requested string `json:"requested"`
 	// Models are the served models (the keys of result.modelUsage), sorted
-	// and sanitized; one equal to the value of a model variable reads
-	// "$NAME" instead.
-	Models       []string `json:"models,omitempty"`
-	CostUSD      float64  `json:"costUSD,omitempty"`
-	CostReported bool     `json:"costReported"` // total_cost_usd present and > 0
-	ErrorClass   string   `json:"errorClass,omitempty"`
+	// and sanitized. ModelVars names, for a served model equal to the value
+	// of a model variable (ANTHROPIC_MODEL, ANTHROPIC_DEFAULT_*_MODEL …),
+	// those variables, most specific first; a served model equal to the
+	// requested one gets no entry (--model set it).
+	Models       []string            `json:"models,omitempty"`
+	ModelVars    map[string][]string `json:"modelVars,omitempty"`
+	CostUSD      float64             `json:"costUSD,omitempty"`
+	CostReported bool                `json:"costReported"` // total_cost_usd present and > 0
+	ErrorClass   string              `json:"errorClass,omitempty"`
 	// Subtype is the result's subtype when it failed for lack of structured
 	// output (error_max_structured_output_retries).
 	Subtype string `json:"subtype,omitempty"`
@@ -88,12 +88,9 @@ type SchemaProbeResult struct {
 // schemaProbeWith runs the probe through run within timeout (0 = ctx's
 // deadline only) and classifies it. Every value in secrets, and anything
 // shaped like a credential, is masked in Detail and Models; modelVars maps
-// a model variable's value to its name.
+// a model variable's value to its names. An empty model sends no --model.
 func schemaProbeWith(ctx context.Context, run func(context.Context, string, ...string) ([]byte, error),
-	claudeBin, model string, secrets []string, modelVars map[string]string, timeout time.Duration) SchemaProbeResult {
-	if model == "" {
-		model = SchemaProbeDefaultModel
-	}
+	claudeBin, model string, secrets []string, modelVars map[string][]string, timeout time.Duration) SchemaProbeResult {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -102,8 +99,16 @@ func schemaProbeWith(ctx context.Context, run func(context.Context, string, ...s
 	res := schemaProbeRaw(ctx, run, claudeBin, model)
 	res.Detail = Redact(res.Detail, secrets)
 	for i, m := range res.Models {
-		if name, ok := modelVars[m]; ok && m != model {
-			res.Models[i] = "$" + name
+		if names, ok := modelVars[m]; ok {
+			if m == model {
+				// --model set it, not the variable that happens to
+				// hold the same id.
+				continue
+			}
+			if res.ModelVars == nil {
+				res.ModelVars = map[string][]string{}
+			}
+			res.ModelVars[m] = names
 			continue
 		}
 		res.Models[i] = Redact(m, secrets)
@@ -206,31 +211,55 @@ func cleanText(s string) string {
 	return s[:cut] + "…"
 }
 
-// modelVars maps the values of the model variables (environment, then the
-// env block of ~/.claude/settings.json, which claude applies over it) to
-// their names.
-func modelVars(environ []string, settingsEnv map[string]string) map[string]string {
+// modelVars maps the values of the model id variables (modelIDVar; from
+// the environment, then the env block of ~/.claude/settings.json, which
+// claude applies over it) to their names, most specific first
+// (modelVarRank).
+func modelVars(environ []string, settingsEnv map[string]string) map[string][]string {
 	vals := map[string]string{}
 	for _, kv := range environ {
 		k, v, _ := strings.Cut(kv, "=")
-		if slices.Contains(modelVarNames, k) && v != "" {
+		if modelIDVar(k) && v != "" {
 			vals[k] = v
 		}
 	}
-	for _, k := range modelVarNames {
-		if v := settingsEnv[k]; v != "" {
+	for k, v := range settingsEnv {
+		if modelIDVar(k) && v != "" {
 			vals[k] = v
 		}
 	}
-	out := map[string]string{}
-	for _, k := range modelVarNames {
-		if v, ok := vals[k]; ok {
-			if _, taken := out[v]; !taken {
-				out[v] = k
-			}
+	names := make([]string, 0, len(vals))
+	for k := range vals {
+		names = append(names, k)
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		if ra, rb := modelVarRank(a), modelVarRank(b); ra != rb {
+			return ra - rb
 		}
+		return strings.Compare(a, b)
+	})
+	out := map[string][]string{}
+	for _, k := range names {
+		v := cleanText(vals[k])
+		out[v] = append(out[v], k)
 	}
 	return out
+}
+
+// modelVarRank orders model variables from the most specific mapping
+// (ANTHROPIC_DEFAULT_<ALIAS>_MODEL) to the catch-all ANTHROPIC_MODEL.
+func modelVarRank(k string) int {
+	switch k {
+	case "ANTHROPIC_SMALL_FAST_MODEL":
+		return 1
+	case "ANTHROPIC_CUSTOM_MODEL_OPTION":
+		return 2
+	case "ANTHROPIC_DEFAULT_MODEL":
+		return 3
+	case "ANTHROPIC_MODEL":
+		return 4
+	}
+	return 0
 }
 
 // checkSchemaProbe is check probe.schema.
@@ -250,13 +279,14 @@ func checkSchemaProbe(ctx context.Context, r *runner) Check {
 // Hints of check probe.schema.
 const (
 	schemaHintPassthrough = "the flow planner and reviewer call claude -p --json-schema; the gateway must pass the tool schema through (structured output), or flows cannot plan or review"
-	schemaHintNoCost      = "gateway reports no cost: USD budgets use estimates; prefer token budgets"
+	schemaHintNoCost      = "gateway reports no cost: a flow's USD budget is not enforced (flow show says 'USD budget not enforced'); use --budget-tokens / [flow] budget_tokens"
 )
 
 // schemaProbeCheck turns a probe result into the check. fromFlow: the model
-// came from [flow] model (else it is SchemaProbeDefaultModel); gateway:
-// claude talks to a gateway (usesGateway).
+// came from [flow] model (else the probe sent no --model); gateway: claude
+// talks to a gateway (usesGateway).
 func schemaProbeCheck(res SchemaProbeResult, fromFlow, gateway bool) Check {
+	requested := orDefault(res.Requested, requestedDefault)
 	if !res.OK {
 		detail := strings.TrimSpace(strings.ReplaceAll(res.Detail, claudeModelAdvice, ""))
 		hint := probeHints[res.ErrorClass]
@@ -264,26 +294,31 @@ func schemaProbeCheck(res SchemaProbeResult, fromFlow, gateway bool) Check {
 		case ProbeModel:
 			hint = schemaModelHint(res.Requested, fromFlow, gateway)
 		case ProbeUnknown:
-			hint = fmt.Sprintf("run it by hand:\n  claude -p --output-format json --json-schema '%s' --model %s -- %q < /dev/null",
-				SchemaProbeSchema, res.Requested, SchemaProbePrompt)
+			model := ""
+			if res.Requested != "" {
+				model = " --model " + res.Requested
+			}
+			hint = fmt.Sprintf("run it by hand:\n  claude -p --output-format json --json-schema '%s'%s -- %q < /dev/null",
+				SchemaProbeSchema, model, SchemaProbePrompt)
 		}
 		return fail(res.ErrorClass+": "+orDefault(detail, "no details"), hint)
 	}
 	if !res.Structured {
-		detail := fmt.Sprintf("no structured_output in the result (requested %s)", res.Requested)
+		detail := fmt.Sprintf("no structured_output in the result (requested %s)", requested)
 		if res.Subtype != "" {
 			detail += "; claude: " + res.Subtype
 		}
 		return fail(detail, schemaHintPassthrough)
 	}
-	detail := fmt.Sprintf("structured output OK; requested %s, served %s", res.Requested, shownModels(res.Models))
+	served := shownModels(res.Models, res.ModelVars)
+	detail := fmt.Sprintf("structured output OK; requested %s, served %s", requested, served)
 	var hints []string
 	if !res.CostReported {
 		hints = append(hints, schemaHintNoCost)
 	}
-	if remapped(res.Requested, res.Models) {
+	if remapped(res.Requested, res.Models, res.ModelVars) {
 		hints = append(hints, fmt.Sprintf("the gateway serves %s for %s; set [flow] model to a model id it serves if that is not intended",
-			shownModels(res.Models), res.Requested))
+			served, res.Requested))
 	}
 	if len(hints) > 0 {
 		return warn(detail, strings.Join(hints, "\n"))
@@ -292,44 +327,58 @@ func schemaProbeCheck(res SchemaProbeResult, fromFlow, gateway bool) Check {
 }
 
 // remapped reports whether the requested model is a claude alias that none
-// of the served models carries (case-insensitive). A model shown as the
-// alias's own variable ($ANTHROPIC_DEFAULT_<ALIAS>_MODEL) is a mapping the
-// user configured, not a surprise. No served model listed: unknown, false.
-func remapped(requested string, models []string) bool {
+// of the served models carries (case-insensitive). A model that is the
+// value of the alias's own variable (ANTHROPIC_DEFAULT_<ALIAS>_MODEL) is a
+// mapping the user configured, not a surprise. No --model (claude's
+// default) or no served model listed: nothing to compare, false.
+func remapped(requested string, models []string, vars map[string][]string) bool {
 	alias := strings.ToLower(requested)
 	if !slices.Contains(modelAliases, alias) || len(models) == 0 {
 		return false
 	}
-	own := "$ANTHROPIC_DEFAULT_" + strings.ToUpper(alias) + "_MODEL"
+	own := "ANTHROPIC_DEFAULT_" + strings.ToUpper(alias) + "_MODEL"
 	for _, m := range models {
-		if m == own || strings.Contains(strings.ToLower(m), alias) {
+		if slices.Contains(vars[m], own) || strings.Contains(strings.ToLower(m), alias) {
 			return false
 		}
 	}
 	return true
 }
 
-// shownModels lists at most maxShownModels models ("unknown" for none).
-func shownModels(models []string) string {
-	switch {
-	case len(models) == 0:
+// shownModels lists at most maxShownModels models ("unknown" for none),
+// each followed by the most specific variable it is the value of, e.g.
+// "glm-5.3 ($ANTHROPIC_MODEL)".
+func shownModels(models []string, vars map[string][]string) string {
+	if len(models) == 0 {
 		return "unknown"
-	case len(models) > maxShownModels:
-		return fmt.Sprintf("%s (+%d more)", strings.Join(models[:maxShownModels], ", "), len(models)-maxShownModels)
 	}
-	return strings.Join(models, ", ")
+	shown := make([]string, 0, min(len(models), maxShownModels))
+	for _, m := range models[:min(len(models), maxShownModels)] {
+		if names := vars[m]; len(names) > 0 {
+			m += " ($" + names[0] + ")"
+		}
+		shown = append(shown, m)
+	}
+	s := strings.Join(shown, ", ")
+	if len(models) > maxShownModels {
+		s += fmt.Sprintf(" (+%d more)", len(models)-maxShownModels)
+	}
+	return s
 }
 
 // schemaModelHint is the hint for a probe model the API does not know.
 func schemaModelHint(model string, fromFlow, gateway bool) string {
-	var hint string
 	if fromFlow {
-		hint = fmt.Sprintf("[flow] model %q is unknown to the API: fix [flow] model in the adhoc config.toml", model)
-	} else {
-		hint = fmt.Sprintf("the probe asks for %q because [flow] model is empty: set [flow] model in the adhoc config.toml to a model the API serves", model)
+		hint := fmt.Sprintf("[flow] model %q is unknown to the API: set [flow] model in the adhoc config.toml to a model id it serves (e.g. \"glm-5.3\")", model)
+		if gateway {
+			hint += aliasModelAdvice(model)
+		}
+		return hint
 	}
+	hint := "claude's default model was rejected (with [flow] model empty, flows send no --model either): " +
+		"set [flow] model in the adhoc config.toml to a model id the API serves (e.g. \"glm-5.3\")"
 	if gateway {
-		hint += ", or set ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL to names your gateway serves"
+		hint += gatewayModelAdvice
 	}
 	return hint
 }

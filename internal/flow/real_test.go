@@ -56,7 +56,7 @@ func TestRealClaudeSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	e := &Engine{Store: st, Claude: claudeBin, MaxPar: 2, Dir: filepath.Join(root, "data")}
+	e := &Engine{Store: st, Claude: claudeBin, MaxWorkers: 2, Dir: filepath.Join(root, "data")}
 	f := &store.Flow{ID: "real1", Goal: "Create a file hello.sh that defines a bash function hello which prints exactly: hello. " +
 		"Keep it to one small task; do not touch other files.", Cwd: repo, OptionsJSON: Options{Model: model}.JSON()}
 	if err := st.CreateFlow(context.Background(), f); err != nil {

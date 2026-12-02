@@ -54,6 +54,27 @@ func TestDoctorKeysAndTheme(t *testing.T) {
 	}
 	expect(t, run(t, f.env(), false), "config", LevelOK, "config.toml")
 
+	// An old setting name that still works (flow.max_par): doctor warns
+	// with a rename hint; ConfigProblems (the launcher) leaves it out.
+	old := f.env()
+	old.Config.Deprecated = []string{"flow.max_par is the old name of flow.max_workers (still read); rename it"}
+	got = run(t, old, false)
+	expect(t, got, "config", LevelWarn, "flow.max_par is the old name")
+	if c := got["config"]; !strings.Contains(c.Hint, "rename") {
+		t.Errorf("deprecated-only hint: %s", describe(c))
+	}
+	if ps := ConfigProblems(old.Config, nil); len(ps) != 0 {
+		t.Errorf("ConfigProblems reports a deprecated name: %q", ps)
+	}
+	// With a real warning too: the hint does not claim the old name falls
+	// back to the default, and still asks for the rename.
+	old.Config.Warnings = []string{"flow.max_par = 8 and flow.max_workers = 2 are both set (max_par is the old name); using max_workers"}
+	c := run(t, old, false)["config"]
+	if c.Status != LevelWarn || !strings.Contains(c.Hint, "the newer setting") || !strings.Contains(c.Hint, "rename the old names") {
+		t.Errorf("warning plus deprecated hint: %s", describe(c))
+	}
+	old.Config.Warnings = nil
+
 	// Only a shadowing key: still a warning, with the trade-off explained.
 	env.Config.Keys = map[string]string{"palette": "M-p"}
 	env.Config.Warnings = nil

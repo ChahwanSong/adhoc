@@ -12,7 +12,8 @@ var secretNameParts = []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "
 
 // SecretValues returns the values doctor must never print: those of
 // variables whose name says credential (…_KEY, …_TOKEN, …SECRET…, …AUTH…),
-// of every ANTHROPIC_* variable and of the proxy variables (a proxy URL may
+// of every ANTHROPIC_* variable but the model settings (modelVar: a model
+// id such as glm-5.3 is shown) and of the proxy variables (a proxy URL may
 // carry user:password), from environ (KEY=VALUE) and from the env block of
 // settings.json (settingsEnv). Values shorter than 4 bytes are left out:
 // masking them would mangle ordinary text.
@@ -42,15 +43,43 @@ func SecretValues(environ []string, settingsEnv map[string]string) []string {
 
 func secretVar(k string) bool {
 	u := strings.ToUpper(k)
-	if strings.HasPrefix(u, "ANTHROPIC_") || strings.HasSuffix(u, "_PROXY") {
-		return true
-	}
 	for _, part := range secretNameParts {
 		if strings.Contains(u, part) {
 			return true
 		}
 	}
+	if modelVar(u) {
+		// A model id or its label (glm-5.3, "Corp GLM"): doctor shows it.
+		return false
+	}
+	return strings.HasPrefix(u, "ANTHROPIC_") || strings.HasSuffix(u, "_PROXY")
+}
+
+// modelVar reports whether k (upper case) is one of Claude Code's model
+// settings: an id (modelIDVar) or the label of one
+// (ANTHROPIC_DEFAULT_*_MODEL_NAME, …_MODEL_DESCRIPTION,
+// ANTHROPIC_CUSTOM_MODEL_OPTION_*). Names that also say credential are
+// excluded by secretVar first.
+func modelVar(k string) bool {
+	if modelIDVar(k) || strings.HasPrefix(k, "ANTHROPIC_CUSTOM_MODEL_OPTION") {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(k, "ANTHROPIC_DEFAULT_"); ok {
+		return strings.HasSuffix(rest, "_MODEL_NAME") || strings.HasSuffix(rest, "_MODEL_DESCRIPTION")
+	}
 	return false
+}
+
+// modelIDVar reports whether k holds a model id claude sends to the API:
+// ANTHROPIC_MODEL, ANTHROPIC_DEFAULT_MODEL, ANTHROPIC_SMALL_FAST_MODEL,
+// ANTHROPIC_CUSTOM_MODEL_OPTION and ANTHROPIC_DEFAULT_<ALIAS>_MODEL.
+func modelIDVar(k string) bool {
+	switch k {
+	case "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_CUSTOM_MODEL_OPTION":
+		return true
+	}
+	rest, ok := strings.CutPrefix(k, "ANTHROPIC_DEFAULT_")
+	return ok && len(rest) > len("_MODEL") && strings.HasSuffix(rest, "_MODEL")
 }
 
 // Patterns of credentials that may appear in claude's or a gateway's error

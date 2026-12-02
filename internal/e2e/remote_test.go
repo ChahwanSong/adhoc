@@ -459,9 +459,11 @@ vendor = "arista"
 		t.Errorf("hosts cache: %v %v", fi, err)
 	}
 
-	// The sidebar: tab line with counts while on Sessions.
+	// The sidebar: tab line with counts while on Sessions; Flows is in it
+	// with no flows yet (v0.10.4: Tab must reach it), without a "0".
 	h.WaitSidebar("the tab line", 10*time.Second, func(sb string) bool {
-		return strings.Contains(sb, "Sessions 0") && strings.Contains(sb, "Hosts 2/4")
+		return strings.Contains(sb, "Sessions 0") && strings.Contains(sb, "Hosts 2/4") && strings.Contains(sb, "Flows") &&
+			!strings.Contains(sb, "Flows 0")
 	})
 	h.Keys("M-h")
 	sb := h.WaitSidebar("the Hosts tab", 10*time.Second, func(sb string) bool {

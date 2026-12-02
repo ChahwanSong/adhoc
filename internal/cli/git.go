@@ -13,6 +13,7 @@ import (
 	"github.com/ChahwanSong/adhoc/internal/gitx"
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
+	"github.com/ChahwanSong/adhoc/internal/selfupdate"
 	"github.com/ChahwanSong/adhoc/internal/tmux"
 	"github.com/ChahwanSong/adhoc/internal/ui/gitview"
 )
@@ -99,7 +100,7 @@ func (a *app) cmdGit(args []string) error {
 	if *popup || (terminal && !*plain && (verb != "commit" || *msg == "")) {
 		return a.gitPopup(p, verb, ref, *remote)
 	}
-	v, err := gitSession(p, ref)
+	v, _, err := gitSession(p, ref)
 	if err != nil {
 		return err
 	}
@@ -138,22 +139,44 @@ func (a *app) verbNotSession(verb string) error {
 }
 
 // gitSession resolves ref ("" = the shown session) through the daemon.
-func gitSession(p paths.Paths, ref string) (rpc.SessionView, error) {
+// gitSession returns session ref ("" = the shown one) and the daemon's
+// version.
+func gitSession(p paths.Paths, ref string) (rpc.SessionView, string, error) {
 	var snap rpc.Snapshot
 	if err := callAt(p, rpc.MethodStateGet, nil, &snap); err != nil {
-		return rpc.SessionView{}, err
+		return rpc.SessionView{}, "", err
 	}
 	if ref == "" {
 		if snap.Shown == "" {
-			return rpc.SessionView{}, errors.New("no session is shown")
+			return rpc.SessionView{}, snap.Version, errors.New("no session is shown")
 		}
 		ref = snap.Shown
 	}
 	v, ok := findSession(snap, ref)
 	if !ok {
-		return rpc.SessionView{}, fmt.Errorf("no session %q", ref)
+		return rpc.SessionView{}, snap.Version, fmt.Errorf("no session %q", ref)
 	}
-	return v, nil
+	return v, snap.Version, nil
+}
+
+// sessionViewModelSince is the first daemon version whose SessionView
+// carries Model.
+const sessionViewModelSince = "v0.10.4"
+
+// sessionModel is the --model session v runs with. A daemon older than
+// sessionViewModelSince (still running after a self-update, until
+// restart-daemon) sends no model, so its profile's model stands in, as
+// before. A release that cannot be told (a dev build) is taken as new.
+func sessionModel(v rpc.SessionView, daemonVersion string, cfg config.Config) string {
+	if v.Model != "" {
+		return v.Model
+	}
+	if dv, err := selfupdate.ParseVersion(daemonVersion); err == nil && !dv.Dev {
+		if since, _ := selfupdate.ParseVersion(sessionViewModelSince); dv.Compare(since) < 0 {
+			return cfg.Profile(v.Profile).Model
+		}
+	}
+	return ""
 }
 
 // gitPopup opens the git view for session ref.
@@ -180,7 +203,7 @@ func (a *app) gitViewOptions(p paths.Paths, cfg config.Config, verb, ref, remote
 	if ref == "" && a.getenv("TMUX") != "" {
 		ref = focusedSession(p.Socket)
 	}
-	v, err := gitSession(p, ref)
+	v, daemonVersion, err := gitSession(p, ref)
 	if err != nil {
 		o.Err = err
 		return o
@@ -189,9 +212,10 @@ func (a *app) gitViewOptions(p paths.Paths, cfg config.Config, verb, ref, remote
 	o.RemoteFor = gitRemoteFor(cfg.Git)
 	o.Refresh = func(cwd, repo string) { gitRefresh(p, cwd, repo) }
 	o.LookTools()
-	// The suggestion runs claude like a session would: the allowlisted
-	// environment and the session profile's model.
-	o.Suggest = gitview.ClaudeSuggester(p.ClaudeBinary(cfg.Claude.Binary), cfg.Profile(v.Profile).Model,
+	// The suggestion runs claude like the session does: the allowlisted
+	// environment and the session's model (recorded when it was created,
+	// like its relaunches use; "" = claude's default, no --model).
+	o.Suggest = gitview.ClaudeSuggester(p.ClaudeBinary(cfg.Claude.Binary), sessionModel(v, daemonVersion, cfg),
 		envx.Build(a.environ(), cfg.Env.Passthrough))
 	return o
 }

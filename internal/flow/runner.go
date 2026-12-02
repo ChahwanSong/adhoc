@@ -79,8 +79,12 @@ const (
 
 // Options are a flow's settings (flows.options_json).
 type Options struct {
-	// MaxPar caps the flow's concurrent workers (0 = Engine.MaxPar).
-	MaxPar int `json:"maxPar,omitempty"`
+	// MaxWorkers caps the claude processes the flow runs at once:
+	// planner, task workers, reviewers, resolver and reporter (0 =
+	// Engine.MaxWorkers). Its JSON name is still "maxPar" (the option was
+	// called max-par before v0.10.4), so the journals of older flows keep
+	// their value.
+	MaxWorkers int `json:"maxPar,omitempty"`
 	// InPlace runs write tasks one at a time in the base checkout instead
 	// of in per-task worktrees.
 	InPlace bool `json:"inPlace,omitempty"`
@@ -239,16 +243,16 @@ func DecodeOutcome(s string) (Outcome, error) {
 // Engine runs flows. Store holds the journal; Claude is the claude binary
 // ("claude" when empty); Roles are the per-role permission profiles
 // (config [roles.<role>]; a missing role uses config.DefaultRoles());
-// MaxPar caps the workers of one flow (config flow.max_par when the
+// MaxWorkers caps the workers of one flow (config flow.max_workers when the
 // flow's options do not say); Now stamps updates and the journal.
 //
 // The remaining fields are optional.
 type Engine struct {
-	Store  *store.Store
-	Claude string
-	Roles  map[string]config.Role
-	MaxPar int
-	Now    func() time.Time
+	Store      *store.Store
+	Claude     string
+	Roles      map[string]config.Role
+	MaxWorkers int
+	Now        func() time.Time
 
 	// Model is the default --model when the flow's options name none.
 	Model string
@@ -474,23 +478,23 @@ func (e *Engine) Run(ctx context.Context, flowID string, events chan<- Update) e
 	if opts.Verify == "" {
 		opts.Verify = e.Verify
 	}
-	maxPar := opts.MaxPar
-	if maxPar <= 0 {
-		maxPar = e.MaxPar
+	maxWorkers := opts.MaxWorkers
+	if maxWorkers <= 0 {
+		maxWorkers = e.MaxWorkers
 	}
-	if maxPar <= 0 {
-		maxPar = config.DefaultFlowMaxPar
+	if maxWorkers <= 0 {
+		maxWorkers = config.DefaultFlowMaxWorkers
 	}
 	r := &run{
-		e:      e,
-		flow:   f,
-		opts:   opts,
-		events: events,
-		parent: ctx,
-		local:  newChanSlots(maxPar),
-		maxPar: maxPar,
-		tasks:  map[string]*store.FlowTask{},
-		spend:  DecodeSpend(f.SpendJSON),
+		e:          e,
+		flow:       f,
+		opts:       opts,
+		events:     events,
+		parent:     ctx,
+		local:      newChanSlots(maxWorkers),
+		maxWorkers: maxWorkers,
+		tasks:      map[string]*store.FlowTask{},
+		spend:      DecodeSpend(f.SpendJSON),
 	}
 	if e.Dir != "" {
 		// A resumed flow appends to the logs of its earlier runs.
@@ -506,7 +510,7 @@ type run struct {
 	opts   Options
 	events chan<- Update
 	parent context.Context // for updates after a fatal error cancelled the run
-	local  slotter         // per-flow MaxPar
+	local  slotter         // per-flow MaxWorkers
 
 	mu    sync.Mutex // guards flow, tasks, fatal, logSeq
 	tasks map[string]*store.FlowTask
@@ -522,13 +526,13 @@ type run struct {
 	spend Spend
 	live  Usage
 	// reserved is the sum of the --max-budget-usd caps of the inflight
-	// claude calls under a USD budget (reserveBudget); maxPar is the
+	// claude calls under a USD budget (reserveBudget); maxWorkers is the
 	// flow's worker slots. freed (nil = nobody waits) is closed when a
 	// reservation is released, for the calls waiting for one.
-	reserved float64
-	inflight int
-	maxPar   int
-	freed    chan struct{}
+	reserved   float64
+	inflight   int
+	maxWorkers int
+	freed      chan struct{}
 	// budget is why the flow's budget stopped it ("" = it did not).
 	// workers is the context of task workers and reviewers, which
 	// stopWork cancels when the budget is reached under BudgetHard.
@@ -1121,7 +1125,7 @@ func (c chanSlots) acquire(ctx context.Context) (func(), error) {
 // only when more slots are free than live waiters are queued ahead of it
 // (the oldest one just tries). Without the queue the runner that frees a slot
 // would nearly always take it again (its next task asks at once while
-// the other runners sleep between polls), so a flow whose max-par
+// the other runners sleep between polls), so a flow whose max workers
 // reaches the global cap would keep every other flow waiting until it
 // ran out of tasks. A waiter's file is unlocked once its process is
 // gone, and the next waiter that sees it removes it.

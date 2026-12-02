@@ -53,7 +53,7 @@ func (f *fake) seen(t *testing.T) []seenEntry {
 // fails on index.lock and its own git commands never fail either.
 func TestReadTaskGitStatusBesideMerges(t *testing.T) {
 	h := newHarness(t)
-	h.engine.MaxPar = 8
+	h.engine.MaxWorkers = 8
 	tasks := []Task{ptask("w0", "implementer", KindWrite, "FAKE work write w0.txt w0", nil, "w0.txt")}
 	for i := 1; i <= 6; i++ {
 		id := fmt.Sprintf("w%d", i)
@@ -62,7 +62,7 @@ func TestReadTaskGitStatusBesideMerges(t *testing.T) {
 	}
 	tasks = append(tasks, ptask("r", "tester", KindRead, "FAKE work status-loop 1500", []string{"w0"}))
 	h.fake.setPlan(t, 0, Plan{Tasks: tasks})
-	h.newFlow("gs", Options{MaxPar: 8})
+	h.newFlow("gs", Options{MaxWorkers: 8})
 	if err, _ := h.run(context.Background(), "gs"); err != nil {
 		t.Fatal(err)
 	}
@@ -100,14 +100,14 @@ func TestReadTaskGitStatusBesideMerges(t *testing.T) {
 // at the same path.
 func TestPromotedReadSnapshotKept(t *testing.T) {
 	h := newHarness(t)
-	h.engine.MaxPar = 4
+	h.engine.MaxWorkers = 4
 	h.fake.setPlan(t, 0, Plan{Tasks: []Task{
 		ptask("w", "implementer", KindWrite, "FAKE work write w.txt w", nil, "w.txt"),
 		ptask("slow", "implementer", KindWrite, "FAKE work sleep 1500\nFAKE work write s.txt s", nil, "s.txt"),
 		ptask("r", "explorer", KindRead, "FAKE work say looked", []string{"w"}),
 		ptask("u", "explorer", KindRead, "FAKE work say looked", []string{"w"}),
 	}})
-	h.newFlow("pr", Options{MaxPar: 4})
+	h.newFlow("pr", Options{MaxWorkers: 4})
 	ran := make(chan error, 1)
 	go func() {
 		err, _ := h.run(context.Background(), "pr")
@@ -290,7 +290,7 @@ func TestUSDBudgetHardStopsRunningWorkers(t *testing.T) {
 		tasks = append(tasks, ptask(id, "explorer", KindRead, "FAKE work assistant-tokens 10000\nFAKE work tick 50\nFAKE work cost 3", nil))
 	}
 	h.fake.setPlan(t, 0, Plan{Tasks: tasks})
-	h.newFlow("hard", Options{MaxPar: 3, BudgetUSD: 1, BudgetHard: true})
+	h.newFlow("hard", Options{MaxWorkers: 3, BudgetUSD: 1, BudgetHard: true})
 	start := time.Now()
 	if err, _ := h.run(context.Background(), "hard"); err != nil {
 		t.Fatal(err)
@@ -322,7 +322,7 @@ func TestUSDBudgetParallelWorkersReserve(t *testing.T) {
 		tasks = append(tasks, ptask(id, "explorer", KindRead, "FAKE work sleep 300\nFAKE work cost 0.9", nil))
 	}
 	h.fake.setPlan(t, 0, Plan{Tasks: tasks})
-	h.newFlow("par", Options{MaxPar: 4, BudgetUSD: 1})
+	h.newFlow("par", Options{MaxWorkers: 4, BudgetUSD: 1})
 	if err, _ := h.run(context.Background(), "par"); err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestUSDBudgetShareContinues(t *testing.T) {
 		ptask("c", "explorer", KindRead, "FAKE work sleep 1500\nFAKE work say c", nil),
 		ptask("d", "explorer", KindRead, "FAKE work sleep 1500\nFAKE work say d", nil),
 	}})
-	h.newFlow("share", Options{MaxPar: 4, BudgetUSD: 1})
+	h.newFlow("share", Options{MaxWorkers: 4, BudgetUSD: 1})
 	if err, _ := h.run(context.Background(), "share"); err != nil {
 		t.Fatal(err)
 	}

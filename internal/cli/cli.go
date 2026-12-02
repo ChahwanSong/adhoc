@@ -352,7 +352,7 @@ Usage:
   adhoc ssh [--close] <host>          open (or show) the host's SSH window in
                                       the slot, or close it; q at its
                                       reconnect prompt closes it too
-  adhoc flow new "<goal>" [--cwd D] [--max-par N] [--in-place]
+  adhoc flow new "<goal>" [--cwd D] [--max-workers N] [--in-place]
                  [--allow-remote] [--yolo] [--model M] [--report]
                  [--verify CMD] [--budget-usd X] [--budget-tokens N]
                  [--budget-hard] [--allow-claude-config]

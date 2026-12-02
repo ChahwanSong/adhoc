@@ -142,6 +142,7 @@ func flowViewsEqual(a, b []rpc.FlowView) bool {
 			x.Error == y.Error && x.Done == y.Done && x.Total == y.Total && x.Running == y.Running &&
 			x.Created.Equal(y.Created) && x.Updated.Equal(y.Updated) &&
 			x.CostUSD == y.CostUSD && x.Tokens == y.Tokens && x.BudgetUSD == y.BudgetUSD && x.BudgetTokens == y.BudgetTokens &&
+			x.Unpriced == y.Unpriced &&
 			x.Stalls == y.Stalls && x.Timeouts == y.Timeouts &&
 			slices.EqualFunc(x.Tasks, y.Tasks, func(s, t rpc.FlowTaskView) bool {
 				return s.ID == t.ID && s.Title == t.Title && s.Role == t.Role && s.Kind == t.Kind && s.State == t.State &&
@@ -250,6 +251,7 @@ func (d *Daemon) readFlowViews(ctx context.Context) ([]rpc.FlowView, error) {
 		opts, _ := flow.ParseOptions(f.OptionsJSON)
 		s := flow.DecodeSpend(f.SpendJSON)
 		v.CostUSD, v.Tokens, v.BudgetUSD, v.BudgetTokens = s.CostUSD, s.Tokens(), opts.BudgetUSD, opts.BudgetTokens
+		v.Unpriced = s.Unpriced()
 		v.Stalls, v.Timeouts = s.Stalls, s.Timeouts
 		for i, t := range tasks {
 			if i == maxFlowViewTasks {
@@ -356,7 +358,7 @@ func flowNoteBody(v rpc.FlowView) string {
 // flowSpendText is what flow v spent against its budget.
 func flowSpendText(v rpc.FlowView) string {
 	o := flow.Options{BudgetUSD: v.BudgetUSD, BudgetTokens: v.BudgetTokens}
-	return flow.SpendText(o, flow.Spend{CostUSD: v.CostUSD, Usage: flow.Usage{Input: v.Tokens}})
+	return flow.SpendText(o, flow.ViewSpend(v.CostUSD, v.Tokens, v.Unpriced))
 }
 
 // liveFlowNoteBody is the body of a notification for a flow state its

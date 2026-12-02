@@ -1022,6 +1022,7 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 			Branch:      s.rec.Branch,
 			Kind:        s.rec.Kind,
 			PanePID:     d.livePanePID(s),
+			Model:       s.rec.Model,
 		})
 		if d.usage != nil {
 			views[len(views)-1].Usage = d.usage.sessionView(s.rec.ID)

@@ -86,6 +86,16 @@ type LiveEvent struct {
 // Tokens is every token the flow's calls used.
 func (s Spend) Tokens() int64 { return s.Usage.Tokens() }
 
+// Unpriced reports whether the flow's calls ran but none reported a cost:
+// a gateway without prices for its models (e.g. glm-5.3). A USD budget
+// then never fills (estimateUSD has no price to go by); only a token
+// budget stops the flow.
+func (s Spend) Unpriced() bool { return s.PricedTokens == 0 && s.UnpricedCalls > 0 }
+
+// UnpricedNote is SpendText's remark on a USD budget a flow cannot reach
+// (Spend.Unpriced).
+const UnpricedNote = "no cost reported: USD budget not enforced, use a token budget"
+
 // DecodeSpend parses flows.spend_json ("" or invalid = zero Spend).
 func DecodeSpend(text string) Spend {
 	var s Spend
@@ -131,11 +141,24 @@ func SpendText(o Options, s Spend) string {
 	if s.EstimatedUSD > 0 {
 		cost += " (" + FormatUSD(s.EstimatedUSD) + " estimated)"
 	}
+	if o.BudgetUSD > 0 && s.Unpriced() {
+		cost += " (" + UnpricedNote + ")"
+	}
 	tokens := FormatTokens(s.Tokens())
 	if o.BudgetTokens > 0 {
 		tokens += " of " + FormatTokens(o.BudgetTokens)
 	}
 	return cost + ", " + tokens + " tokens"
+}
+
+// ViewSpend rebuilds, for SpendText, the Spend a flow view summarizes:
+// its cost, its tokens and whether no call reported a cost.
+func ViewSpend(costUSD float64, tokens int64, unpriced bool) Spend {
+	s := Spend{CostUSD: costUSD, Usage: Usage{Input: tokens}}
+	if unpriced {
+		s.UnpricedCalls = 1
+	}
+	return s
 }
 
 // FormatUSD formats a cost: "$1.25", "$0.0412".
@@ -366,7 +389,7 @@ func (r *run) budgetShares() int {
 			n++
 		}
 	}
-	return max(min(r.maxPar, max(n, r.inflight+1))-r.inflight, 1)
+	return max(min(r.maxWorkers, max(n, r.inflight+1))-r.inflight, 1)
 }
 
 // release returns what grant g reserved of the flow's USD budget (r.mu

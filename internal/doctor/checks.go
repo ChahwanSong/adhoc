@@ -667,14 +667,23 @@ var sessionMarkers = []string{"CLAUDECODE", "CLAUDE_PID", "CLAUDE_JOB_DIR", "CLA
 
 func checkLeak(_ context.Context, r *runner) Check {
 	var markers, dropped []string
-	for _, kv := range r.env.Environ() {
+	environ := r.env.Environ()
+	settingsEnv := r.settingsEnv()
+	for _, kv := range environ {
 		k, _, _ := strings.Cut(kv, "=")
 		switch {
 		case slices.Contains(sessionMarkers, k):
 			markers = append(markers, k)
 		case k == plugin.EnvPluginDirs:
 			// set by adhoc itself inside its panes
-		case strings.HasPrefix(k, "CLAUDE_CODE_") && !envx.Allowed(k, r.env.Config.Env.Passthrough):
+		case envx.Allowed(k, r.env.Config.Env.Passthrough):
+		case strings.HasPrefix(k, "CLAUDE_CODE_"),
+			slices.Contains(envx.ProviderCredentialNames, k) && providerOn(k, environ, settingsEnv):
+			// Claude Code's gateway and model settings pass (envx.ClaudeConfigNames);
+			// these are its identity variables, its OAuth token, other
+			// CLAUDE_CODE_* switches and the credentials of a provider
+			// (Bedrock, Vertex) that is switched on. Cloud keys in the
+			// shell for other tools (S3 and the like) are no concern.
 			dropped = append(dropped, k)
 		}
 	}
@@ -691,9 +700,44 @@ func checkLeak(_ context.Context, r *runner) Check {
 		return warn("running inside a Claude Code session ("+strings.Join(markers, ", ")+")",
 			"launch adhoc from a plain shell (adhoc strips these from sessions, but the launcher inherits them)")
 	case len(dropped) > 0:
-		return warn(droppedNote, "put them in the \"env\" block of ~/.claude/settings.json, or list them in [env] passthrough of the adhoc config")
+		hint := "put them in the \"env\" block of ~/.claude/settings.json, or list them in [env] passthrough of the adhoc config"
+		if slices.ContainsFunc(dropped, func(k string) bool { return slices.Contains(envx.ProviderCredentialNames, k) }) {
+			hint += " (the AWS_*/GOOGLE_* credentials are listed because Bedrock/Vertex is switched on; claude needs them only for that)"
+		}
+		return warn(droppedNote, hint)
 	}
 	return pass("no Claude Code variables in the environment")
+}
+
+// providerSwitches names the Claude Code switches under which a provider
+// credential (envx.ProviderCredentialNames) is used.
+func providerSwitches(credential string) []string {
+	if strings.HasPrefix(credential, "AWS_") {
+		return []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_ANTHROPIC_AWS"}
+	}
+	return []string{"CLAUDE_CODE_USE_VERTEX"}
+}
+
+// providerOn reports whether a provider that reads credential is switched
+// on, in the environment or in the env block of ~/.claude/settings.json
+// (which claude applies over it; any value but empty, 0 or false).
+func providerOn(credential string, environ []string, settingsEnv map[string]string) bool {
+	for _, name := range providerSwitches(credential) {
+		v, ok := settingsEnv[name]
+		if !ok {
+			for _, kv := range environ {
+				if k, val, _ := strings.Cut(kv, "="); k == name {
+					v = val
+				}
+			}
+		}
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "", "0", "false", "no", "off":
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func checkProbe(ctx context.Context, r *runner) Check {
@@ -760,16 +804,35 @@ func usesGateway(environ []string, settingsEnv map[string]string) bool {
 // the model came from: the adhoc profile, or claude's default (which a
 // gateway may not serve).
 func modelHint(profile, model string, gateway bool) string {
-	var hint string
 	if model != "" {
-		hint = fmt.Sprintf("profile %q sets model %q: fix [profiles.%s] model in the adhoc config.toml", profile, model, profile)
-	} else {
-		hint = fmt.Sprintf("claude's default model was rejected: set [profiles.%s] model in the adhoc config.toml (e.g. \"sonnet\")", profile)
+		hint := fmt.Sprintf("profile %q sets model %q: fix [profiles.%s] model in the adhoc config.toml", profile, model, profile)
+		if gateway {
+			hint += aliasModelAdvice(model)
+		}
+		return hint
 	}
+	hint := fmt.Sprintf("claude's default model was rejected: set [profiles.%s] model in the adhoc config.toml to a model id the API serves (e.g. \"glm-5.3\" behind a gateway, \"sonnet\" on Anthropic)", profile)
 	if gateway {
-		hint += ", or set ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL to names your gateway serves"
+		hint += gatewayModelAdvice
 	}
 	return hint
+}
+
+// gatewayModelAdvice ends a model hint behind a gateway: claude's own
+// default can be set once for every claude adhoc starts, and the haiku
+// alias needs a mapping too since Claude Code's background calls use it.
+const gatewayModelAdvice = ", or set ANTHROPIC_MODEL in the env block of ~/.claude/settings.json to a model your gateway serves " +
+	"(and ANTHROPIC_DEFAULT_HAIKU_MODEL, which Claude Code's background calls use)"
+
+// aliasModelAdvice ends the hint for a rejected configured model behind a
+// gateway: an alias (haiku, sonnet, opus) can be mapped to a gateway model
+// in the settings' env block; any other id has nothing to map, so it is
+// checked against the gateway's model list instead.
+func aliasModelAdvice(model string) string {
+	if slices.Contains(modelAliases, strings.ToLower(model)) {
+		return ", or map the alias in the env block of ~/.claude/settings.json (ANTHROPIC_DEFAULT_" + strings.ToUpper(model) + "_MODEL)"
+	}
+	return "; check the id against your gateway's model list (adhoc passes it to claude verbatim)"
 }
 
 // claudeModelAdvice is claude's own advice in a model error, which names a

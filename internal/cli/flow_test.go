@@ -56,7 +56,7 @@ func outcome(o flow.Outcome) string {
 func TestFlowNewStartsRunner(t *testing.T) {
 	ta := newTestApp(t)
 	work := t.TempDir()
-	if code := ta.exec("flow", "new", "README에 사용법을 추가해", "--cwd", work, "--max-par", "2", "--yolo", "--model", "haiku"); code != 0 {
+	if code := ta.exec("flow", "new", "README에 사용법을 추가해", "--cwd", work, "--max-workers", "2", "--yolo", "--model", "haiku"); code != 0 {
 		t.Fatalf("exit %d: %s", code, ta.errb)
 	}
 	st := ta.flowStore(t)
@@ -66,7 +66,7 @@ func TestFlowNewStartsRunner(t *testing.T) {
 	}
 	f := flows[0]
 	o, _ := flow.ParseOptions(f.OptionsJSON)
-	if f.Goal != "README에 사용법을 추가해" || f.Cwd != work || f.State != flow.FlowPending || o.MaxPar != 2 || !o.Yolo || o.Model != "haiku" {
+	if f.Goal != "README에 사용법을 추가해" || f.Cwd != work || f.State != flow.FlowPending || o.MaxWorkers != 2 || !o.Yolo || o.Model != "haiku" {
 		t.Errorf("flow = %+v options %+v", f, o)
 	}
 	if calls := ta.d.taken(); !slices.Equal(calls, []string{`flow.start {"id":"` + f.ID + `"}`}) {

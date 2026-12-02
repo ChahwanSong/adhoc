@@ -139,7 +139,7 @@ func TestReadyQueueSlotsInPlanOrder(t *testing.T) {
 		ptask("p3", "explorer", KindRead, "x", []string{"p1"}),
 		ptask("p4", "explorer", KindRead, "x", nil),
 	}})
-	h.newFlow("po", Options{MaxPar: 1})
+	h.newFlow("po", Options{MaxWorkers: 1})
 	if err, _ := h.run(context.Background(), "po"); err != nil {
 		t.Fatal(err)
 	}

@@ -664,7 +664,7 @@ func newHarness(t *testing.T) *harness {
 	h.store = st
 	h.repo = newGitRepo(t)
 	h.engine = &Engine{
-		Store: st, Claude: h.fake.claude, MaxPar: 4, GlobalSlots: 64,
+		Store: st, Claude: h.fake.claude, MaxWorkers: 4, GlobalSlots: 64,
 		Dir: t.TempDir(), KillGrace: 300 * time.Millisecond,
 		Backoff: func(n int) time.Duration {
 			h.backoff = append(h.backoff, n)

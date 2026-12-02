@@ -1,7 +1,7 @@
 package form
 
 // This file holds the flow engine's popup forms (plan v0.8 Task 4): the
-// new-flow form (`adhoc form flow-new`: goal, folder, max-par, in-place,
+// new-flow form (`adhoc form flow-new`: goal, folder, max workers, in-place,
 // model) and the action form (`adhoc form flow <verb> <id> [task]`),
 // which describes a journal operation, asks first when it should, runs
 // it and shows its result or error before closing.
@@ -19,21 +19,21 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// FlowNewDefaults pre-fill the new-flow form. MaxPar and Model are the
+// FlowNewDefaults pre-fill the new-flow form. MaxWorkers and Model are the
 // configured defaults, shown as placeholders (an empty field keeps them).
 type FlowNewDefaults struct {
-	Cwd    string
-	MaxPar int
-	Model  string
+	Cwd        string
+	MaxWorkers int
+	Model      string
 }
 
 // FlowNewParams are what the new-flow form submits.
 type FlowNewParams struct {
-	Goal    string
-	Cwd     string // absolute, existing
-	MaxPar  int    // 0 = the configured default
-	InPlace bool
-	Model   string // "" = the configured default
+	Goal       string
+	Cwd        string // absolute, existing
+	MaxWorkers int    // 0 = the configured default
+	InPlace    bool
+	Model      string // "" = the configured default
 }
 
 // RunFlowNew runs the new-flow form; create records and starts the flow
@@ -48,7 +48,7 @@ func RunFlowNew(d FlowNewDefaults, create func(FlowNewParams) (string, error)) e
 const (
 	flowFieldGoal = iota
 	flowFieldDir
-	flowFieldMaxPar
+	flowFieldMaxWorkers
 	flowFieldInPlace
 	flowFieldModel
 	flowFields
@@ -57,21 +57,32 @@ const (
 // flowDoneDelay is how long a form shows its success before closing.
 const flowDoneDelay = 1200 * time.Millisecond
 
+// flowLabelWidth is the new-flow form's label column: "› Max workers"
+// and a space.
+const flowLabelWidth = 14
+
+// Hints under the new-flow form while its Max workers or Model field has
+// the focus (the field names alone do not say what they mean).
+const (
+	flowMaxWorkersHint = "most claude processes this flow runs at once (planner, workers, reviewers, resolver, reporter); all flows together: CPUs/2"
+	flowModelHint      = "passed as is to claude --model, e.g. glm-5.3 (a gateway model) or sonnet; empty = the config default, else claude's own"
+)
+
 type flowNewModel struct {
-	st      styles
-	home    string
-	goal    textarea.Model
-	dir     textinput.Model
-	maxPar  textinput.Model
-	model   textinput.Model
-	inPlace bool
-	field   int
-	width   int
-	height  int
-	err     string
-	busy    bool
-	done    string
-	create  func(FlowNewParams) (string, error)
+	st         styles
+	home       string
+	goal       textarea.Model
+	dir        textinput.Model
+	maxWorkers textinput.Model
+	model      textinput.Model
+	inPlace    bool
+	field      int
+	width      int
+	height     int
+	err        string
+	busy       bool
+	done       string
+	create     func(FlowNewParams) (string, error)
 }
 
 type flowCreatedMsg struct {
@@ -103,11 +114,11 @@ func newFlowNew(d FlowNewDefaults, home string, create func(FlowNewParams) (stri
 	m.goal.SetHeight(4)
 	m.dir = st.input(tildePath(d.Cwd, home), "folder of the repository")
 	maxPH := "config default"
-	if d.MaxPar > 0 {
-		maxPH = strconv.Itoa(d.MaxPar) + " (config default)"
+	if d.MaxWorkers > 0 {
+		maxPH = strconv.Itoa(d.MaxWorkers) + " (config default)"
 	}
-	m.maxPar = st.input("", maxPH)
-	modelPH := "claude's default"
+	m.maxWorkers = st.input("", maxPH)
+	modelPH := "claude's default (ANTHROPIC_MODEL or settings)"
 	if d.Model != "" {
 		modelPH = d.Model + " (config default)"
 	}
@@ -119,10 +130,10 @@ func newFlowNew(d FlowNewDefaults, home string, create func(FlowNewParams) (stri
 
 func (m *flowNewModel) setSize(w, h int) {
 	m.width, m.height = w, h
-	inner := max(w-2-labelWidth, 10)
+	inner := max(w-2-flowLabelWidth, 10)
 	m.goal.SetWidth(inner)
 	m.goal.SetHeight(max(min(h-14, 6), 2))
-	for _, in := range []*textinput.Model{&m.dir, &m.maxPar, &m.model} {
+	for _, in := range []*textinput.Model{&m.dir, &m.maxWorkers, &m.model} {
 		in.SetWidth(inner)
 	}
 }
@@ -131,15 +142,15 @@ func (m *flowNewModel) focus(f int) tea.Cmd {
 	m.field = f
 	m.goal.Blur()
 	m.dir.Blur()
-	m.maxPar.Blur()
+	m.maxWorkers.Blur()
 	m.model.Blur()
 	switch f {
 	case flowFieldGoal:
 		return m.goal.Focus()
 	case flowFieldDir:
 		return m.dir.Focus()
-	case flowFieldMaxPar:
-		return m.maxPar.Focus()
+	case flowFieldMaxWorkers:
+		return m.maxWorkers.Focus()
 	case flowFieldModel:
 		return m.model.Focus()
 	}
@@ -160,15 +171,15 @@ func (m *flowNewModel) params() (FlowNewParams, string) {
 		return FlowNewParams{}, err.Error()
 	}
 	p := FlowNewParams{Goal: goal, Cwd: dir, InPlace: m.inPlace, Model: strings.TrimSpace(m.model.Value())}
-	if v := strings.TrimSpace(m.maxPar.Value()); v != "" {
+	if v := strings.TrimSpace(m.maxWorkers.Value()); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > 64 {
-			return FlowNewParams{}, "max-par must be a number from 1 to 64"
+			return FlowNewParams{}, "max workers must be a number from 1 to 64"
 		}
-		p.MaxPar = n
+		p.MaxWorkers = n
 	}
 	if strings.ContainsAny(p.Model, " \t") {
-		return FlowNewParams{}, "the model is one word (e.g. haiku, sonnet, an id)"
+		return FlowNewParams{}, "the model is one word (e.g. sonnet, glm-5.3, any id claude --model takes)"
 	}
 	return p, ""
 }
@@ -242,8 +253,8 @@ func (m *flowNewModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.goal, cmd = m.goal.Update(msg)
 	case flowFieldDir:
 		m.dir, cmd = m.dir.Update(msg)
-	case flowFieldMaxPar:
-		m.maxPar, cmd = m.maxPar.Update(msg)
+	case flowFieldMaxWorkers:
+		m.maxWorkers, cmd = m.maxWorkers.Update(msg)
 	case flowFieldModel:
 		m.model, cmd = m.model.Update(msg)
 	}
@@ -257,15 +268,15 @@ func (m *flowNewModel) View() tea.View {
 	}
 	label := func(f int, text string) string {
 		if m.field == f {
-			return st.focus.Render(lipgloss.NewStyle().Width(labelWidth).Render("› " + text))
+			return st.focus.Render(lipgloss.NewStyle().Width(flowLabelWidth).Render("› " + text))
 		}
-		return st.label.Render(lipgloss.NewStyle().Width(labelWidth).Render("  " + text))
+		return st.label.Render(lipgloss.NewStyle().Width(flowLabelWidth).Render("  " + text))
 	}
 	lines := []string{st.title.Render("New flow") + st.muted.Render("  plan → parallel workers → integrate → verify"), ""}
 	var cur *tea.Cursor
 	place := func(c *tea.Cursor, dy int) {
 		if c != nil {
-			c.X += labelWidth
+			c.X += flowLabelWidth
 			c.Y += len(lines) + dy
 			cur = c
 		}
@@ -275,7 +286,7 @@ func (m *flowNewModel) View() tea.View {
 		place(m.goal.Cursor(), 0)
 	}
 	for i, l := range goalLines {
-		lead := strings.Repeat(" ", labelWidth)
+		lead := strings.Repeat(" ", flowLabelWidth)
 		if i == 0 {
 			lead = label(flowFieldGoal, "Goal")
 		}
@@ -288,7 +299,7 @@ func (m *flowNewModel) View() tea.View {
 		lines = append(lines, label(f, text)+in.View())
 	}
 	input(flowFieldDir, "Folder", m.dir)
-	input(flowFieldMaxPar, "Max-par", m.maxPar)
+	input(flowFieldMaxWorkers, "Max workers", m.maxWorkers)
 	yes, no := st.choice.Render("worktrees"), st.chosen.Render("worktrees")
 	if m.inPlace {
 		yes, no = st.chosen.Render("in place"), st.choice.Render("worktrees")
@@ -305,10 +316,17 @@ func (m *flowNewModel) View() tea.View {
 		lines = append(lines, st.err.Render("✗ "+m.err))
 	default:
 		note := "workers run headless; denied commands wait for your approval (a)"
-		if m.inPlace {
+		switch {
+		case m.field == flowFieldMaxWorkers:
+			note = flowMaxWorkersHint
+		case m.field == flowFieldModel:
+			note = flowModelHint
+		case m.inPlace:
 			note = "write tasks run one at a time in the folder itself, without worktrees"
 		}
-		lines = append(lines, st.muted.Render(note))
+		for _, l := range wrap(note, max(m.width-2, 20)) {
+			lines = append(lines, st.muted.Render(l))
+		}
 	}
 	lines = append(lines, st.fitHints(max(m.width-2, 20), "enter", "start", "M-enter", "newline", "tab", "next field", "esc", "cancel"))
 	return screen(lines, cur)

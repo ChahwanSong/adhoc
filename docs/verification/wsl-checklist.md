@@ -93,19 +93,21 @@
 | 동작/명령 | 기대 결과 | 안 되면 |
 |---|---|---|
 | `adhoc doctor --probe` | `claude -p probe` 줄이 `✓`: 응답한 모델, `Agent yes`, `Workflow yes`(게이트웨이면 `served by Anthropic: no (gateway)`) | `✗ auth`: `ANTHROPIC_AUTH_TOKEN`(Bearer)과 `ANTHROPIC_API_KEY`(x-api-key) 중 게이트웨이가 원하는 쪽. `✗ model`: 아래 모델 항목. `✗ network`: `ANTHROPIC_BASE_URL`, `HTTPS_PROXY`/`NO_PROXY`, 사내 인증서면 `NODE_EXTRA_CA_CERTS`. `✗ beta`: `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`. 모두 셸이 아니라 `~/.claude/settings.json`의 `env`에 두세요. |
-| 같은 출력의 `Structured output probe` 줄 | `✓ structured output OK; requested haiku, served <모델>; cost reported` | 아래 해석표를 보세요. |
+| 같은 출력의 `Structured output probe` 줄 | `✓ structured output OK; requested claude's default, served <모델>; cost reported` (`[flow] model`을 정했으면 `requested <그 모델>`) | 아래 해석표를 보세요. |
 | `adhoc doctor --probe --json` | 같은 결과가 `probe`, `probe.schema` id로 나옴. 출력 어디에도 토큰 값이 없음 | 토큰 값이 보이면 버그입니다(출력은 공유하지 말고 알려 주세요). |
 
 **`Structured output probe` 줄 해석.** flow의 planner와 reviewer가 쓰는 것과 같은 호출
-(`claude -p --output-format json --json-schema …`)을 `[flow] model`(비어 있으면 `haiku`)로 보냅니다.
+(`claude -p --output-format json --json-schema …`)을 `[flow] model`로 보냅니다. 비어 있으면 flow처럼 `--model` 없이
+보내 claude의 기본 모델(`ANTHROPIC_MODEL`, 설정의 `model` …)이 답합니다(v0.10.4 전에는 `haiku`를 요청했음). 응답 모델이
+모델 변수의 값이면 `served glm-5.3 ($ANTHROPIC_MODEL)`처럼 변수 이름을 붙여 보여 줍니다(모델 id는 비밀이 아니라 가리지 않음).
 
 | 결과 | 뜻 | 할 일 |
 |---|---|---|
 | `✓ … cost reported` | 게이트웨이가 도구 스키마(구조화 출력)를 그대로 전달하고, 비용도 알려 줌 | 없음. flow를 그대로 쓸 수 있습니다. |
 | `✗ no structured_output in the result` | 게이트웨이가 `--json-schema`가 만드는 도구 스키마를 전달하지 않음(또는 claude가 스키마에 맞는 답을 끝내 못 받음: `claude: error_max_structured_output_retries`) | flow가 계획·리뷰를 못 합니다. 게이트웨이 담당자에게 tool use(도구 정의 전달) 지원을 요청하세요. 일반 세션은 영향 없습니다. |
-| `⚠ structured output OK; requested haiku, served <모델>` 아래 `→ gateway reports no cost: …` | 응답의 `total_cost_usd`가 0이거나 없음 | flow의 USD 예산(`--budget-usd`, `[flow] budget_usd`)은 추정치로 계산됩니다. 토큰 예산(`--budget-tokens`, `[flow] budget_tokens`)을 쓰세요. |
-| 같은 `⚠` 줄 아래 `→ the gateway serves <모델> for haiku; …` (두 경고가 다 해당하면 `→` 줄 두 개) | `haiku`를 요청했는데 이름에 `haiku`가 없는 모델이 응답함(게이트웨이가 바꿔 줌) | 의도한 것이면 그대로 두어도 됩니다. 아니면 `[flow] model`을 게이트웨이가 실제로 서비스하는 모델 id로 지정하거나 `ANTHROPIC_DEFAULT_HAIKU_MODEL`을 설정하세요. 그 변수로 지정한 모델이 응답하면 `served $ANTHROPIC_DEFAULT_HAIKU_MODEL`로 보이고(값은 출력하지 않음) 경고하지 않습니다. |
-| `✗ model: …` | 게이트웨이가 모델 이름을 모름 | `[flow] model`을 고치거나, 비어 있으면 게이트웨이의 모델 이름으로 지정하세요. `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL`로 별칭을 매핑해도 됩니다. |
+| `⚠ structured output OK; requested …, served <모델>` 아래 `→ gateway reports no cost: …` | 응답의 `total_cost_usd`가 0이거나 없음 | flow의 USD 예산(`--budget-usd`, `[flow] budget_usd`)은 지킬 수 없습니다(flow 화면에 `no cost reported: USD budget not enforced`). 토큰 예산(`--budget-tokens`, `[flow] budget_tokens`)을 쓰세요. |
+| 같은 `⚠` 줄 아래 `→ the gateway serves <모델> for haiku; …` (두 경고가 다 해당하면 `→` 줄 두 개) | `[flow] model = "haiku"` 같은 별칭을 요청했는데 이름에 그 별칭이 없는 모델이 응답함(게이트웨이가 바꿔 줌) | 의도한 것이면 그대로 두어도 됩니다. 아니면 `[flow] model`을 게이트웨이가 실제로 서비스하는 모델 id(예: `glm-5.3`)로 지정하거나 `ANTHROPIC_DEFAULT_HAIKU_MODEL`을 설정하세요. 그 변수로 지정한 모델이 응답하면 `served <모델> ($ANTHROPIC_DEFAULT_HAIKU_MODEL)`로 보이고 경고하지 않습니다. |
+| `✗ model: …` | 게이트웨이가 모델 이름을 모름 | `[flow] model`을 게이트웨이의 모델 id(예: `glm-5.3`)로 고치세요. 비어 있었다면 claude의 기본 모델을 게이트웨이가 모르는 것이니 `[flow] model`을 정하거나 `~/.claude/settings.json`의 `env`에 `ANTHROPIC_MODEL`을 두세요(Claude Code의 백그라운드 호출이 쓰는 `ANTHROPIC_DEFAULT_HAIKU_MODEL`도 함께). 별칭을 쓰면 `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL`로 매핑해도 됩니다. |
 | `✗ network: no answer within …` | 60초 안에 응답이 없음 | 프록시·인증서·게이트웨이 상태를 확인하고 다시 실행하세요. |
 
 ## 기록표

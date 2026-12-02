@@ -169,7 +169,7 @@ func TestDoctorGatewayEnvNamesOnly(t *testing.T) {
 	}
 	checks := Run(context.Background(), f.env(), true)
 	b, _ := json.Marshal(checks)
-	for _, secret := range []string{token, url, key, "corp-haiku", "gw.secret"} {
+	for _, secret := range []string{token, url, key, "gw.secret"} { // model ids such as corp-haiku may be shown
 		if strings.Contains(string(b), secret) {
 			t.Errorf("doctor output contains the value %q:\n%s", secret, b)
 		}
@@ -209,11 +209,38 @@ func TestDoctorLeak(t *testing.T) {
 
 	delete(f.vars, "CLAUDECODE")
 	delete(f.vars, "CLAUDE_CODE_ENTRYPOINT")
+	// Gateway and model settings pass on their own (envx.ClaudeConfigNames).
 	f.vars["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] = "1"
-	expect(t, run(t, f.env(), false), "leak", LevelWarn, "not passed to sessions: CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS")
+	f.vars["CLAUDE_CODE_SUBAGENT_MODEL"] = "glm-5.3"
+	f.vars["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = "128000"
+	expect(t, run(t, f.env(), false), "leak", LevelOK, "no Claude Code")
+	// Cloud keys in the shell for other tools (S3 and the like): no concern
+	// while Bedrock is off.
+	f.vars["AWS_ACCESS_KEY_ID"] = "AKIAEXAMPLE"
+	f.vars["AWS_SECRET_ACCESS_KEY"] = "s3cr3t-value"
+	f.vars["GOOGLE_APPLICATION_CREDENTIALS"] = "/h/gcp.json"
+	expect(t, run(t, f.env(), false), "leak", LevelOK, "no Claude Code")
+	f.vars["CLAUDE_CODE_USE_BEDROCK"] = "0"
+	expect(t, run(t, f.env(), false), "leak", LevelOK, "no Claude Code")
+	f.vars["CLAUDE_CODE_CORP_FEATURE"] = "1"
+	c := run(t, f.env(), false)["leak"]
+	expectCheck(t, c, LevelWarn, "not passed to sessions: CLAUDE_CODE_CORP_FEATURE",
+		"put them in the \"env\" block of ~/.claude/settings.json, or list them in [env] passthrough of the adhoc config")
+	// Bedrock on (environment): its AWS credentials are needed.
+	f.vars["CLAUDE_CODE_USE_BEDROCK"] = "1"
+	c = run(t, f.env(), false)["leak"]
+	if c.Status != LevelWarn || c.Detail != "not passed to sessions: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, CLAUDE_CODE_CORP_FEATURE" ||
+		!strings.Contains(c.Hint, "Bedrock/Vertex is switched on") {
+		t.Errorf("bedrock on: %s", describe(c))
+	}
 	env := f.env()
-	env.Config.Env.Passthrough = []string{"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"}
+	env.Config.Env.Passthrough = []string{"CLAUDE_CODE_CORP_FEATURE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
 	expect(t, run(t, env, false), "leak", LevelOK, "no Claude Code")
+	// Vertex on in the settings env block: its credential is needed.
+	delete(f.vars, "CLAUDE_CODE_USE_BEDROCK")
+	delete(f.vars, "CLAUDE_CODE_CORP_FEATURE")
+	f.files["/home/u/.claude/settings.json"] = `{"env":{"CLAUDE_CODE_USE_VERTEX":"1"}}`
+	expect(t, run(t, f.env(), false), "leak", LevelWarn, "not passed to sessions: GOOGLE_APPLICATION_CREDENTIALS")
 }
 
 func TestDoctorToolVersions(t *testing.T) {

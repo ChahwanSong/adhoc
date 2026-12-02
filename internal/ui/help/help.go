@@ -117,7 +117,7 @@ var fixedSections = []Section{
 		row("Hangul jamo act as their Latin key", "ㅓ=j"),
 		row("in Hangul mode Shift+j/k/g give ㅓ/ㅏ/ㅎ (= j/k/g) again: use these", "S-↓", "S-↑", "End"),
 		row("next / previous tab: Sessions, Hosts, Flows, Reports", "Tab", "S-Tab"),
-		row("new flow (goal, folder, max-par, in-place, model)", "N"),
+		row("new flow (goal, folder, max workers, in-place, model)", "N"),
 		row("Claude BG (claude's background sessions): j past the last row, Enter unfolds", "j", "Enter"),
 		row("Claude BG: attach the session in the slot (x leaves claude's session running) / ask claude again", "Enter", "r"),
 	}},

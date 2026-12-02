@@ -75,10 +75,45 @@ func TestBuildEnvPassthrough(t *testing.T) {
 }
 
 func TestBuildEnvPassthroughExactClaudeCode(t *testing.T) {
-	parent := []string{"CLAUDE_CODE_USE_BEDROCK=1", "CLAUDE_CODE_SESSION_ID=x"}
-	got := Build(parent, []string{"CLAUDE_CODE_USE_BEDROCK"})
-	if !slices.Equal(got, []string{"CLAUDE_CODE_USE_BEDROCK=1"}) {
-		t.Fatalf("Build = %q, want only CLAUDE_CODE_USE_BEDROCK", got)
+	parent := []string{"CLAUDE_CODE_CORP_FEATURE=1", "CLAUDE_CODE_SESSION_ID=x"}
+	if got := Build(parent, nil); len(got) != 0 {
+		t.Fatalf("Build without passthrough = %q, want empty", got)
+	}
+	got := Build(parent, []string{"CLAUDE_CODE_CORP_FEATURE"})
+	if !slices.Equal(got, []string{"CLAUDE_CODE_CORP_FEATURE=1"}) {
+		t.Fatalf("Build = %q, want only CLAUDE_CODE_CORP_FEATURE", got)
+	}
+}
+
+// TestBuildEnvKeepsClaudeConfig: Claude Code's gateway, model and provider
+// settings outside ANTHROPIC_* (CLAUDE_CODE_SUBAGENT_MODEL, the context
+// window of an unknown model such as glm-5.3, the gateway 400 fixes,
+// prompt caching, timeouts) pass without passthrough; identity variables,
+// the ones adhoc sets itself and other providers' credentials do not.
+func TestBuildEnvKeepsClaudeConfig(t *testing.T) {
+	keep := []string{
+		"CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+		"CLAUDE_CODE_MAX_OUTPUT_TOKENS", "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+		"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_CLIENT_CERT",
+		"DISABLE_PROMPT_CACHING", "DISABLE_PROMPT_CACHING_HAIKU", "API_TIMEOUT_MS", "MAX_THINKING_TOKENS",
+		"CLOUD_ML_REGION", "VERTEX_REGION_CLAUDE_HAIKU_4_5", "AWS_REGION",
+	}
+	drop := []string{
+		"CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_PLUGIN_DIRS",
+		"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_OAUTH_TOKEN",
+		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_BEARER_TOKEN_BEDROCK", "GOOGLE_APPLICATION_CREDENTIALS",
+	}
+	var parent []string
+	for _, k := range append(slices.Clone(keep), drop...) {
+		parent = append(parent, k+"=v")
+	}
+	if got := keys(Build(parent, nil)); !slices.Equal(got, keep) {
+		t.Fatalf("kept %q, want %q", got, keep)
+	}
+	for _, k := range ProviderCredentialNames {
+		if Allowed(k, nil) || !Allowed(k, []string{k}) {
+			t.Errorf("%s: passed by default or not opted in by passthrough", k)
+		}
 	}
 }
 

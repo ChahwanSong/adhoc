@@ -28,7 +28,7 @@ func runnerMain() int {
 	}
 	defer st.Close()
 	e := &Engine{Store: st, Claude: os.Getenv("FLOWRUNNER_CLAUDE"), Dir: os.Getenv("FLOWRUNNER_DIR"),
-		MaxPar: 4, GlobalSlots: 64, KillGrace: 300 * time.Millisecond}
+		MaxWorkers: 4, GlobalSlots: 64, KillGrace: 300 * time.Millisecond}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	if err := e.RunExclusive(ctx, os.Getenv("FLOWRUNNER_ID"), nil); err != nil {
@@ -663,14 +663,14 @@ func TestCreateAndHelpers(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	j := h.journal()
-	f, err := j.Create(ctx, "  do it  ", h.repo, Options{MaxPar: 2})
+	f, err := j.Create(ctx, "  do it  ", h.repo, Options{MaxWorkers: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !ValidID(f.ID) || len(f.ID) != 8 || f.Goal != "do it" || f.State != FlowPending {
 		t.Errorf("Create = %+v", f)
 	}
-	if o, _ := ParseOptions(h.flow(f.ID).OptionsJSON); o.MaxPar != 2 {
+	if o, _ := ParseOptions(h.flow(f.ID).OptionsJSON); o.MaxWorkers != 2 {
 		t.Errorf("options = %+v", o)
 	}
 	for _, c := range []struct{ goal, cwd string }{{"", h.repo}, {"x", "rel"}, {"x", filepath.Join(h.repo, "missing")}} {

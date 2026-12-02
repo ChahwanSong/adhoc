@@ -115,18 +115,23 @@ func (a *app) reportStart(id string, res rpc.FlowStartResult) {
 	}
 }
 
-// flowNew handles `flow new "<goal>" [--cwd D] [--max-par N] [--in-place]
+// flowMaxWorkersHelp says what --max-workers (config flow.max_workers,
+// formerly max-par) limits.
+const flowMaxWorkersHelp = "most claude processes this flow runs at once (planner, task workers, reviewers, resolver, reporter); all flows together are also capped at CPUs/2"
+
+// flowNew handles `flow new "<goal>" [--cwd D] [--max-workers N] [--in-place]
 // [--allow-remote] [--yolo] [--model M] [--report] [--verify CMD]
 // [--budget-usd X] [--budget-tokens N] [--budget-hard]
 // [--allow-claude-config]`.
 func (a *app) flowNew(args []string) error {
 	fs := flag.NewFlagSet("flow new", flag.ContinueOnError)
 	cwd := fs.String("cwd", "", "directory the flow works in (default: current)")
-	maxPar := fs.Int("max-par", 0, "most workers at once (default: config flow.max_par)")
+	maxWorkers := fs.Int("max-workers", 0, flowMaxWorkersHelp+" (default: config flow.max_workers)")
+	maxParOld := fs.Int("max-par", 0, "deprecated: the old name of --max-workers")
 	inPlace := fs.Bool("in-place", false, "run write tasks one at a time in the checkout, without worktrees")
 	allowRemote := fs.Bool("allow-remote", false, "run remote-ops tasks")
 	yolo := fs.Bool("yolo", false, "write-task workers run with bypassPermissions (read tasks keep the default mode, read-only roles stay read-only; the guard hook denies destructive local and dangerous remote commands)")
-	model := fs.String("model", "", "model of the planner and the workers")
+	model := fs.String("model", "", "model of every claude the flow runs (planner, workers, reviewers, resolver, reporter), passed verbatim to claude --model: an alias such as sonnet or an id your gateway serves such as glm-5.3 (default: config flow.model, else claude's own default)")
 	report := fs.Bool("report", false, "write an HTML report at the end")
 	verify := fs.String("verify", "", "shell command run on the merged result after each integrate, e.g. 'go test ./...' (default: config flow.verify)")
 	budgetUSD := fs.Float64("budget-usd", 0, "cost ceiling of the flow in USD; no new worker starts once reached (default: config flow.budget_usd; 0 = none)")
@@ -137,6 +142,14 @@ func (a *app) flowNew(args []string) error {
 	if err != nil {
 		return err
 	}
+	set := map[string]bool{}
+	fs.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
+	if set["max-par"] {
+		if set["max-workers"] && *maxParOld != *maxWorkers {
+			return usagef("flow new: --max-par is the old name of --max-workers; give only --max-workers")
+		}
+		*maxWorkers = *maxParOld
+	}
 	if err := checkBudgetFlags(*budgetUSD, *budgetTokens, "flow new"); err != nil {
 		return err
 	}
@@ -144,8 +157,8 @@ func (a *app) flowNew(args []string) error {
 	if goal == "" {
 		return usagef(`flow new: want "<goal>"`)
 	}
-	if *maxPar < 0 {
-		return usagef("flow new: --max-par must be positive")
+	if *maxWorkers < 0 {
+		return usagef("flow new: --max-workers must be positive")
 	}
 	if strings.HasPrefix(strings.TrimSpace(*model), "-") {
 		return usagef("flow new: invalid --model %q", *model)
@@ -164,13 +177,11 @@ func (a *app) flowNew(args []string) error {
 		return err
 	}
 	defer closeStore()
-	o := flow.Options{MaxPar: *maxPar, InPlace: *inPlace, AllowRemote: *allowRemote, Yolo: *yolo,
+	o := flow.Options{MaxWorkers: *maxWorkers, InPlace: *inPlace, AllowRemote: *allowRemote, Yolo: *yolo,
 		Model: strings.TrimSpace(*model), Report: *report, Verify: strings.TrimSpace(*verify), BudgetHard: *budgetHard,
 		AllowClaudeConfig: *allowClaudeConfig}
 	// The budget is fixed when the flow is created (a later config change
 	// does not move it): the flags, else the config defaults.
-	set := map[string]bool{}
-	fs.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
 	cfg, err := a.loadFlowConfig(p, set["budget-usd"] && set["budget-tokens"])
 	if err != nil {
 		return err
@@ -312,6 +323,9 @@ type flowSpendView struct {
 	Stalls       int              `json:"stalls,omitempty"`
 	Timeouts     int              `json:"timeouts,omitempty"`
 	Events       []flow.LiveEvent `json:"events,omitempty"`
+	// Unpriced: no call reported a cost (flow.Spend.Unpriced), so a USD
+	// budget is not enforced.
+	Unpriced bool `json:"unpriced,omitempty"`
 }
 
 // maxShownLiveEvents is how many liveness events `flow show` lists.
@@ -361,7 +375,8 @@ func loadFlowView(ctx context.Context, j *flow.Journal, id string) (flowView, er
 	}
 	s := flow.DecodeSpend(f.SpendJSON)
 	v.Spend = flowSpendView{CostUSD: s.CostUSD, Tokens: s.Tokens(), Usage: s.Usage, Calls: s.Calls,
-		BudgetUSD: opts.BudgetUSD, BudgetTokens: opts.BudgetTokens, Stalls: s.Stalls, Timeouts: s.Timeouts, Events: s.Events}
+		BudgetUSD: opts.BudgetUSD, BudgetTokens: opts.BudgetTokens, Stalls: s.Stalls, Timeouts: s.Timeouts, Events: s.Events,
+		Unpriced: s.Unpriced()}
 	for _, t := range tasks {
 		o, _ := flow.DecodeOutcome(t.ResultJSON)
 		tv := flowTaskView{ID: t.ID, Title: t.Title, Role: t.Role, Kind: t.Kind, Deps: t.Deps, State: t.State,
@@ -474,7 +489,8 @@ func (a *app) writeFlow(v flowView) {
 		fmt.Fprintf(w, "Options: %s\n", s)
 	}
 	if v.Spend.Calls > 0 || v.Options.Budgeted() {
-		s := flow.Spend{CostUSD: v.Spend.CostUSD, Usage: v.Spend.Usage}
+		s := flow.ViewSpend(v.Spend.CostUSD, 0, v.Spend.Unpriced)
+		s.Usage = v.Spend.Usage
 		fmt.Fprintf(w, "Spent: %s (%d claude calls)\n", flow.SpendText(v.Options, s), v.Spend.Calls)
 	}
 	if v.Spend.Stalls+v.Spend.Timeouts > 0 {
@@ -522,8 +538,8 @@ func (a *app) writeFlow(v flowView) {
 
 func optionsText(o flow.Options) string {
 	var parts []string
-	if o.MaxPar > 0 {
-		parts = append(parts, fmt.Sprintf("max-par %d", o.MaxPar))
+	if o.MaxWorkers > 0 {
+		parts = append(parts, fmt.Sprintf("max workers %d", o.MaxWorkers))
 	}
 	if o.InPlace {
 		parts = append(parts, "in-place")
@@ -950,7 +966,7 @@ func (a *app) flowRun(args []string) error {
 		Store:         j.Store,
 		Claude:        p.ClaudeBinary(cfg.Claude.Binary),
 		Roles:         cfg.Roles,
-		MaxPar:        cfg.Flow.MaxPar,
+		MaxWorkers:    cfg.Flow.MaxWorkers,
 		Model:         cfg.Flow.Model,
 		MCP:           cfg.Flow.MCP,
 		Verify:        cfg.Flow.Verify,

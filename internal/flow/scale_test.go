@@ -58,7 +58,7 @@ func TestEngineScaleRead(t *testing.T) {
 					fmt.Sprintf("look\nFAKE work sleep %d", scaleWorkMS), nil))
 			}
 			h.fake.setPlan(t, 0, Plan{Tasks: tasks})
-			h.newFlow("scr", Options{MaxPar: scaleMaxPar})
+			h.newFlow("scr", Options{MaxWorkers: scaleMaxPar})
 
 			m := measure(t, func() {
 				if err, _ := h.run(context.Background(), "scr"); err != nil {
@@ -107,7 +107,7 @@ func TestEngineScaleWrite(t *testing.T) {
 			fmt.Sprintf("FAKE work sleep %d\nFAKE work write %s.txt %s", scaleWorkMS, id, id), nil, id+".txt"))
 	}
 	h.fake.setPlan(t, 0, Plan{Tasks: tasks})
-	h.newFlow("scw", Options{MaxPar: scaleMaxPar})
+	h.newFlow("scw", Options{MaxWorkers: scaleMaxPar})
 
 	m := measure(t, func() {
 		if err, _ := h.run(context.Background(), "scw"); err != nil {
@@ -163,7 +163,7 @@ func TestEngineScaleCancel(t *testing.T) {
 		tasks = append(tasks, ptask(id, "implementer", KindWrite, "FAKE work spawn-sleep", nil, id+".txt"))
 	}
 	h.fake.setPlan(t, 0, Plan{Tasks: tasks})
-	h.newFlow("scc", Options{MaxPar: scaleMaxPar})
+	h.newFlow("scc", Options{MaxWorkers: scaleMaxPar})
 
 	m := measure(t, func() {
 		ctx, cancel := context.WithCancel(context.Background())

@@ -331,7 +331,7 @@ func (m *model) clickFlow(i int) tea.Cmd {
 
 // --- popups ---
 
-// popupFlowNew opens the new-flow form (goal, folder, max-par, in-place,
+// popupFlowNew opens the new-flow form (goal, folder, max workers, in-place,
 // model).
 func popupFlowNew() popupSpec {
 	return popupSpec{title: " new flow ", width: 80, height: 24, steps: [][]string{{"form", "flow-new"}}}
@@ -470,7 +470,7 @@ func flowSpendLine(v rpc.FlowView) string {
 		return ""
 	}
 	o := flow.Options{BudgetUSD: v.BudgetUSD, BudgetTokens: v.BudgetTokens}
-	line := "spent " + flow.SpendText(o, flow.Spend{CostUSD: v.CostUSD, Usage: flow.Usage{Input: v.Tokens}})
+	line := "spent " + flow.SpendText(o, flow.ViewSpend(v.CostUSD, v.Tokens, v.Unpriced))
 	if v.Stalls > 0 {
 		line += fmt.Sprintf(" · %d stalled", v.Stalls)
 	}

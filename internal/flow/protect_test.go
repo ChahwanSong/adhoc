@@ -474,7 +474,7 @@ func TestSummaryCleanupAdvice(t *testing.T) {
 	}{
 		{name: "approval", tasks: []Task{ptask("clean", "implementer", KindWrite, "FAKE work deny rm -rf build", nil, "x.txt")},
 			state: FlowNeedsApproval},
-		{name: "budget", opts: Options{MaxPar: 1, BudgetUSD: 1}, tasks: []Task{
+		{name: "budget", opts: Options{MaxWorkers: 1, BudgetUSD: 1}, tasks: []Task{
 			ptask("a", "explorer", KindRead, "FAKE work cost 0.6", nil),
 			ptask("b", "explorer", KindRead, "FAKE work cost 0.6", nil),
 			ptask("c", "implementer", KindWrite, "FAKE work write c.txt c", []string{"a", "b"}, "c.txt"),

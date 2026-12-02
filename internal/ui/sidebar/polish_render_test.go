@@ -30,6 +30,7 @@ func TestPolishRendering(t *testing.T) {
 		Session: s.Sessions[0].ID, Registered: true, URL: "http://127.0.0.1:7337/home/u/src/api/reports/%EB%B3%B4%EA%B3%A0.html"}}
 	s.ReportsURL = "http://127.0.0.1:7337"
 	m.apply(s)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab}) // Flows (always in the tab line)
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	if m.tab != rpc.TabReports {
 		t.Fatalf("tab = %q", m.tab)
@@ -41,8 +42,9 @@ func TestPolishRendering(t *testing.T) {
 	if l := lineWith(t, lines, "y copy"); !strings.Contains(l, "http://127.0.0.1:7337/…") || strings.Contains(l, "%EB") {
 		t.Errorf("report URL line = %q", l)
 	}
-	// Two tabs fit with their counts at 34 cells.
-	if l := plain(lines[3]); !strings.Contains(l, "Sessions 4") || !strings.Contains(l, "Reports 1") {
+	// Three tabs fit with their counts at 34 cells (an empty Flows tab
+	// has no count).
+	if l := plain(lines[3]); !strings.Contains(l, "Sessions 4   Flows   Reports 1") {
 		t.Errorf("tab line = %q", l)
 	}
 

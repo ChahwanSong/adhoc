@@ -164,14 +164,15 @@ func TestFilterRows(t *testing.T) {
 	v := m.View()
 	out := plain(v.Content)
 	lines := checkBox(t, v.Content, 34, 30)
-	if !strings.Contains(out, "report-gpu") || strings.Contains(strings.Join(strings.Split(out, "\n")[5:], "\n"), "api-refactor") {
+	if !strings.Contains(out, "report-gpu") || strings.Contains(strings.Join(strings.Split(out, "\n")[6:], "\n"), "api-refactor") {
 		t.Errorf("filtered list:\n%s", out)
 	}
-	if !strings.Contains(plain(lines[3]), "/ gpu") || !strings.Contains(plain(lines[3]), "1/5") {
-		t.Errorf("filter line = %q", plain(lines[3]))
+	// Line 3 is the tab line (Flows is always in it), the filter under it.
+	if !strings.Contains(plain(lines[4]), "/ gpu") || !strings.Contains(plain(lines[4]), "1/5") {
+		t.Errorf("filter line = %q", plain(lines[4]))
 	}
-	if v.Cursor == nil || v.Cursor.Y != 3 || v.Cursor.X != 6 {
-		t.Errorf("IME cursor = %+v, want (6,3) after \" / gpu\"", v.Cursor)
+	if v.Cursor == nil || v.Cursor.Y != 4 || v.Cursor.X != 6 {
+		t.Errorf("IME cursor = %+v, want (6,4) after \" / gpu\"", v.Cursor)
 	}
 	if !underlineRE.MatchString(v.Content) {
 		t.Errorf("no underlined match highlight in %q", v.Content)
@@ -504,11 +505,12 @@ func TestMouseClickSelects(t *testing.T) {
 		t.Error("click on the header ran a command")
 	}
 
-	// The attention strip (line 3): the report-gpu chip shows it.
-	strip := lines[3]
+	// The attention strip (line 4, under the tab line): the report-gpu
+	// chip shows it.
+	strip := lines[4]
 	x := strings.Index(strip, "report-gpu")
 	x = lipgloss.Width(strip[:x])
-	_, cmd = m.Update(tea.MouseClickMsg{X: x, Y: 3, Button: tea.MouseLeft})
+	_, cmd = m.Update(tea.MouseClickMsg{X: x, Y: 4, Button: tea.MouseLeft})
 	run(cmd)
 	if got := h.taken(); len(got) != 1 || !strings.Contains(got[0].params, "cccccccc-3") {
 		t.Errorf("chip click sent %+v", got)

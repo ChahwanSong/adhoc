@@ -60,9 +60,10 @@ func lineWith(t *testing.T, lines []string, sub string) string {
 // every line fits the width and remote text is cleaned.
 func TestHostsTabRender(t *testing.T) {
 	m, _ := hostsModel(t, nil, 36, 40)
-	// The Sessions tab gets the tab line once the inventory has hosts.
+	// The Sessions tab's tab line gains Hosts once the inventory has hosts
+	// (Flows is always there); at 36 cells the labels are short.
 	lines := checkBox(t, m.View().Content, 36, 40)
-	if l := plain(lines[3]); !strings.Contains(l, "Sessions 4") || !strings.Contains(l, "Hosts 2/5") {
+	if l := plain(lines[3]); !strings.Contains(l, "Sess 4") || !strings.Contains(l, "Hosts 2/5") || !strings.Contains(l, "Flows") {
 		t.Errorf("tab line = %q", l)
 	}
 	m.width = 50
@@ -195,9 +196,14 @@ func TestHostsTabKeys(t *testing.T) {
 		t.Error("esc kept the filter")
 	}
 
+	// Tab goes on to the (empty) Flows tab, then back to Sessions.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if m.tab != rpc.TabFlows {
+		t.Errorf("Tab from hosts -> %q, want flows", m.tab)
+	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	if m.tab != rpc.TabSessions {
-		t.Errorf("Tab from hosts -> %q", m.tab)
+		t.Errorf("Tab from flows -> %q", m.tab)
 	}
 }
 

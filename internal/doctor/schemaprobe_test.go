@@ -71,9 +71,17 @@ func (s *schemaFake) calls() [][]string {
 // (out, err) and returns check probe.schema.
 func schemaCheck(t *testing.T, f *fakeEnv, out []byte, err error) Check {
 	t.Helper()
+	return schemaCheckFlow(t, f, "", out, err)
+}
+
+// schemaCheckFlow is schemaCheck with [flow] model set to model.
+func schemaCheckFlow(t *testing.T, f *fakeEnv, model string, out []byte, err error) Check {
+	t.Helper()
 	var s schemaFake
 	s.install(t, f, out, err)
-	return run(t, f.env(), true)["probe.schema"]
+	env := f.env()
+	env.Config.Flow.Model = model
+	return run(t, env, true)["probe.schema"]
 }
 
 func expectCheck(t *testing.T, c Check, level Level, detail, hint string) {
@@ -88,10 +96,14 @@ func TestSchemaProbeArgs(t *testing.T) {
 		`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`,
 		"--no-session-persistence", "--strict-mcp-config", "--setting-sources", "user",
 		"--model", "haiku", "--", "Return ok set to true."}
-	for _, model := range []string{"", "haiku"} {
-		if got := SchemaProbeArgs(model); !reflect.DeepEqual(got, want) {
-			t.Errorf("SchemaProbeArgs(%q) = %q", model, got)
-		}
+	if got := SchemaProbeArgs("haiku"); !reflect.DeepEqual(got, want) {
+		t.Errorf("SchemaProbeArgs(haiku) = %q", got)
+	}
+	// No model: no --model, as the flow sends when [flow] model is empty
+	// (claude's default, which a gateway may serve as e.g. glm-5.3).
+	noModel := slices.Concat(want[:9], want[11:])
+	if got := SchemaProbeArgs(""); !reflect.DeepEqual(got, noModel) || slices.Contains(got, "--model") {
+		t.Errorf("SchemaProbeArgs(\"\") = %q, want %q", got, noModel)
 	}
 	got := SchemaProbeArgs("corp-sonnet")
 	if i := slices.Index(got, "--model"); i < 0 || got[i+1] != "corp-sonnet" {
@@ -105,9 +117,10 @@ func TestSchemaProbeArgs(t *testing.T) {
 		t.Errorf("schema is not JSON: %v", err)
 	}
 
-	// Through Run: [flow] model, else haiku; never the profile's model.
+	// Through Run: [flow] model, else no --model; never the profile's
+	// model.
 	ok := schemaJSON(t, `{"ok":true}`, []string{"claude-haiku-4-5"}, ptr(0.0004))
-	for _, c := range []struct{ flow, want string }{{"", "haiku"}, {"sonnet", "sonnet"}} {
+	for _, c := range []struct{ flow, want string }{{"", ""}, {"sonnet", "sonnet"}, {"glm-5.3", "glm-5.3"}} {
 		f := newFake(false)
 		var s schemaFake
 		s.install(t, f, ok, nil)
@@ -127,7 +140,7 @@ func TestSchemaProbeArgs(t *testing.T) {
 func TestSchemaProbePass(t *testing.T) {
 	f := newFake(false)
 	c := schemaCheck(t, f, schemaJSON(t, `{"ok":true}`, []string{"claude-haiku-4-5-20251001"}, ptr(0.0004)), nil)
-	expectCheck(t, c, LevelOK, "structured output OK; requested haiku, served claude-haiku-4-5-20251001; cost reported", "")
+	expectCheck(t, c, LevelOK, "structured output OK; requested claude's default, served claude-haiku-4-5-20251001; cost reported", "")
 	// ok=false still proves the schema reached the model.
 	c = schemaCheck(t, f, schemaJSON(t, `{"ok":false}`, []string{"claude-haiku-4-5"}, ptr(0.0004)), nil)
 	if c.Status != LevelOK {
@@ -148,7 +161,7 @@ func TestSchemaProbePass(t *testing.T) {
 }
 
 func TestSchemaProbeNoStructuredOutput(t *testing.T) {
-	const detail = "no structured_output in the result (requested haiku)"
+	const detail = "no structured_output in the result (requested claude's default)"
 	const hint = "the flow planner and reviewer call claude -p --json-schema; the gateway must pass the tool schema through (structured output), or flows cannot plan or review"
 	cost := ptr(0.0004)
 	for name, out := range map[string][]byte{
@@ -175,14 +188,14 @@ func TestSchemaProbeNoStructuredOutput(t *testing.T) {
 		return fixture(t, "p-json-schema-result.json"), nil
 	}, "claude", "", nil, nil, 0)
 	if !res.OK || res.Structured || !reflect.DeepEqual(res.Models, []string{"claude-haiku-5-5"}) ||
-		!res.CostReported || res.CostUSD != 0.0073834 || res.Requested != "haiku" {
+		!res.CostReported || res.CostUSD != 0.0073834 || res.Requested != "" {
 		t.Errorf("planner fixture: %+v", res)
 	}
 }
 
 func TestSchemaProbeZeroCost(t *testing.T) {
-	const detail = "structured output OK; requested haiku, served claude-haiku-4-5"
-	const hint = "gateway reports no cost: USD budgets use estimates; prefer token budgets"
+	const detail = "structured output OK; requested claude's default, served claude-haiku-4-5"
+	const hint = "gateway reports no cost: a flow's USD budget is not enforced (flow show says 'USD budget not enforced'); use --budget-tokens / [flow] budget_tokens"
 	for name, cost := range map[string]*float64{"zero": ptr(0.0), "absent": nil} {
 		c := schemaCheck(t, newFake(false), schemaJSON(t, `{"ok":true}`, []string{"claude-haiku-4-5"}, cost), nil)
 		if c.Status != LevelWarn || c.Detail != detail || c.Hint != hint {
@@ -193,21 +206,26 @@ func TestSchemaProbeZeroCost(t *testing.T) {
 
 func TestSchemaProbeModelMismatch(t *testing.T) {
 	f := newFake(false)
-	c := schemaCheck(t, f, schemaJSON(t, `{"ok":true}`, []string{"gpt-4o"}, ptr(0.002)), nil)
+	c := schemaCheckFlow(t, f, "haiku", schemaJSON(t, `{"ok":true}`, []string{"gpt-4o"}, ptr(0.002)), nil)
 	expectCheck(t, c, LevelWarn, "structured output OK; requested haiku, served gpt-4o",
 		"the gateway serves gpt-4o for haiku; set [flow] model to a model id it serves if that is not intended")
 
 	// Zero cost and a remapped model: both hints.
-	c = schemaCheck(t, f, schemaJSON(t, `{"ok":true}`, []string{"gpt-4o"}, nil), nil)
-	if c.Status != LevelWarn || !strings.Contains(c.Hint, "prefer token budgets") || !strings.Contains(c.Hint, "serves gpt-4o for haiku") {
+	c = schemaCheckFlow(t, f, "haiku", schemaJSON(t, `{"ok":true}`, []string{"gpt-4o"}, nil), nil)
+	if c.Status != LevelWarn || !strings.Contains(c.Hint, "USD budget is not enforced") || !strings.Contains(c.Hint, "serves gpt-4o for haiku") {
 		t.Errorf("zero cost and remapped: %s", describe(c))
 	}
 
 	// The alias appears in the served id (case-insensitive): no warning.
-	c = schemaCheck(t, f, schemaJSON(t, `{"ok":true}`, []string{"us.anthropic.Claude-Haiku-4-5-v1:0"}, ptr(0.002)), nil)
+	c = schemaCheckFlow(t, f, "haiku", schemaJSON(t, `{"ok":true}`, []string{"us.anthropic.Claude-Haiku-4-5-v1:0"}, ptr(0.002)), nil)
 	if c.Status != LevelOK {
 		t.Errorf("alias in served id: %s", describe(c))
 	}
+
+	// No --model (claude's default): whatever the gateway serves is no
+	// surprise.
+	c = schemaCheck(t, f, schemaJSON(t, `{"ok":true}`, []string{"gpt-4o"}, ptr(0.002)), nil)
+	expectCheck(t, c, LevelOK, "structured output OK; requested claude's default, served gpt-4o; cost reported", "")
 
 	// A full model id in [flow] model is not an alias: nothing to compare.
 	var s schemaFake
@@ -218,11 +236,28 @@ func TestSchemaProbeModelMismatch(t *testing.T) {
 	expectCheck(t, c, LevelOK, "structured output OK; requested corp-model-7, served gpt-4o; cost reported", "")
 
 	// A mapping the user configured (ANTHROPIC_DEFAULT_HAIKU_MODEL) is
-	// shown by the variable's name, never its value, and is not a surprise.
+	// shown with the variable's name (a model id is no secret) and is not a
+	// surprise.
 	f = newFake(false)
 	f.files["/home/u/.claude/settings.json"] = `{"env":{"ANTHROPIC_BASE_URL":"https://gw.example","ANTHROPIC_DEFAULT_HAIKU_MODEL":"corp-fast-1"}}`
-	c = schemaCheck(t, f, schemaJSON(t, `{"ok":true}`, []string{"corp-fast-1"}, ptr(0.002)), nil)
-	expectCheck(t, c, LevelOK, "structured output OK; requested haiku, served $ANTHROPIC_DEFAULT_HAIKU_MODEL; cost reported", "")
+	c = schemaCheckFlow(t, f, "haiku", schemaJSON(t, `{"ok":true}`, []string{"corp-fast-1"}, ptr(0.002)), nil)
+	expectCheck(t, c, LevelOK, "structured output OK; requested haiku, served corp-fast-1 ($ANTHROPIC_DEFAULT_HAIKU_MODEL); cost reported", "")
+
+	// A gateway model such as glm-5.3 in ANTHROPIC_MODEL (environment) or
+	// ANTHROPIC_DEFAULT_MODEL: shown as it is, never masked as "***".
+	f = newFake(false)
+	f.vars["ANTHROPIC_BASE_URL"] = "https://gw.example"
+	f.vars["ANTHROPIC_AUTH_TOKEN"] = "gw-token-123456"
+	f.vars["ANTHROPIC_MODEL"] = "glm-5.3"
+	c = schemaCheck(t, f, schemaJSON(t, `{"ok":true}`, []string{"glm-5.3"}, ptr(0.002)), nil)
+	expectCheck(t, c, LevelOK, "structured output OK; requested claude's default, served glm-5.3 ($ANTHROPIC_MODEL); cost reported", "")
+	c = schemaCheckFlow(t, f, "glm-5.3", schemaJSON(t, `{"ok":true}`, []string{"glm-5.3"}, ptr(0.002)), nil)
+	// --model set it: no variable is credited, even one holding the same id.
+	expectCheck(t, c, LevelOK, "structured output OK; requested glm-5.3, served glm-5.3; cost reported", "")
+	f = newFake(false)
+	f.files["/home/u/.claude/settings.json"] = `{"env":{"ANTHROPIC_DEFAULT_MODEL":"glm-5.3","ANTHROPIC_DEFAULT_SONNET_MODEL":"glm-5.3"}}`
+	c = schemaCheckFlow(t, f, "sonnet", schemaJSON(t, `{"ok":true}`, []string{"glm-5.3"}, ptr(0.002)), nil)
+	expectCheck(t, c, LevelOK, "structured output OK; requested sonnet, served glm-5.3 ($ANTHROPIC_DEFAULT_SONNET_MODEL); cost reported", "")
 
 	// Many served models are capped; names are sanitized.
 	models := []string{"m-a", "m-b", "m-c", "m-d", "m-e", "z-\x1b[31mf"}
@@ -239,7 +274,7 @@ func TestSchemaProbeErrorClasses(t *testing.T) {
 	}{
 		{"401", `{"type":"result","is_error":true,"api_error_status":401,"result":"Invalid bearer token"}`, ProbeAuth, probeHints[ProbeAuth]},
 		{"404", `{"type":"result","is_error":true,"api_error_status":404,"result":"model: haiku not found. Run --model to pick a different model."}`, ProbeModel,
-			`the probe asks for "haiku" because [flow] model is empty: set [flow] model in the adhoc config.toml to a model the API serves`},
+			`claude's default model was rejected (with [flow] model empty, flows send no --model either): set [flow] model in the adhoc config.toml to a model id the API serves (e.g. "glm-5.3")`},
 		{"429", `{"type":"result","is_error":true,"api_error_status":429,"result":"Rate limited"}`, ProbeRate, probeHints[ProbeRate]},
 		{"beta", `{"type":"result","is_error":true,"api_error_status":400,"result":"API Error: 400 context_management: Extra inputs are not permitted"}`, ProbeBeta, probeHints[ProbeBeta]},
 	}
@@ -260,8 +295,15 @@ func TestSchemaProbeErrorClasses(t *testing.T) {
 	env := f.env()
 	env.Config.Flow.Model = "corp-x"
 	got := run(t, env, true)["probe.schema"]
-	if !strings.Contains(got.Hint, `[flow] model "corp-x" is unknown`) || !strings.Contains(got.Hint, "ANTHROPIC_DEFAULT_") {
+	// corp-x is no alias: nothing to map, check the id instead.
+	if !strings.Contains(got.Hint, `[flow] model "corp-x" is unknown`) || strings.Contains(got.Hint, "ANTHROPIC_DEFAULT_") ||
+		!strings.Contains(got.Hint, "gateway's model list") {
 		t.Errorf("flow model behind a gateway: %s", describe(got))
+	}
+	env.Config.Flow.Model = "Haiku"
+	got = run(t, env, true)["probe.schema"]
+	if !strings.Contains(got.Hint, "ANTHROPIC_DEFAULT_HAIKU_MODEL") || strings.Contains(got.Hint, "gateway's model list") {
+		t.Errorf("alias flow model behind a gateway: %s", describe(got))
 	}
 	// Unknown errors point at the command to run by hand.
 	got = schemaCheck(t, newFake(false), []byte("garbage"), &ExitError{Code: 1})
@@ -349,7 +391,7 @@ func TestDoctorProbeKeepsWorkflowCheck(t *testing.T) {
 	env.Config.Profiles["default"] = prof
 	got := run(t, env, true)
 	expectCheck(t, got["probe"], LevelOK, "replied via claude-haiku-5-5; Agent yes, Workflow yes; served by Anthropic: no (gateway)", "")
-	expectCheck(t, got["probe.schema"], LevelOK, "structured output OK; requested haiku, served claude-haiku-5-5; cost reported", "")
+	expectCheck(t, got["probe.schema"], LevelOK, "structured output OK; requested claude's default, served claude-haiku-5-5; cost reported", "")
 	if got["probe.schema"].Title != "Structured output probe" {
 		t.Errorf("title %q", got["probe.schema"].Title)
 	}

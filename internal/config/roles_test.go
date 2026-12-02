@@ -28,8 +28,8 @@ func TestDefaultRoles(t *testing.T) {
 			t.Errorf("role %s = %+v, want acceptEdits + default allow", r, got)
 		}
 	}
-	if c.Flow.MaxPar != DefaultFlowMaxPar {
-		t.Errorf("Flow.MaxPar = %d", c.Flow.MaxPar)
+	if c.Flow.MaxWorkers != DefaultFlowMaxWorkers {
+		t.Errorf("Flow.MaxWorkers = %d", c.Flow.MaxWorkers)
 	}
 	// Fresh slices: changing one call's result does not leak.
 	a := DefaultRoles()
@@ -42,7 +42,7 @@ func TestDefaultRoles(t *testing.T) {
 func TestLoadRoles(t *testing.T) {
 	path := writeConfig(t, `
 [flow]
-max_par = 2
+max_workers = 2
 model = " haiku "
 
 [roles.implementer]
@@ -62,7 +62,7 @@ allow = ["Read"]
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Flow.MaxPar != 2 || c.Flow.Model != "haiku" {
+	if c.Flow.MaxWorkers != 2 || c.Flow.Model != "haiku" {
 		t.Errorf("Flow = %+v", c.Flow)
 	}
 	if got := c.Roles["implementer"]; got.Mode != ModeAcceptEdits || !reflect.DeepEqual(got.Allow, []string{"Bash(cargo test *)"}) {
@@ -118,8 +118,8 @@ allow = ["Read"]
 	}
 
 	c, err = Load(writeConfig(t, "[flow]\nmax_par = -3\n"))
-	if err != nil || c.Flow.MaxPar != DefaultFlowMaxPar {
-		t.Errorf("max_par -3 -> %d, %v", c.Flow.MaxPar, err)
+	if err != nil || c.Flow.MaxWorkers != DefaultFlowMaxWorkers {
+		t.Errorf("max_par -3 -> %d, %v", c.Flow.MaxWorkers, err)
 	}
 	if _, err := Load(writeConfig(t, "[roles.implementer]\nallow = 3\n")); err == nil {
 		t.Error("allow = 3 accepted")

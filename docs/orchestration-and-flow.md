@@ -270,7 +270,7 @@ flow에서 위험한 명령이 실제로 거부되는지 먼저 확인하세요.
 |---|---|---|---|---|
 | 누가 계획하나 | 채팅의 코디네이터 모델이 CLI 호출로. 계획 스키마 없음 | 없음. herdr를 부리는 에이전트나 스크립트가 정함 | 세션의 Claude가 주입된 규약대로(`Goal:`, `Done when:`) | headless planner(`--json-schema`)가 한 번, 구조 검사(30개 이하, 역할, 파일, 순환 없음)와 한 번의 수정 |
 | 작업 나누기 | `task-create --spec --deps`로 DAG(pending, ready, dispatched, completed, failed, blocked) | `pane split` + `agent start` + `agent prompt` | Agent 도구 서브에이전트, 파일·관심사·호스트마다 하나 | 읽기/쓰기, 역할, 브리프, 완료 기준, 파일, 의존을 가진 작업. 같은 파일을 쓰는 작업은 서로 의존하라고 planner에 지시(검사하지는 않음, 겹치면 resolver) |
-| 병렬 | "한 번에 4개 안팎", 끝나는 대로 더. 중첩 깊이 제한. `--on`으로 다른 머신의 작업자 | 제한 없음, 실행 수 조절 없음(#5449 not planned) | 한 메시지 `max_parallel`(6), 동시 `max_subagents`(10) | ready queue, flow당 `--max-par`(4), 모든 flow 합쳐 CPU/2 |
+| 병렬 | "한 번에 4개 안팎", 끝나는 대로 더. 중첩 깊이 제한. `--on`으로 다른 머신의 작업자 | 제한 없음, 실행 수 조절 없음(#5449 not planned) | 한 메시지 `max_parallel`(6), 동시 `max_subagents`(10) | ready queue, flow당 `--max-workers`(4), 모든 flow 합쳐 CPU/2 |
 | 격리 | 기본은 같은 폴더(`--worktree current`), 요청하거나 충돌할 때만 하위 worktree. 전권 플래그 기본 | 호출하는 쪽이 정함 | 같은 폴더, 같은 권한 모드. "한 파일에 두 에이전트 금지"는 프롬프트 규칙일 뿐 | 쓰기 작업마다 worktree, 읽기 작업은 편집 도구 없이 원래 checkout에서(쓰기 작업에 의존하면 스냅샷에서), 역할별 권한, 가드, `.claude/`·`.mcp.json` 커밋 거절. 거부된 호출은 `needs_approval` |
 | 병합 | 자동 아님. 코디네이터나 사람이 git이나 Orca PR 화면으로 | 없음 | 없음(한 폴더) | `adhoc/flow-<id>`에 하나씩 `--no-ff`, 충돌은 resolver. 사용자 브랜치는 건드리지 않음 |
 | 검증·리뷰 | 단계 없음. 코디네이터가 `worker_done`을 읽고 빈 곳만 다시 확인, 리뷰는 선택한 작업자 | 없음("현재 diff 리뷰" 예시 레시피만) | reviewer·tester를 규약이 요구, 고치기 2회까지(모델이 따르는 정도에 달림) | 병합 대기열이 빌 때마다 `--verify`, 쓰기 작업마다 병합 뒤 reviewer JSON 판정, 1회 재시도. 읽기 작업은 리뷰 없음 |
@@ -428,7 +428,7 @@ Cloud, Microsoft Foundry에서 쓸 수 있다고 하고, "모든 provider에서 
   도구. `Workflow yes`면 세션에서 ultracode를 시험해 볼 수 있습니다.
 - `Structured output probe` 줄: flow planner와 같은 `--json-schema` 호출. 내용이 `structured output OK; requested <모델>,
   served <모델>; ...`이면 표시가 `✓`든 `⚠`든 flow가 동작합니다. `⚠`와 함께 `→ gateway reports no cost`가 나오면 USD
-  예산이 어림값일 뿐이니 `--budget-tokens`를 쓰세요. `→ the gateway serves <모델> for haiku`는 게이트웨이가 모델을 바꿔
+  예산이 지켜지지 않으니(flow 화면에 `USD budget not enforced`) `--budget-tokens`를 쓰세요. `→ the gateway serves <모델> for haiku`는 게이트웨이가 모델을 바꿔
   보낸다는 뜻입니다. `✗`(예: `no structured_output in the result`)일 때만 planner와 reviewer가 동작하지 않으니 `M-a`를
   쓰세요.
 
@@ -452,7 +452,7 @@ adhoc flow new "<목표>" ──▶ 저널에 flow 행 ──▶ daemon이 숨�
                                                   (터미널을 닫아도 계속, 재부팅 뒤 adhoc을 실행하면 daemon이 다시 띄움)
  ① plan       planner: claude -p --json-schema (읽기 전용) ─▶ 작업 1~30개 {id, role, read|write, deps, brief,
               acceptance, files}. 검증 실패면 한 번 고쳐 달라고 다시 요청
- ② work       ready queue: 의존 작업이 끝나고 자리가 나면 바로 시작 (flow당 max-par, 모든 flow 합쳐 CPU/2)
+ ② work       ready queue: 의존 작업이 끝나고 자리가 나면 바로 시작 (flow당 max workers, 모든 flow 합쳐 CPU/2)
               ├ 쓰기 작업: 자기 worktree(브랜치 adhoc/flow-<id>-<작업>)에서 headless claude -p ─▶ 커밋
               └ 읽기 작업: 체크아웃이나 flow 브랜치 스냅샷에서, 편집 도구 없이 (Bash는 역할의 허용 규칙대로)
               거부된 도구 호출 ─▶ 그 작업만 needs_approval (나머지는 계속)
@@ -517,8 +517,8 @@ adhoc flow new "<목표>" ──▶ 저널에 flow 행 ──▶ daemon이 숨�
 | 플래그 | 뜻 |
 |---|---|
 | `--cwd D` | flow가 일할 폴더(worktree를 쓰려면 커밋이 하나 이상 있는 git 저장소) |
-| `--max-par N` | 이 flow의 동시 작업자 수(기본 `[flow] max_par` = 4) |
-| `--model M` | planner와 작업자의 모델 |
+| `--max-workers N` | 이 flow가 동시에 돌리는 claude 프로세스 수: planner·작업자·리뷰어·충돌 해결·보고서 작성을 모두 셈(기본 `[flow] max_workers` = 4). 모든 flow를 합쳐서는 CPU/2까지. v0.10.4 전 이름 `--max-par`도 받음(둘을 다른 값으로 함께 주면 오류). `flow show --json`의 `options.maxPar` 키는 호환을 위해 그대로 |
+| `--model M` | flow의 모든 claude(planner·작업자·리뷰어·충돌 해결·보고서)의 모델. `claude --model`에 그대로 넘김(`sonnet`, `glm-5.3` …; 아래 "모델 선택") |
 | `--verify CMD` | 병합 뒤 flow worktree에서 돌릴 검사, 예: `'go test ./...'` |
 | `--report` | 끝에 HTML 보고서 |
 | `--budget-usd X`, `--budget-tokens N` | flow 전체 상한. **만들 때 정해지고** 나중에 설정을 바꿔도 그대로 |
@@ -547,7 +547,8 @@ adhoc flow new "<목표>" ──▶ 저널에 flow 행 ──▶ daemon이 숨�
 | `/` | 필터(목표, id, 폴더, 상태, 작업 id, 역할) |
 | `j`/`k`, `G`, `q`, `?` | 이동, 끝으로, 돌아가기, 도움말 |
 
-**새 flow 폼**(`N`, 팔레트 "New flow…")은 목표, 폴더, max-par, worktree/in-place, 모델만 받습니다. `--report`, `--verify`,
+**새 flow 폼**(`N`, 팔레트 "New flow…")은 목표, 폴더, Max workers, worktree/in-place, 모델만 받습니다(Max workers·Model
+칸에 커서를 두면 폼 아래에 짧은 설명이 나옴). `--report`, `--verify`,
 flow별 예산, `--budget-hard`, `--allow-remote`, `--yolo`, `--allow-claude-config`는 아직 CLI에서만 줄 수 있습니다.
 설정 파일의 `[flow] verify`와 예산 기본값은 폼으로 만든 flow에도 적용됩니다.
 
@@ -561,8 +562,9 @@ flow별 예산, `--budget-hard`, `--allow-remote`, `--yolo`, `--allow-claude-con
 
 ```toml
 [flow]
-max_par = 4               # flow당 동시 작업자 (flow new --max-par)
-model = ""                # planner·작업자 모델 (빈 값 = claude 기본)
+max_workers = 4           # flow당 동시 claude 수: planner·작업자·리뷰어·충돌 해결·보고서 (flow new --max-workers)
+                          # 옛 이름 max_par도 읽음 (둘 다 있으면 max_workers가 이기고 경고)
+model = ""                # flow의 모든 claude 모델, 그대로 넘김 (빈 값 = --model 없이 claude 기본)
 mcp = "none"              # none | inherit | <mcp json 경로>
 verify = ""               # 병합 뒤 검사 명령
 budget_usd = 0            # 새 flow의 기본 상한 (0 = 없음)
@@ -581,6 +583,16 @@ allow = ["Bash(go test *)", "Bash(go build *)", "Bash(make *)", "Bash(npm test *
 [worktree]
 root = ""                 # 빈 값 = ~/.local/share/adhoc/worktrees, "repo" = 저장소 안
 ```
+
+**모델**: flow의 모든 단계(planner, 작업자, 리뷰어, 충돌 해결, 보고서)가 같은 모델을 씁니다. `--model`(새 flow 폼의
+Model 칸) → `[flow] model` 순이고, 이름은 그대로 `claude --model`에 넘기므로 `glm-5.3` 같은 게이트웨이 모델 id도
+됩니다. 둘 다 비면 `--model` 없이 돌려 Claude Code가 고릅니다: `ANTHROPIC_MODEL`(`~/.claude/settings.json`의 `env` 등) →
+Claude 설정의 `model` → Claude 기본 모델(이것도 sonnet/opus 별칭이라 `ANTHROPIC_DEFAULT_SONNET_MODEL`/`_OPUS_MODEL`
+매핑을 따름). `--model`에 별칭(`haiku` 등)을 주면 `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL` 매핑을 따릅니다. flow는 `--setting-sources user`로 돌므로 프로젝트의
+`.claude/settings*.json`에 둔 모델·`env`는 적용되지 않습니다. planner와 리뷰어는 `--json-schema`(구조화 출력)에 기대므로
+게이트웨이 모델을 쓰기 전에 `adhoc doctor --probe`의 `probe.schema` 줄(`requested …, served glm-5.3 …`)이 `✓`인지
+확인하세요. 게이트웨이가 비용을 알려 주지 않으면 USD 예산은 지켜지지 않으니(`USD budget not enforced`) 토큰 예산을 쓰세요.
+자세한 표는 [README의 모델 선택](../README.md#모델-선택)에 있습니다.
 
 바꿀 수 없는 값: 전체 작업자 상한(CPU/2), `--verify` 제한 시간(10분), 리뷰 뒤 재시도(1회), rate limit 재시도(3회, 5·15·45초
 간격), 계획 크기(30개), 실행 중에 들어온 승인 때문에 실행기 하나가 flow를 다시 도는 횟수(10회).
@@ -990,9 +1002,10 @@ CLI 메시지는 "직접 한 뒤 resume"이라고 하지만 `adhoc flow resume`�
 
 **회사 PC라면 한 번** `adhoc doctor --probe`를 돌려 `Structured output probe` 줄을 봅니다([3.3](#33-ultracode와의-관계-게이트웨이와-doctor---probe)).
 
-- `structured output OK; requested haiku, served <모델>`이면(`✓`든 `⚠`든) flow를 쓸 수 있습니다. `✗`면 flow는 안 됩니다.
-- `served`가 다른 모델이거나 `haiku` 별칭이 실패하면 `ANTHROPIC_DEFAULT_HAIKU_MODEL`로 게이트웨이의 모델 이름을 지정하세요
-  ([README 설치 4번](../README.md#회사-wsl2-pc-체크리스트)).
+- `structured output OK; requested claude's default`(또는 `[flow] model`의 값)`, served <모델>`이면(`✓`든 `⚠`든) flow를
+  쓸 수 있습니다. `✗`면 flow는 안 됩니다.
+- `✗ model`이면 `[flow] model`을 게이트웨이의 모델 id(예: `glm-5.3`)로 정하거나 `~/.claude/settings.json`의 `env`에
+  `ANTHROPIC_MODEL`(그리고 `ANTHROPIC_DEFAULT_HAIKU_MODEL`)을 두세요([README 모델 선택](../README.md#모델-선택)).
 - `→ gateway reports no cost`가 나오면 아래 1단계에서 `--budget-usd` 대신 `--budget-tokens`를 쓰세요.
 
 (이 기록은 회사 게이트웨이가 아닌 환경에서 돌렸으므로 이 단계의 출력은 싣지 않았습니다.)
@@ -1078,7 +1091,7 @@ diff에서 다시 나옵니다.
 ```toml
 [flow]
 model = "haiku"
-max_par = 3
+max_workers = 3           # 시연 당시 이름은 max_par (지금도 읽음)
 ```
 
 설정에 `model`을 넣었다면 1단계의 `--model haiku`는 생략해도 됩니다(둘 다 있으면 플래그가 우선). `flow show`의
@@ -1445,7 +1458,7 @@ adhoc: task add-tib-pib-units has denials that make no safe rule (Edit: <worktre
 | flow 2 resume 뒤(이어 간 작업자 2, 새 작업자 1, 리뷰 3) | 49초 | +$0.0228 | +6 |
 | 버린 첫 시도(7단계의 `.claude/` 경로 문제) | 약 60초 | $0.0242 | 3 |
 
-haiku 기준입니다. 큰 모델과 큰 저장소에서는 시간과 비용이 훨씬 늘어납니다. 처음에는 `--max-par 2`와 예산(게이트웨이면
+haiku 기준입니다. 큰 모델과 큰 저장소에서는 시간과 비용이 훨씬 늘어납니다. 처음에는 `--max-workers 2`와 예산(게이트웨이면
 `--budget-tokens`)을 걸고 작은 목표로 시작하세요.
 
 ### 처음 쓸 때 걸리기 쉬운 것

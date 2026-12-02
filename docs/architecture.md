@@ -154,7 +154,7 @@ flow는 저널(`flows`, `flow_tasks`)에서 따로 이어집니다: daemon이 �
 ```text
 adhoc flow new ─▶ DB에 flow 행 ─▶ daemon이 flow-<id> 창에 adhoc flow run <id>
   run: planner (claude -p, JSON 계획) ─▶ 작업 DAG
-       ready queue: 의존성이 풀린 작업 ─▶ 전역 슬롯(flock, NumCPU/2) + flow별 max-par
+       ready queue: 의존성이 풀린 작업 ─▶ 전역 슬롯(flock, NumCPU/2) + flow별 max workers
           읽기 작업: 체크아웃이나 flow 브랜치 스냅샷에서, 편집 도구 없이
           쓰기 작업: <worktree root>/<repo>-<hash8>/flow-<id>-<task>, 브랜치 adhoc/flow-<id>-<task>
           작업자 커밋 전: 보호 경로 검사(.claude/**, .mcp.json) ─▶ 걸리면 작업 실패, worktree 유지
@@ -250,7 +250,7 @@ Claude의 파일은 읽기만 하며, 읽을 때 NUL·쓰다 만 줄·잘린 파
 |---|---|
 | Claude 설정 | `~/.claude/settings.json`, `~/.claude.json`을 절대 쓰지 않음. 신뢰 대화상자는 사용자 동의 시 키 입력으로만 답함. slash 명령을 대신 입력하지 않음 |
 | tmux | 항상 `-L adhoc`(또는 `ADHOC_SOCKET`). 테스트는 `adhoc-test-*`/`adhoc-e2e-*`/`adhoc-smoke-*` 소켓만. 기본 서버는 건드리지 않음 |
-| 환경 변수 | 서버는 허용목록 env로 시작(`ANTHROPIC_*`, 프록시, `WSL_*` 등). `CLAUDECODE`, `CLAUDE_CODE_*`, `TMUX`는 passthrough로도 못 들어옴 → Claude Code 안에서 실행해도 부모의 신원을 물려받지 않음 |
+| 환경 변수 | 서버는 허용목록 env로 시작(`ANTHROPIC_*`, 프록시, `WSL_*`, v0.10.4부터 Claude Code의 게이트웨이·모델 변수 `envx.ClaudeConfigNames`: `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `DISABLE_PROMPT_CACHING*` 등). `CLAUDECODE`, `CLAUDE_PID`, `TMUX`는 passthrough로도 못 들어오고, 그 밖의 `CLAUDE_CODE_*`(`ENTRYPOINT`, `SESSION_ID`, `SSE_PORT` …)는 passthrough에 정확한 이름으로 적어야 들어옴 → Claude Code 안에서 실행해도 부모의 신원을 물려받지 않음. flow 작업자·AI 커밋도 이 환경을 씀 |
 | 화면에 그리는 외부 텍스트 | 세션 제목, 경로, 리포트 제목, git 출력, 원격 출력, claude 메시지는 제어 문자·escape 시퀀스를 지우거나(`^[`로) 보이게 바꾼 뒤 그림. tmux 포맷 문자(`#`)도 이스케이프 |
 | 원격 명령 가드 | Bash PreToolUse 동기 hook이 원격 도구 호출을 풀어 보고 위험 패턴·critical 호스트의 쓰기에 확인(대화형) 또는 거부(무인). 파싱 실패·시간 초과는 fail closed. 사고 방지용 안전망이지 권한 경계는 아님 |
 | 가드: 로컬 스크립트 (v0.10) | 명령이 실행하는 로컬 파일(`bash f`, `source f`, `. f`, `./f`, 경로, 감싸기 뒤)을 제한된 리더(크기 상한, 일반 파일만, FIFO·장치 거부, 공유 시간·작업 예산)로 읽어 셸 스크립트는 같은 규칙으로 3단계까지(순환 안전), 인터프리터 스크립트와 64 KiB 넘는·더 깊은 스크립트는 텍스트로 검사. 사유는 `file:line`만, 파일 내용은 인용하지 않음. `vim -c`/`+`/`--cmd`/`-S`/`-s`의 셸(Ex 수식어, `:normal`, `feedkeys()` 포함)과 `:w FILE`, `tmux send-keys`(pane별 줄 편집기로 여러 명령에 나눠 보낸 글자를 이어 봄; `ssh-<host>`·`=`·접두사·패턴 대상은 그 호스트의 명령, critical 호스트가 있으면 pane id·번호 대상도), tmux의 셸 명령 인자, `make`/`just` 레시피(요청한 대상과 선행 대상), 같은 줄에서 PATH에 넣은 폴더, 인터프리터 코드의 `system(…)` 문자열과 따옴표 안 셸 스크립트도 평가 (`internal/remote/guard_exec.go`, `guard_launch.go`, `guard_make.go`, `guard_interp.go`) |
@@ -262,7 +262,7 @@ Claude의 파일은 읽기만 하며, 읽을 때 NUL·쓰다 만 줄·잘린 파
 | 리포트 열기 | daemon이 이미 아는 리포트 경로만 열고, 셸 없이 argv로 실행(`wslview`, `explorer.exe`, `xdg-open`), 5초 제한 |
 | Claude 백그라운드 세션 | `claude agents --json`(읽기 전용)과 사용자가 고른 `claude attach <id>`만. stop/rm/respawn/`--bg`는 절대 실행하지 않음 |
 | self-update | https만, 크기 제한, 하나의 마감 시간; `checksums.txt`의 sha256 검증 뒤에만 압축 해제; `adhoc` 일반 파일만(ELF 확인); 같은 디렉터리의 임시 파일 → rename(원자적); 실패하면 임시 파일 삭제, 대상은 그대로; 사용자가 쓸 수 없는 대상은 받기 전에 거절 |
-| doctor | 아무것도 고치지 않음(가드 입력용 `permissions.deny`도 출력만). 비밀 값은 출력하지 않고(변수 이름만, `ANTHROPIC_DEFAULT_*_MODEL`로 지정한 모델은 변수 이름으로), probe 오류의 토큰은 `***` |
+| doctor | 아무것도 고치지 않음(가드 입력용 `permissions.deny`도 출력만). 비밀 값(토큰·키)은 출력하지 않음(gateway.env는 변수 이름만). 모델 id는 비밀이 아니어서 probe가 `glm-5.3 ($ANTHROPIC_MODEL)`처럼 그 값과 같은 변수와 함께 보여 줌. probe 오류의 토큰은 `***` |
 | 제어 소켓 | 사용자 런타임 디렉터리의 unix socket(다른 사용자는 접근 불가) |
 
 **믿는 것**: 같은 사용자 계정(그 계정의 프로세스는 adhoc 소켓·DB에 접근 가능), 사용자가 설치한 claude·tmux·ssh·git,

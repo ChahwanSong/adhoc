@@ -82,6 +82,10 @@ type Config struct {
 	// Warnings lists problems in the file that were skipped instead of
 	// failing the load (e.g. a [keys] value of the wrong type).
 	Warnings []string `toml:"-"`
+	// Deprecated lists old setting names the file uses that still work
+	// (e.g. flow.max_par); doctor's config check suggests the new names.
+	// Unlike Warnings, the launcher does not print them.
+	Deprecated []string `toml:"-"`
 }
 
 // Profile is a named set of claude launch options. Empty strings mean "omit
@@ -212,15 +216,21 @@ func CheckRule(r string) error {
 	return nil
 }
 
-// DefaultFlowMaxPar is flow.max_par's default: the most workers one flow
-// runs at once.
-const DefaultFlowMaxPar = 4
+// DefaultFlowMaxWorkers is flow.max_workers' default: the most claude
+// processes one flow runs at once.
+const DefaultFlowMaxWorkers = 4
 
 // FlowConfig configures the flow engine (v0.8).
 type FlowConfig struct {
-	// MaxPar is the most workers one flow runs at once (`adhoc flow new
-	// --max-par` overrides it); Load turns <= 0 into DefaultFlowMaxPar.
-	MaxPar int `toml:"max_par"`
+	// MaxWorkers is the most claude processes one flow runs at once
+	// (planner, task workers, reviewers, resolver, reporter; every flow
+	// together is also capped at CPUs/2). `adhoc flow new --max-workers`
+	// overrides it; Load turns <= 0 into DefaultFlowMaxWorkers.
+	MaxWorkers int `toml:"max_workers"`
+	// MaxParOld is max_par, the name of max_workers before v0.10.4: Load
+	// copies it into MaxWorkers when max_workers is not set (max_workers
+	// wins when both are, with a warning) and then clears it.
+	MaxParOld int `toml:"max_par"`
 	// Model is the default --model of the planner and the workers ("" =
 	// claude's own default).
 	Model string `toml:"model"`
@@ -459,7 +469,7 @@ func Default() Config {
 		Notify:        NotifyConfig{Bell: true},
 		Orchestration: OrchestrationConfig{MaxParallel: DefaultMaxParallel},
 		Roles:         DefaultRoles(),
-		Flow: FlowConfig{MaxPar: DefaultFlowMaxPar, MCP: FlowMCPNone, WorkerTimeout: DefaultFlowWorkerTimeout,
+		Flow: FlowConfig{MaxWorkers: DefaultFlowMaxWorkers, MCP: FlowMCPNone, WorkerTimeout: DefaultFlowWorkerTimeout,
 			StallTimeout: DefaultFlowStallTimeout, StallRetries: DefaultFlowStallRetries, PlannerTimeout: DefaultFlowPlannerTimeout},
 		Reports: ReportsConfig{Port: DefaultReportsPort},
 		Limits:  LimitsConfig{MaxSessionsWarn: DefaultMaxSessionsWarn},
@@ -545,6 +555,21 @@ func Load(path string) (Config, error) {
 		cfg.Profiles[name] = p
 	}
 	cfg.Flow = fc.Flow
+	var flowWarn []string
+	if md.IsDefined("flow", "max_par") {
+		switch {
+		case md.IsDefined("flow", "max_workers") && cfg.Flow.MaxParOld == cfg.Flow.MaxWorkers:
+			// The same value under both names: nothing conflicts.
+			cfg.Deprecated = append(cfg.Deprecated, "flow.max_par is the old name of flow.max_workers (both set to the same value); delete max_par")
+		case md.IsDefined("flow", "max_workers"):
+			flowWarn = append(flowWarn, fmt.Sprintf("flow.max_par = %d and flow.max_workers = %d are both set (max_par is the old name); using max_workers",
+				cfg.Flow.MaxParOld, cfg.Flow.MaxWorkers))
+		default:
+			cfg.Flow.MaxWorkers = cfg.Flow.MaxParOld
+			cfg.Deprecated = append(cfg.Deprecated, "flow.max_par is the old name of flow.max_workers (still read); rename it")
+		}
+	}
+	cfg.Flow.MaxParOld = 0
 	cfg.Reports = fc.Reports
 	cfg.Limits = fc.Limits
 	cfg.Worktree = fc.Worktree
@@ -583,6 +608,7 @@ func Load(path string) (Config, error) {
 	cfg.Warnings = append(cfg.Warnings, cfg.Remote.normalize()...)
 	cfg.Warnings = append(cfg.Warnings, cfg.normalize()...)
 	cfg.Warnings = append(cfg.Warnings, mcpWarn...)
+	cfg.Warnings = append(cfg.Warnings, flowWarn...)
 	return cfg, nil
 }
 
@@ -672,8 +698,8 @@ func (c *Config) normalize() (warnings []string) {
 		warnings = append(warnings, fmt.Sprintf("reports.port %d is not a TCP port; using %d", c.Reports.Port, DefaultReportsPort))
 		c.Reports.Port = DefaultReportsPort
 	}
-	if c.Flow.MaxPar <= 0 {
-		c.Flow.MaxPar = d.Flow.MaxPar
+	if c.Flow.MaxWorkers <= 0 {
+		c.Flow.MaxWorkers = d.Flow.MaxWorkers
 	}
 	c.Flow.Model = strings.TrimSpace(c.Flow.Model)
 	if strings.HasPrefix(c.Flow.Model, "-") {

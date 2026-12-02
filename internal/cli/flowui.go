@@ -33,7 +33,7 @@ const maxTailRead = 1 << 20
 
 // formFlowNew runs the new-flow form; the flow starts in its window.
 func (a *app) formFlowNew(p paths.Paths, cfg config.Config) error {
-	d := form.FlowNewDefaults{Cwd: newFormDir(p), MaxPar: cfg.Flow.MaxPar, Model: cfg.Flow.Model}
+	d := form.FlowNewDefaults{Cwd: newFormDir(p), MaxWorkers: cfg.Flow.MaxWorkers, Model: cfg.Flow.Model}
 	return form.RunFlowNew(d, func(fp form.FlowNewParams) (string, error) {
 		// A config whose flow budget could not be read creates no flow
 		// (it would run without its ceiling).
@@ -46,7 +46,7 @@ func (a *app) formFlowNew(p paths.Paths, cfg config.Config) error {
 			return "", err
 		}
 		defer closeStore()
-		o := flow.Options{MaxPar: fp.MaxPar, InPlace: fp.InPlace, Model: fp.Model,
+		o := flow.Options{MaxWorkers: fp.MaxWorkers, InPlace: fp.InPlace, Model: fp.Model,
 			BudgetUSD: cfg.Flow.BudgetUSD, BudgetTokens: cfg.Flow.BudgetTokens}
 		f, err := j.Create(context.Background(), fp.Goal, fp.Cwd, o)
 		if err != nil {
@@ -244,7 +244,9 @@ func spendLine(v flowView) string {
 	if v.Spend.Calls == 0 && !v.Options.Budgeted() {
 		return ""
 	}
-	line := "spent " + flow.SpendText(v.Options, flow.Spend{CostUSD: v.Spend.CostUSD, Usage: v.Spend.Usage})
+	s := flow.ViewSpend(v.Spend.CostUSD, 0, v.Spend.Unpriced)
+	s.Usage = v.Spend.Usage
+	line := "spent " + flow.SpendText(v.Options, s)
 	if n := v.Spend.Stalls + v.Spend.Timeouts; n > 0 {
 		line += fmt.Sprintf(" · %d stall(s), %d timeout(s)", v.Spend.Stalls, v.Spend.Timeouts)
 	}

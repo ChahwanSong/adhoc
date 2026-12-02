@@ -15,8 +15,9 @@
 // Tab switches to the Hosts tab (hosts.go, v0.7): the remote inventory
 // with reachability, SSH windows and quick exec. M-h (a daemon focus
 // request, Snapshot.TabSeq) opens it from anywhere. The Flows tab
-// (flows.go, v0.8) follows the flow engine's flows; Tab cycles through
-// the tabs of the tab line, Shift+Tab backwards.
+// (flows.go, v0.8) follows the flow engine's flows and is always in the
+// tab line, even before the first flow (v0.10.4); Tab cycles through the
+// tabs of the tab line, Shift+Tab backwards.
 package sidebar
 
 import (

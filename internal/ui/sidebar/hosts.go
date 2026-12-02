@@ -211,29 +211,28 @@ func (m *model) setTab(tab string) {
 // line.
 func (m *model) cycleTab(dir int) { m.setTab(nextTab(m.snap, m.tab, dir)) }
 
-// visibleTabs are the tabs of the tab line: Sessions, Hosts when the
-// inventory has hosts, Flows when there are flows and Reports when there
-// are reports (each also while it is the active tab).
+// visibleTabs are the tabs of the tab line: Sessions and Flows always
+// (Flows has no global key, so the tab line is how Tab reaches it even
+// before the first flow), Hosts when the inventory has hosts and Reports
+// when there are reports (each also while it is the active tab).
 func visibleTabs(s rpc.Snapshot, active string) []string {
 	tabs := []string{rpc.TabSessions}
 	if len(s.Hosts) > 0 || active == rpc.TabHosts {
 		tabs = append(tabs, rpc.TabHosts)
 	}
-	if len(s.Flows) > 0 || active == rpc.TabFlows {
-		tabs = append(tabs, rpc.TabFlows)
-	}
+	tabs = append(tabs, rpc.TabFlows)
 	if len(s.Reports) > 0 || active == rpc.TabReports {
 		tabs = append(tabs, rpc.TabReports)
 	}
 	return tabs
 }
 
-// nextTab is the tab dir steps from cur in the tab line. With only the
-// Sessions tab drawn, Tab still visits the (empty) Hosts, Flows and
-// Reports tabs, which say how to fill them.
+// nextTab is the tab dir steps from cur in the tab line. While Hosts,
+// Flows and Reports are all empty, Tab also visits the (undrawn) Hosts
+// and Reports tabs, which say how to fill them.
 func nextTab(s rpc.Snapshot, cur string, dir int) string {
 	tabs := visibleTabs(s, cur)
-	if len(tabs) == 1 {
+	if len(s.Hosts) == 0 && len(s.Flows) == 0 && len(s.Reports) == 0 {
 		tabs = []string{rpc.TabSessions, rpc.TabHosts, rpc.TabFlows, rpc.TabReports}
 	}
 	i := max(slices.Index(tabs, cur), 0)
@@ -433,10 +432,12 @@ func (p painter) tabLine(s rpc.Snapshot, tab string) (string, []hit) {
 		}
 	}
 	type part struct {
-		tab, label, short, count string
-		alert                    bool // the count in the needs-input colour
+		tab, label, short, tiny, count string // count "": none drawn
+		shortCount                     string // with the short labels, if not count
+		alert                          bool   // the count in the needs-input colour
 	}
 	hostsCount := fmt.Sprintf("%d/%d", up, total)
+	hostsShort := hostsCount
 	if n := openSSH(s); n > 0 {
 		hostsCount += fmt.Sprintf(" %s %d ssh", p.ic.Dot, n)
 	}
@@ -444,62 +445,82 @@ func (p painter) tabLine(s rpc.Snapshot, tab string) (string, []hit) {
 	for _, t := range visibleTabs(s, tab) {
 		switch t {
 		case rpc.TabSessions:
-			parts = append(parts, part{tab: t, label: "Sessions", short: "Sess", count: strconv.Itoa(len(s.Sessions))})
+			parts = append(parts, part{tab: t, label: "Sessions", short: "Sess", tiny: "Ses", count: strconv.Itoa(len(s.Sessions))})
 		case rpc.TabHosts:
-			parts = append(parts, part{tab: t, label: "Hosts", short: "Hosts", count: hostsCount})
+			parts = append(parts, part{tab: t, label: "Hosts", short: "Hosts", tiny: "Hst", count: hostsCount, shortCount: hostsShort})
 		case rpc.TabFlows:
 			// Flows: how many there are, "!" when one waits for approval.
-			pt := part{tab: t, label: "Flows", short: "Flows", count: strconv.Itoa(len(s.Flows))}
+			// It is drawn even with no flows (so Tab and a click reach its
+			// empty state), but then without a "0" that would only crowd
+			// out the counts that say something.
+			pt := part{tab: t, label: "Flows", short: "Flows", tiny: "Flw"}
+			if len(s.Flows) > 0 {
+				pt.count = strconv.Itoa(len(s.Flows))
+			}
 			if flowAlerts(s) > 0 {
 				pt.count += "!"
 				pt.alert = true
 			}
 			parts = append(parts, pt)
 		case rpc.TabReports:
-			parts = append(parts, part{tab: t, label: "Reports", short: "Rpts", count: reportsCount(s)})
+			parts = append(parts, part{tab: t, label: "Reports", short: "Rpts", tiny: "Rpt", count: reportsCount(s)})
 		}
 	}
-	// Narrow sidebars first use the short labels, then keep only the
-	// active tab's count (and an alert such as Flows' "!"), then drop the
-	// counts: the counts matter more than the long labels.
+	// Narrow sidebars first use the short labels and tighter gaps, then
+	// keep only the active tab's count (and an alert such as Flows' "!"),
+	// then drop the counts: the counts matter more than the long labels.
+	// The three-letter labels keep all four tabs on the 20-cell minimum.
 	const (
 		countsAll = iota
 		countsActive
 		countsNone
 	)
+	const (
+		labelLong = iota
+		labelShort
+		labelTiny
+	)
 	showCount := func(mode int, pt part) bool {
-		return mode == countsAll || mode == countsActive && (pt.tab == tab || pt.alert)
+		return pt.count != "" && (mode == countsAll || mode == countsActive && (pt.tab == tab || pt.alert))
 	}
-	width := func(mode int, short bool, gap int) int {
+	countOf := func(pt part, size int) string {
+		if size != labelLong && pt.shortCount != "" {
+			return pt.shortCount // Hosts' "· 2 ssh" goes first
+		}
+		return pt.count
+	}
+	labelOf := func(pt part, size int) string {
+		switch size {
+		case labelShort:
+			return pt.short
+		case labelTiny:
+			return pt.tiny
+		}
+		return pt.label
+	}
+	width := func(mode, size, gap int) int {
 		w := 1 + gap*(len(parts)-1)
 		for _, pt := range parts {
-			if short {
-				w += textWidth(pt.short)
-			} else {
-				w += textWidth(pt.label)
-			}
+			w += textWidth(labelOf(pt, size))
 			if showCount(mode, pt) {
-				w += 1 + textWidth(pt.count)
+				w += 1 + textWidth(countOf(pt, size))
 			}
 		}
 		return w
 	}
-	type layout struct {
-		mode  int
-		short bool
-		gap   int
-	}
-	pick := layout{countsNone, true, 2}
+	type layout struct{ mode, size, gap int }
+	pick := layout{countsNone, labelTiny, 1}
 	for _, l := range []layout{
-		{countsAll, false, 3}, {countsAll, true, 2}, {countsActive, false, 2},
-		{countsActive, true, 2}, {countsNone, false, 2},
+		{countsAll, labelLong, 3}, {countsAll, labelShort, 2}, {countsAll, labelShort, 1},
+		{countsActive, labelLong, 2}, {countsActive, labelShort, 2}, {countsActive, labelShort, 1},
+		{countsActive, labelTiny, 1}, {countsNone, labelLong, 2}, {countsNone, labelShort, 1},
 	} {
-		if width(l.mode, l.short, l.gap) <= p.w {
+		if width(l.mode, l.size, l.gap) <= p.w {
 			pick = l
 			break
 		}
 	}
-	short, gap := pick.short, pick.gap
+	gap := pick.gap
 	segs := []seg{{text: " "}}
 	var hits []hit
 	x := 1
@@ -513,10 +534,7 @@ func (p painter) tabLine(s rpc.Snapshot, tab string) (string, []hit) {
 		if active {
 			col = p.th.Accent
 		}
-		label := pt.label
-		if short {
-			label = pt.short
-		}
+		label := labelOf(pt, pick.size)
 		w := textWidth(label)
 		segs = append(segs, seg{text: label, fg: col, bold: active, ul: active})
 		if showCount(pick.mode, pt) {
@@ -524,8 +542,9 @@ func (p painter) tabLine(s rpc.Snapshot, tab string) (string, []hit) {
 			if pt.alert {
 				countCol = p.pulse()
 			}
-			segs = append(segs, seg{text: " " + pt.count, fg: countCol})
-			w += 1 + textWidth(pt.count)
+			count := countOf(pt, pick.size)
+			segs = append(segs, seg{text: " " + count, fg: countCol})
+			w += 1 + textWidth(count)
 		}
 		hits = append(hits, hit{x0: x, x1: x + w, session: -1, tab: pt.tab})
 		x += w

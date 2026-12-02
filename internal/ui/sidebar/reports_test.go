@@ -36,9 +36,13 @@ func TestRenderReportsTab(t *testing.T) {
 	if l := plain(lines[3]); !strings.Contains(l, "Sessions") || !strings.Contains(l, "Reports") {
 		t.Errorf("sessions tab line = %q", l)
 	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab}) // the empty Flows tab first
+	if m.tab != rpc.TabFlows {
+		t.Fatalf("Tab with reports only -> %q, want flows", m.tab)
+	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	if m.tab != rpc.TabReports {
-		t.Fatalf("Tab with reports only -> %q, want reports", m.tab)
+		t.Fatalf("Tab Tab with reports only -> %q, want reports", m.tab)
 	}
 	out := m.View().Content
 	lines = checkBox(t, out, 40, 40)
@@ -84,15 +88,15 @@ func TestRenderReportsTab(t *testing.T) {
 		}
 	}
 
-	// Four tabs: the default 34-cell sidebar keeps only the active tab's
-	// count and tightens the gaps, a narrower one uses short labels;
-	// nothing is wider than the sidebar.
+	// Four tabs: the default 34-cell sidebar keeps every count with short
+	// labels and one-cell gaps, a narrower one keeps only the active
+	// tab's count; nothing is wider than the sidebar.
 	s.Hosts = []rpc.HostView{{Name: "gpu1", Group: "lab"}}
 	s.Flows = []rpc.FlowView{{ID: "f1", Goal: "x", State: "done"}}
 	m.apply(s)
 	m.width = 34
 	lines = checkBox(t, m.View().Content, 34, 40)
-	if l := plain(lines[3]); !strings.Contains(l, "Sessions  Hosts  Flows  Reports 3") {
+	if l := plain(lines[3]); !strings.Contains(l, "Sess 4 Hosts 0/1 Flows 1 Rpts 3") {
 		t.Errorf("34-cell four-tab line = %q", l)
 	}
 	m.width = 30

@@ -41,7 +41,9 @@ func typed(s string) []tea.Msg {
 }
 
 // TestFlowNewForm: the goal is required and may span lines (M-Enter);
-// the folder must exist; max-par is a small number; in-place toggles;
+// the folder must exist; max workers is a small number (its field shows
+// what it limits, the model field that the name goes verbatim to claude
+// --model); in-place toggles;
 // Enter submits what the fields say, and the form shows the result.
 func TestFlowNewForm(t *testing.T) {
 	home := t.TempDir()
@@ -50,7 +52,7 @@ func TestFlowNewForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	var sent []FlowNewParams
-	m := newFlowNew(FlowNewDefaults{Cwd: proj, MaxPar: 4, Model: "haiku"}, home, func(p FlowNewParams) (string, error) {
+	m := newFlowNew(FlowNewDefaults{Cwd: proj, MaxWorkers: 4, Model: "haiku"}, home, func(p FlowNewParams) (string, error) {
 		sent = append(sent, p)
 		return "flow 3f2a9c1b started", nil
 	})
@@ -64,13 +66,13 @@ func TestFlowNewForm(t *testing.T) {
 		t.Errorf("goal = %q", got)
 	}
 	v := stripANSI(m.View().Content)
-	for _, want := range []string{"New flow", "Goal", "Folder", "~/proj", "Max-par", "4 (config default)", "worktrees", "haiku (config default)"} {
+	for _, want := range []string{"New flow", "Goal", "Folder", "~/proj", "Max workers", "4 (config default)", "worktrees", "haiku (config default)"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("form lacks %q:\n%s", want, v)
 		}
 	}
 
-	// A bad folder, a bad max-par.
+	// A bad folder, a bad max workers.
 	feed(m, tea.KeyPressMsg{Code: tea.KeyTab})
 	m.dir.SetValue("~/missing")
 	if feed(m, tea.KeyPressMsg{Code: tea.KeyEnter}) || len(sent) != 0 || !strings.Contains(m.err, "no such directory") {
@@ -79,18 +81,24 @@ func TestFlowNewForm(t *testing.T) {
 	m.dir.SetValue("~/proj")
 	feed(m, tea.KeyPressMsg{Code: tea.KeyTab})
 	feed(m, typed("0")...)
-	if feed(m, tea.KeyPressMsg{Code: tea.KeyEnter}) || len(sent) != 0 || !strings.Contains(m.err, "max-par") {
-		t.Fatalf("bad max-par: err %q", m.err)
+	if v := stripANSI(m.View().Content); !strings.Contains(v, "most claude processes this flow runs at once") || !strings.Contains(v, "CPUs/2") {
+		t.Errorf("max workers field without its hint:\n%s", v)
 	}
-	m.maxPar.SetValue("2")
+	if feed(m, tea.KeyPressMsg{Code: tea.KeyEnter}) || len(sent) != 0 || !strings.Contains(m.err, "max workers") {
+		t.Fatalf("bad max workers: err %q", m.err)
+	}
+	m.maxWorkers.SetValue("2")
 	feed(m, tea.KeyPressMsg{Code: tea.KeyTab}, tea.KeyPressMsg{Code: ' ', Text: " "}) // in place
 	feed(m, tea.KeyPressMsg{Code: tea.KeyTab})
 	feed(m, typed("sonnet")...)
+	if v := stripANSI(m.View().Content); !strings.Contains(v, "claude --model") || !strings.Contains(v, "glm-5.3") {
+		t.Errorf("model field without its hint:\n%s", v)
+	}
 	feed(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if len(sent) != 1 {
 		t.Fatalf("sent %v", sent)
 	}
-	want := FlowNewParams{Goal: "README에 사용법\nand tests", Cwd: proj, MaxPar: 2, InPlace: true, Model: "sonnet"}
+	want := FlowNewParams{Goal: "README에 사용법\nand tests", Cwd: proj, MaxWorkers: 2, InPlace: true, Model: "sonnet"}
 	if sent[0] != want {
 		t.Errorf("sent %+v, want %+v", sent[0], want)
 	}

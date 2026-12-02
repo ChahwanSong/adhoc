@@ -78,7 +78,7 @@ func TestFlowBudgetStopsNewWorkers(t *testing.T) {
 			ptask("c", "explorer", KindRead, "FAKE work cost 0.6", nil),
 			ptask("d", "explorer", KindRead, "FAKE work cost 0.6", []string{"c"}),
 		}})
-		h.newFlow("bu", Options{MaxPar: 1, BudgetUSD: 1})
+		h.newFlow("bu", Options{MaxWorkers: 1, BudgetUSD: 1})
 		err, ups := h.run(context.Background(), "bu")
 		if err != nil {
 			t.Fatal(err)
@@ -134,7 +134,7 @@ func TestFlowBudgetStopsNewWorkers(t *testing.T) {
 			ptask("b", "explorer", KindRead, "FAKE work cost 0\nFAKE work tokens 1000", nil),
 			ptask("c", "explorer", KindRead, "FAKE work cost 0\nFAKE work tokens 1000", nil),
 		}})
-		h.newFlow("bt", Options{MaxPar: 1, BudgetTokens: 1500})
+		h.newFlow("bt", Options{MaxWorkers: 1, BudgetTokens: 1500})
 		if err, _ := h.run(context.Background(), "bt"); err != nil {
 			t.Fatal(err)
 		}
@@ -188,7 +188,7 @@ func TestFlowBudgetResumeAfterRaise(t *testing.T) {
 		ptask("b", "explorer", KindRead, "FAKE work cost 0.6", nil),
 		ptask("c", "explorer", KindRead, "FAKE work cost 0.6", nil),
 	}})
-	h.newFlow("br", Options{MaxPar: 1, BudgetUSD: 1})
+	h.newFlow("br", Options{MaxWorkers: 1, BudgetUSD: 1})
 	if err, _ := h.run(context.Background(), "br"); err != nil {
 		t.Fatal(err)
 	}
@@ -565,7 +565,7 @@ func TestBudgetFormatting(t *testing.T) {
 // of it reserved waits for a release instead of stopping the flow; a
 // per-worker cap below the share is used as is.
 func TestReserveBudget(t *testing.T) {
-	r := &run{e: &Engine{}, parent: context.Background(), opts: Options{BudgetUSD: 1}, maxPar: 2,
+	r := &run{e: &Engine{}, parent: context.Background(), opts: Options{BudgetUSD: 1}, maxWorkers: 2,
 		tasks: map[string]*store.FlowTask{"a": {State: TaskPending}, "b": {State: TaskPending}, "c": {State: TaskPending}}}
 	ctx := context.Background()
 	g1, err := r.reserveBudget(ctx, 0)
@@ -627,7 +627,7 @@ func TestReserveBudget(t *testing.T) {
 	}
 
 	// A per-worker cap below the share.
-	r2 := &run{e: &Engine{}, parent: context.Background(), opts: Options{BudgetUSD: 1}, maxPar: 4}
+	r2 := &run{e: &Engine{}, parent: context.Background(), opts: Options{BudgetUSD: 1}, maxWorkers: 4}
 	if g, err := r2.reserveBudget(ctx, 0.2); err != nil || g.usd != 0.2 || g.flowCap || g.held != 0.2 {
 		t.Errorf("grant with a $0.20 worker cap = %+v, %v", g, err)
 	}

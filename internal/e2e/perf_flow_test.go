@@ -4,13 +4,13 @@ package e2e
 
 // TestPerfFlows is an opt-in measurement (ADHOC_PERF=1, about 40 s, so
 // `make e2e` skips it), logged with go test -v: two flows of 12 fake
-// tasks each (8 read, 4 write, max-par 8) run in the daemon's hidden
+// tasks each (8 read, 4 write, max workers 8) run in the daemon's hidden
 // flow windows while the Flows tab is shown. It logs
 //
 //   - the CPU and RSS of the daemon, the sidebar, the inner tmux server
 //     and both `adhoc flow run` runners over a window with both flows
 //     working, next to the daemon's idle baseline;
-//   - how many workers ran at once (the per-flow max-par and the global
+//   - how many workers ran at once (the per-flow max workers and the global
 //     cap across runners, NumCPU/2 by default);
 //
 // and checks that `adhoc flow cancel` of one flow mid-run leaves no
@@ -75,7 +75,7 @@ func TestPerfFlows(t *testing.T) {
 		data := string(mustJSON(t, testPlan{Tasks: tasks, Notes: "perf"}))
 		planFile := filepath.Join(h.Root, "plan-"+name+".json")
 		h.writeFile(planFile, data)
-		out := h.MustCLI("flow", "new", "perf flow "+name+"\nFAKE plan file "+planFile, "--cwd", repo, "--max-par", "8")
+		out := h.MustCLI("flow", "new", "perf flow "+name+"\nFAKE plan file "+planFile, "--cwd", repo, "--max-workers", "8")
 		if _, err := fmt.Sscanf(out, "flow %s created", &ids[i]); err != nil {
 			t.Fatalf("flow new: %q", out)
 		}
@@ -156,7 +156,7 @@ func TestPerfFlows(t *testing.T) {
 		}
 	}
 	t.Logf("RSS at the end of the window: %s", strings.Join(rss, "; "))
-	t.Logf("peak concurrent fake workers: %d (flow a %d, flow b %d; max-par 8 each, global cap NumCPU/2 = %d)",
+	t.Logf("peak concurrent fake workers: %d (flow a %d, flow b %d; max workers 8 each, global cap NumCPU/2 = %d)",
 		peak, peakA, peakB, max(1, runtime.NumCPU()/2))
 	if both == 0 {
 		t.Errorf("the flows never had workers at the same time (a peak %d, b peak %d)", peakA, peakB)

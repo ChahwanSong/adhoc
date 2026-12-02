@@ -32,7 +32,7 @@
 |---|---|
 | `j` `k` `↓` `↑` | 이동 |
 | `Home` / `G` `End` | 맨 위 / 맨 아래 |
-| `Tab` / `S-Tab` | 탭: Sessions → Hosts → Flows → Reports |
+| `Tab` / `S-Tab` | 탭: Sessions → Hosts → Flows → Reports (Flows는 0개여도 탭 줄에 있음) |
 | `/` (`Enter` 유지, `Esc` 지움) | 필터 (초성 검색 가능) |
 | `n` | 새 세션 |
 | `?` | 도움말 |

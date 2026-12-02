@@ -100,10 +100,19 @@ func checkConfig(_ context.Context, r *runner) Check {
 		}
 	}
 	file := r.tilde(r.env.Paths.ConfigFile)
-	if len(ws) == 0 {
+	if len(ws) == 0 && len(r.env.Config.Deprecated) == 0 {
 		return pass(file)
 	}
-	return warn(strings.Join(ws, "; "), "fix the named settings in "+file+" (adhoc uses the default or skips the entry until then; README \"설정 레퍼런스\")")
+	if len(ws) == 0 {
+		// Only old names that still work.
+		return warn(strings.Join(r.env.Config.Deprecated, "; "), "rename them in "+file+" (README \"설정 레퍼런스\")")
+	}
+	hint := "fix the named settings in " + file + " (until then adhoc does what each says: uses the default, the newer setting, or skips the entry; README \"설정 레퍼런스\")"
+	if len(r.env.Config.Deprecated) > 0 {
+		ws = append(ws, r.env.Config.Deprecated...)
+		hint += "; rename the old names, which still work"
+	}
+	return warn(strings.Join(ws, "; "), hint)
 }
 
 // checkTheme reports an unknown ui.theme (adhoc falls back to the default)
