@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/ChahwanSong/adhoc/internal/guardwin"
 )
 
 // Guard configures the destructive remote command guard (v0.7, spec
@@ -37,8 +40,161 @@ type Guard struct {
 	// at a word boundary.
 	ReadOnly []string `toml:"read_only"`
 	// CriticalServices adds systemd unit names ("*" = any run of name
-	// characters) to the "systemctl stop|restart|disable <critical>" rule.
+	// characters) to the "systemctl stop|restart <critical>" and "systemctl disable|mask|kill <critical>" rules.
 	CriticalServices []string `toml:"critical_services"`
+	// Window configures the maintenance window (v0.11, guardwin).
+	Window GuardWindow `toml:"window"`
+}
+
+// GuardWindow is [guard.window]: the maintenance window a human opens for
+// one session from the popup (M-i). Every field has a working default, so
+// a missing section means the feature is on with the built-in limits.
+//
+//	[guard.window]
+//	enable = true            # false: the popup refuses and open windows close
+//	default = "30m"          # preselected duration
+//	max = "2h"               # cap (at most 2h)
+//	no_prompt_max = "30m"    # cap while Claude cannot prompt (at most 30m)
+//	idle_close = "45m"       # "0" = never close on idle
+//	coverable = [...]        # a subset of the default node-maintenance patterns
+//	extra = []               # switch config patterns or your [[guard.patterns]] names
+//	allow_nested = false     # open while a client runs inside another tmux/screen
+type GuardWindow struct {
+	Enable      *bool    `toml:"enable"`
+	Default     string   `toml:"default"`
+	Max         string   `toml:"max"`
+	NoPromptMax string   `toml:"no_prompt_max"`
+	IdleClose   string   `toml:"idle_close"`
+	Coverable   []string `toml:"coverable"`
+	Extra       []string `toml:"extra"`
+	AllowNested bool     `toml:"allow_nested"`
+}
+
+// GuardWindow defaults.
+const (
+	DefaultWindowDur  = 30 * time.Minute
+	DefaultWindowIdle = 45 * time.Minute
+)
+
+// Enabled reports whether maintenance windows may be opened (default on).
+func (w GuardWindow) Enabled() bool { return w.Enable == nil || *w.Enable }
+
+// windowDur parses s ("" or invalid = def).
+func windowDur(s string, def time.Duration) (time.Duration, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return def, true
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return def, false
+	}
+	return d, true
+}
+
+// MaxDur is the cap of a window (at most guardwin.HardMax).
+func (w GuardWindow) MaxDur() time.Duration {
+	d, _ := windowDur(w.Max, guardwin.HardMax)
+	if d <= 0 || d > guardwin.HardMax {
+		d = guardwin.HardMax
+	}
+	return d
+}
+
+// NoPromptMaxDur is the cap while Claude cannot prompt (at most
+// guardwin.HardNoPromptMax).
+func (w GuardWindow) NoPromptMaxDur() time.Duration {
+	d, _ := windowDur(w.NoPromptMax, guardwin.HardNoPromptMax)
+	if d <= 0 || d > guardwin.HardNoPromptMax {
+		d = guardwin.HardNoPromptMax
+	}
+	return d
+}
+
+// DefaultDur is the preselected duration (clamped by the popup to the
+// effective cap).
+func (w GuardWindow) DefaultDur() time.Duration {
+	d, _ := windowDur(w.Default, DefaultWindowDur)
+	if d <= 0 {
+		d = DefaultWindowDur
+	}
+	return min(d, w.MaxDur())
+}
+
+// IdleDur closes a window after this long without a tool call of its
+// session's claude (0 = never).
+func (w GuardWindow) IdleDur() time.Duration {
+	d, _ := windowDur(w.IdleClose, DefaultWindowIdle)
+	return d
+}
+
+// CoverableSet is the effective set of coverable pattern names
+// (guardwin.Effective); userPatternNames are the [[guard.patterns]] names.
+func (w GuardWindow) CoverableSet(userPatternNames []string) map[string]bool {
+	set, _ := guardwin.Effective(w.Coverable, w.Extra, userPatternNames)
+	return set
+}
+
+// CoverableSet is Window.CoverableSet with this section's pattern names.
+func (g Guard) CoverableSet() map[string]bool {
+	return g.Window.CoverableSet(g.PatternNames())
+}
+
+// PatternNames are the names of the [[guard.patterns]] entries.
+func (g Guard) PatternNames() []string {
+	var out []string
+	for _, p := range g.Patterns {
+		out = append(out, p.Name)
+	}
+	return out
+}
+
+// normalize reports durations that fail to parse, clamps and the coverable
+// names guardwin.Effective drops.
+func (w *GuardWindow) normalize(userPatternNames []string) []string {
+	var warnings []string
+	for _, f := range []struct {
+		key, val string
+		def      time.Duration
+		hard     time.Duration
+	}{
+		{"default", w.Default, DefaultWindowDur, 0},
+		{"max", w.Max, guardwin.HardMax, guardwin.HardMax},
+		{"no_prompt_max", w.NoPromptMax, guardwin.HardNoPromptMax, guardwin.HardNoPromptMax},
+		{"idle_close", w.IdleClose, DefaultWindowIdle, 0},
+	} {
+		d, ok := windowDur(f.val, f.def)
+		if !ok {
+			warnings = append(warnings, fmt.Sprintf("[guard.window] %s %q is not a duration; using %s", f.key, f.val, guardwin.FormatDur(f.def)))
+			continue
+		}
+		if f.hard > 0 && d > f.hard {
+			warnings = append(warnings, fmt.Sprintf("[guard.window] %s %q is above the limit; using %s", f.key, f.val, guardwin.FormatDur(f.hard)))
+		}
+		// A cap under a minute leaves the popup no duration to offer.
+		if f.hard > 0 && d > 0 && d < time.Minute {
+			warnings = append(warnings, fmt.Sprintf("[guard.window] %s %q is under 1m, so no window can be opened", f.key, f.val))
+		}
+	}
+	w.Coverable = trimList(w.Coverable)
+	w.Extra = trimList(w.Extra)
+	_, warn := guardwin.Effective(w.Coverable, w.Extra, userPatternNames)
+	return append(warnings, warn...)
+}
+
+// trimList trims entries and drops empty ones, keeping nil as nil (nil
+// coverable = the default list).
+func trimList(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := []string{}
+	for _, s := range in {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // GuardPattern is one extra dangerous-command pattern.
@@ -111,6 +267,7 @@ func (g *Guard) normalize() []string {
 	}
 	g.ReadOnly = ro
 	g.CriticalServices = cleanList(g.CriticalServices, false)
+	warnings = append(warnings, g.Window.normalize(g.PatternNames())...)
 	return warnings
 }
 

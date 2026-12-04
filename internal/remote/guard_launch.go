@@ -529,6 +529,22 @@ var tmuxAliases = map[string]string{
 	"send": "send-keys", "new": "new-session", "neww": "new-window", "splitw": "split-window",
 	"respawnp": "respawn-pane", "respawnw": "respawn-window", "run": "run-shell", "popup": "display-popup",
 	"if": "if-shell", "setb": "set-buffer", "pasteb": "paste-buffer", "loadb": "load-buffer",
+	// The others of tmux 3.4 (the self-protection rules name them).
+	"attach": "attach-session", "bind": "bind-key", "breakp": "break-pane", "capturep": "capture-pane",
+	"clearhist": "clear-history", "clock": "clock-mode", "confirm": "confirm-before", "deleteb": "delete-buffer",
+	"detach": "detach-client", "display": "display-message", "displayp": "display-panes", "find": "find-window",
+	"has": "has-session", "joinp": "join-pane", "killp": "kill-pane", "killw": "kill-window", "last": "last-window",
+	"lastp": "last-pane", "linkw": "link-window", "ls": "list-sessions", "lsb": "list-buffers", "lsc": "list-clients",
+	"lscm": "list-commands", "lsk": "list-keys", "lsp": "list-panes", "lsw": "list-windows", "lock": "lock-server",
+	"lockc": "lock-client", "locks": "lock-session", "menu": "display-menu", "movep": "move-pane", "movew": "move-window",
+	"next": "next-window", "nextl": "next-layout", "pipep": "pipe-pane", "prev": "previous-window",
+	"prevl": "previous-layout", "refresh": "refresh-client", "rename": "rename-session", "renamew": "rename-window",
+	"resizep": "resize-pane", "resizew": "resize-window", "rotatew": "rotate-window", "saveb": "save-buffer",
+	"selectl": "select-layout", "selectp": "select-pane", "selectw": "select-window", "set": "set-option",
+	"setenv": "set-environment", "setw": "set-window-option", "show": "show-options", "showb": "show-buffer",
+	"showenv": "show-environment", "showmsgs": "show-messages", "showw": "show-window-options", "source": "source-file",
+	"start": "start-server", "suspendc": "suspend-client", "swapp": "swap-pane", "swapw": "swap-window",
+	"switchc": "switch-client", "unbind": "unbind-key", "unlinkw": "unlink-window", "wait": "wait-for",
 }
 
 // tmuxCommandNames are tmux 3.4's commands: tmux accepts any unique
@@ -628,10 +644,23 @@ func splitTmuxCommands(args []eword) [][]eword {
 
 // tmuxLaunch evaluates a tmux command line: the global -c shell command,
 // then each command of the sequence.
-func (g *guardRun) tmuxLaunch(args []eword, env *evalEnv, depth int) {
+//
+// On adhoc's own tmux server (tmuxServer, with CheckOptions.Self) the
+// commands that drive it also get the self-protection rules (tmuxSelf).
+func (g *guardRun) tmuxLaunch(args []eword, ci *cmdInfo, env *evalEnv, depth int) {
 	rest, opts := tmuxFlags(args, "cfLST")
 	if c, ok := opts['c']; ok && c.text != "" {
 		g.nestedScript([]eword{c}, nil, env, depth)
+	}
+	srv := g.tmuxServer(opts, ci, env)
+	defer func(old serverKind) { g.tmuxCur = old }(g.tmuxCur)
+	g.tmuxCur = srv
+	if srv == srvAdhoc && hasKey(opts, 'C') {
+		g.selfFind(PatternSelfTmux, "control mode", "tmux "+joinText(args))
+	}
+	if srv == srvAdhoc && len(rest) == 0 && !hasKey(opts, 'V') && !hasKey(opts, 'C') && !hasKey(opts, 'c') {
+		// No command is new-session, which attaches a client.
+		g.selfFind(PatternSelfTmux, "attaching a client to it", "tmux "+joinText(args))
 	}
 	for _, cmd := range splitTmuxCommands(rest) {
 		if g.exhausted {
@@ -639,6 +668,12 @@ func (g *guardRun) tmuxLaunch(args []eword, env *evalEnv, depth int) {
 		}
 		g.tmuxCommand(cmd, env, depth)
 	}
+}
+
+// tmuxInnerText evaluates tmux command text the server itself runs
+// (if-shell, run-shell -C).
+func (g *guardRun) tmuxInnerText(text string, env *evalEnv, depth int) {
+	g.scriptText("tmux "+text, nil, env, depth)
 }
 
 // tmuxBuffer is what the command line put in a tmux paste buffer.
@@ -656,6 +691,15 @@ func (g *guardRun) tmuxCommand(cmd []eword, env *evalEnv, depth int) {
 	name := ""
 	if !cmd[0].dynamic {
 		name = tmuxResolve(cmd[0].text)
+	}
+	if g.tmuxCur == srvAdhoc {
+		g.tmuxSelf(name, cmd)
+	}
+	// What the server runs (shell commands, panes, if-shell's tmux
+	// commands) has this server in its TMUX.
+	defer func(old serverKind) { g.tmuxInner = old }(g.tmuxInner)
+	if g.tmuxCur != 0 {
+		g.tmuxInner = g.tmuxCur
 	}
 	value, known := tmuxValueFlags[name]
 	if !known {
@@ -704,12 +748,12 @@ func (g *guardRun) tmuxCommand(cmd []eword, env *evalEnv, depth int) {
 		}
 		for _, c := range pos[min(1, len(pos)):] {
 			// The other arguments are tmux commands.
-			g.scriptText("tmux "+c.text, nil, env, depth+1)
+			g.tmuxInnerText(c.text, env, depth+1)
 		}
 	case "run-shell":
 		if _, isTmux := opts['C']; isTmux {
 			for _, c := range pos {
-				g.scriptText("tmux "+c.text, nil, env, depth+1)
+				g.tmuxInnerText(c.text, env, depth+1)
 			}
 			return
 		}
@@ -744,6 +788,12 @@ func unknownTarget() *target { return &target{label: "?", dynamic: true, kind: t
 // tmuxSendKeys evaluates the text send-keys types (tmuxType).
 func (g *guardRun) tmuxSendKeys(pos []eword, opts map[byte]eword, env *evalEnv, depth int) {
 	if _, copyMode := opts['X']; copyMode {
+		// A copy-mode command; copy-pipe and pipe run their shell
+		// command (the first argument after the name) as a child of the
+		// tmux server.
+		if len(pos) > 1 && copyPipeCommand(pos[0]) {
+			g.nestedScript(pos[1:2], nil, env, depth)
+		}
 		return
 	}
 	if _, hex := opts['H']; hex {

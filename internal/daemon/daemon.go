@@ -161,6 +161,11 @@ type Daemon struct {
 	recentRing []hookKey
 	recentPos  int
 
+	// Guard asks recorded (guardask.go), for the rate limit. Under d.mu.
+	asks guardAskLimit
+	// wins is the maintenance-window state (window.go, v0.11).
+	wins *windowState
+
 	subMu      sync.Mutex
 	subs       map[int]chan rpc.Snapshot
 	nextSub    int
@@ -309,6 +314,14 @@ type session struct {
 	// slot or the grid (zero: not since the daemon started): an
 	// auto-suspend counts idle time from when it left the screen.
 	lastOnScreen time.Time
+	// Maintenance-window inputs (window.go): liveAgents counts running
+	// subagents (SubagentStart minus SubagentStop, internal ones
+	// included; no window covers a call while one runs); lastMode is the
+	// last permission_mode an own-claude event carried.
+	liveAgents   int
+	lastMode     string
+	lastModeAt   time.Time
+	lastModeSeen bool
 }
 
 var _ rpc.Handler = (*Daemon)(nil)
@@ -381,6 +394,8 @@ func New(p paths.Paths, cfg config.Config, version string, adhocBin string) (*Da
 		signal:          syscall.Kill,
 		procAlive:       procRunning,
 	}
+	d.wins = newWindowState()
+	d.wins.proc = procWin{d: d}
 	d.bg = newBGState(d.claudeBin)
 	d.git = newGitPoller(d.kickTick, d.log.Printf)
 	d.loadProtocol()
@@ -533,6 +548,8 @@ func (d *Daemon) startup(ctx context.Context) error {
 // handler still holding d.mu.
 func (d *Daemon) close() {
 	d.mu.Lock()
+	// Windows live only in memory: a stopping daemon ends them.
+	d.closeAllWindows(context.Background(), whyStopping, true)
 	d.closed = true
 	d.ready = false
 	d.flushEvents(context.Background())
@@ -608,6 +625,7 @@ func (d *Daemon) tick(ctx context.Context) {
 		return
 	}
 	d.observe(ctx, procs)
+	d.windowTick(ctx)
 	d.autoSuspend(ctx)
 	d.reapSSH(ctx)
 	d.reapFlows(ctx)
@@ -709,6 +727,31 @@ func (d *Daemon) Handle(ctx context.Context, method string, params json.RawMessa
 		return nil, d.enqueueHook(ctx, params)
 	case rpc.MethodSessionContext:
 		return d.sessionContext(params)
+	case rpc.MethodGuardWindowCheck:
+		// On the path of a tool call: never takes d.mu.
+		p, err := decode[rpc.GuardWindowCheckParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.windowCheck(ctx, p), nil
+	case rpc.MethodGuardWindowStatus:
+		return d.windowStatus(), nil
+	case rpc.MethodGuardWindowPrepare:
+		p, err := decode[rpc.GuardWindowPrepareParams](params)
+		if err != nil {
+			return nil, err
+		}
+		// The peer checks read /proc and run two tmux list calls: not
+		// under d.mu.
+		pi, refusal := d.checkOpenPeer(ctx)
+		return d.locked(ctx, func() (any, error) { return d.windowPrepare(ctx, p, pi, refusal) })
+	case rpc.MethodGuardWindowOpen:
+		p, err := decode[rpc.GuardWindowOpenParams](params)
+		if err != nil {
+			return nil, err
+		}
+		pi, refusal := d.checkOpenPeer(ctx)
+		return d.locked(ctx, func() (any, error) { return d.windowOpen(ctx, p, pi, refusal) })
 	case rpc.MethodSessionEvents:
 		return d.sessionEvents(ctx, params)
 	case rpc.MethodSessionRecentDirs:
@@ -969,6 +1012,12 @@ func (d *Daemon) handleLocked(ctx context.Context, method string, params json.Ra
 			return nil, err
 		}
 		return d.bgAttach(ctx, p.ID)
+	case rpc.MethodGuardWindowClose:
+		p, err := decode[rpc.GuardWindowCloseParams](params)
+		if err != nil {
+			return nil, err
+		}
+		return d.windowClose(ctx, p)
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
 }
@@ -1034,6 +1083,7 @@ func (d *Daemon) publishLocked(ctx context.Context) {
 	}
 	snap := d.buildSnapshot()
 	d.publishCtxIndex()
+	d.publishWinIndex()
 	d.syncGlobals(ctx, snap)
 	d.syncLabels(ctx)
 
@@ -1086,6 +1136,7 @@ func (d *Daemon) buildSnapshot() rpc.Snapshot {
 			Kind:        s.rec.Kind,
 			PanePID:     d.livePanePID(s),
 			Model:       s.rec.Model,
+			Window:      d.windowViewOf(s),
 		})
 		if d.usage != nil {
 			views[len(views)-1].Usage = d.usage.sessionView(s.rec.ID)
@@ -1204,6 +1255,9 @@ func (d *Daemon) statusText(counts map[string]int) string {
 		if n := counts[string(c.state)]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%s%d", c.icon, n))
 		}
+	}
+	if n := d.openWindows(); n > 0 {
+		parts = append(parts, fmt.Sprintf("%s maint %d", d.icons.Window, n))
 	}
 	return strings.Join(parts, " ")
 }

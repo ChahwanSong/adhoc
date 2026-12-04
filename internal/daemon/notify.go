@@ -285,6 +285,7 @@ func (d *Daemon) label(s *session) (name, rest string) {
 	if n := len(s.info.Subagents); n > 0 {
 		rest += fmt.Sprintf(" · %s%d", d.icons.Subagent, n)
 	}
+	rest += d.windowLabel(s)
 	name = oneLine(s.rec.Name)
 	if b := gitLabel(d.icons, d.gitView(s)); b != "" {
 		name += " · " + b

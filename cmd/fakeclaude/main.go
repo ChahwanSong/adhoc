@@ -45,7 +45,8 @@
 // ${CLAUDE_PROJECT_DIR} expanded, matchers applied, the payload as JSON on
 // stdin (shaped like testdata/fixtures/plugin/hook-stdin.redacted.jsonl:
 // session_id, transcript_path, cwd, hook_event_name, prompt_id,
-// permission_mode plus the event's fields), env CLAUDE_PLUGIN_ROOT,
+// permission_mode plus the event's fields; permission_mode is left out
+// when $FAKECLAUDE_NO_PERMISSION_MODE=1), env CLAUDE_PLUGIN_ROOT,
 // CLAUDE_PROJECT_DIR, CLAUDE_PID, CLAUDE_CODE_SESSION_ID and CLAUDECODE=1
 // on top of fakeclaude's own, stdout/stderr discarded. The hook's parent is
 // fakeclaude, so its ppid is the claude pid. Sync hooks are awaited (up to

@@ -1,4 +1,4 @@
-# adhoc 아키텍처 (v0.10)
+# adhoc 아키텍처 (v0.11)
 
 이 문서는 adhoc이 어떤 프로세스로 이루어지고, 이벤트와 상태가 어떻게 흐르며, 무엇을 어디에 저장하고, 무엇을
 믿고 무엇을 막는지를 설명합니다. 설계의 근거는
@@ -273,6 +273,45 @@ BG:      30초마다(그리고 요청 시) claude agents --json (BGCache, 실패
          ─▶ 스냅샷의 BG 목록 ─▶ Enter: kind=bg 세션이 claude attach <id> 실행
 ```
 
+### 3.7 점검 창 (v0.11, `internal/guardwin`, `internal/daemon/window.go`, `window_peer.go`)
+
+```
+M-i / 사이드바 m / 팔레트 ─▶ display-popup ─▶ adhoc form window <sid>
+   ─▶ guard.window.prepare (peer 검사 → nonce, 세션·모드·호스트·기간)   ─▶ 팝업이 crypto/rand 4자리 코드를 그림
+   ─▶ 사용자가 코드 입력 ─▶ guard.window.open (peer 검사 + nonce 소비 + 호스트·기간 재검증) ─▶ d.wins.windows[sid]
+가드 hook (대화형, 메인 에이전트, 모든 발견이 덮일 수 있는 ask일 때만)
+   ─▶ guard.window.check (150 ms, d.mu 없이 winIndex만 읽음) ─▶ Covered면 출력 없음, 아니면 같은 ask
+```
+
+- **RPC**: `guard.window.check`(hook; peer의 부모 pid가 params의 claude pid이고 그것이 세션의 claude여야 함),
+  `.prepare`·`.open`(팝업만), `.close`(누구나; 닫기는 권한을 줄이기만 함), `.status`(누구나, 읽기). 창을 여는 CLI는 없음.
+- **peer 검사** (`checkOpenPeer`, `/proc`과 tmux를 `winProc` 인터페이스로 읽음): uid 같음 → exe가 adhoc 바이너리
+  (`os.SameFile`) → 부모가 adhoc tmux 서버이거나 `<shell> -c` 한 단계 뒤가 서버 → 조상 64단계 안에 어느 세션의
+  ClaudePID도 없음 → `ADHOC_SID`·`ADHOC_FLOW`·`CLAUDECODE`·`CLAUDE_CODE_ENTRYPOINT` 없음 → 제어 터미널이 있고 fd 0·1·2가
+  모두 그 `/dev/pts/N` → 그 tty가 살아 있는 어떤 pane의 `pane_tty`도 아님(팝업만 통과) → 그 pty의 master를 tmux 서버가
+  쥐고 있음(`/proc/<srv>/fd`의 ptmx fd 중 fdinfo `tty-index`가 N인 것; claude가 돌린 프로그램이 만든 pty는 아님) →
+  attach된 어느 클라이언트도 세션 claude의 자손이나 adhoc tmux 서버의 자손(`#()`·`run-shell`·pane이 띄운 것)이 아니고
+  `ADHOC_SID`·`ADHOC_FLOW`가 없음(`claudeClient`; claude가 직접 붙인 클라이언트는 키를 누르고 팝업 코드를 읽을 수
+  있음, `allow_nested`와 무관) → `allow_nested`가 아니면 attach된 클라이언트가 다른
+  tmux/screen 안에 있지 않음. 실패하면 `guard-window-refused` 이벤트, daemon.log, flash, 알림.
+- **winIndex**: `publishLocked`가 `ctxIndex`처럼 불변 색인(`atomic.Pointer`)을 게시. 창 + 세션의 현재 ClaudePID·시작
+  시각·LaunchCount·Kind·`liveAgents`·마지막 권한 모드, `[guard.window]` 설정, 인벤토리(`ShareCriticalRisk` 적용).
+- **덮임 규칙** (`guardwin.Covers`, hook과 daemon이 같은 함수): 모든 ref가 직접 읽은 위험 패턴이고 덮을 수 있는 이름이며
+  never가 아니고, 대상이 창이 고른 비-critical 인벤토리 호스트이며 도구가 자기 설정으로 정한 대상이 아님
+  (`Ref.Mapped`: `ssh -F`/`-o Include`, 명령을 다른 곳으로 보낼 수 있는 `ssh -S`·`-o ControlPath`·`ProxyCommand`·
+  `HostKeyAlias`·`ProxyUseFdpass`·`CanonicalizeHostname`(`none`이 아니면), `clush -o`, `PDSH_SSH_ARGS[_APPEND]`·
+  `pdsh -R`(ssh가 아니면), ansible의 모든 대상, `pdsh -g`·`clush -g`·`@그룹`). Claude가 확인을 못 띄우면
+  (`Scope.NoPrompt`) 같은 호출에 아무 발견도 내지 않은 원격 명령·업로드가 하나라도 있으면(`Ref.Bundled`, 가드의
+  `remoteExtra`) 덮지 않음. subagent가 하나라도 돌면(`liveAgents > 0`) 메인 에이전트 호출도 덮지 않음(`background_tasks`가
+  없는 Stop은 수를 줄이지 않음). PreToolUse에 `permission_mode`가 없으면 hook도 daemon도 확인을 못 띄우는 것으로 보고,
+  있으면 그것과 세션의 마지막 모드 중 엄격한 쪽을 씀(마지막 모드만으로는 30분 상한을 풀지 않음).
+- **수명**: monotonic과 wall clock 중 먼저 지나는 쪽, 모드가 확인을 못 띄우면 30분 상한, idle 45분, claude 재시작,
+  `/clear`, Claude 안의 `/resume`, relaunch, suspend, kill, quit, daemon 정지, `enable = false`(`windowTick`이 상태
+  틱마다 5초 간격으로, prepare·open이 즉시 config.toml을 다시 읽음; 파싱 오류는 무시. `allow_nested`도 같이 읽고, 바뀌면
+  peer 검사가 읽는 winIndex를 다시 publish). compact는 유지.
+- **표시**: `SessionView.Window`(`Until` = 실효 마감), 테두리 ` · ⚒ 23m`, 상태줄 `⚒ maint N`, 사이드바 칩·카운터·
+  Hosts 행.
+
 ## 4. 저장 모델
 
 | 무엇 | 어디 | 누가 씀 | 비고 |
@@ -328,7 +367,9 @@ Claude의 파일은 읽기만 하며, 읽을 때 NUL·쓰다 만 줄·잘린 파
 | Claude 백그라운드 세션 | `claude agents --json`(읽기 전용)과 사용자가 고른 `claude attach <id>`만. stop/rm/respawn/`--bg`는 절대 실행하지 않음 |
 | self-update | https만, 크기 제한, 하나의 마감 시간; `checksums.txt`의 sha256 검증 뒤에만 압축 해제; `adhoc` 일반 파일만(ELF 확인); 같은 디렉터리의 임시 파일 → rename(원자적); 실패하면 임시 파일 삭제, 대상은 그대로; 사용자가 쓸 수 없는 대상은 받기 전에 거절 |
 | doctor | 아무것도 고치지 않음(가드 입력용 `permissions.deny`도 출력만). 비밀 값(토큰·키)은 출력하지 않음(gateway.env는 변수 이름만). 모델 id는 비밀이 아니어서 probe가 `glm-5.3 ($ANTHROPIC_MODEL)`처럼 그 값과 같은 변수와 함께 보여 줌. probe 오류의 토큰은 `***` |
-| 제어 소켓 | 사용자 런타임 디렉터리의 unix socket(다른 사용자는 접근 불가) |
+| 제어 소켓 | 사용자 런타임 디렉터리의 unix socket(다른 사용자는 접근 불가). v0.11부터 서버가 연결마다 `SO_PEERCRED`(pid, uid, gid)를 한 번 읽어 핸들러 context에 넣음(`rpc.PeerFrom`); 읽지 못하면 peer를 검사하는 메서드는 거부 |
+| 가드 자기보호 (v0.11) | adhoc pane 안의 `tmux`(물려받은 `$TMUX`, `-L adhoc`, 같은 소켓의 `-S`, 명령 줄의 `TMUX=`)로 adhoc 서버를 제어하는 명령, 상태를 바꾸는 `adhoc` 동사, 제어 소켓·tmux 소켓 접속, `adhoc.db`·spool·런타임 폴더, Claude 설정 파일 쓰기는 `findSelf`/보호 파일로 확인(무인은 거부). 점검 창으로 풀리지 않음 (`internal/remote/guard_self.go`, `guard_protect.go`) |
+| 점검 창 (v0.11) | 아래 3.7. 상태는 daemon 메모리에만. 덮임은 hook과 daemon의 `guardwin.Covers` AND 엄격한 신원(같은 claude pid·시작 시각·LaunchCount, hook의 부모가 그 claude). 여는 RPC는 peer 검사 + 1회용 nonce, 코드는 팝업에만. 가드는 `allow`를 출력하지 않음 |
 
 **믿는 것**: 같은 사용자 계정(그 계정의 프로세스는 adhoc 소켓·DB에 접근 가능), 사용자가 설치한 claude·tmux·ssh·git,
 사용자의 설정 파일. v0.10부터 가드의 입력은 claude가 바꾸기 전에 확인을 받지만, Claude Code 자체의 설정
@@ -362,7 +403,8 @@ Claude의 파일은 읽기만 하며, 읽을 때 NUL·쓰다 만 줄·잘린 파
 | `internal/claude` | claude CLI 인자, sessions 파일, transcript 탐색, 중단 감지, `agents --json` |
 | `internal/orchestrate`, `internal/flow` | 오케스트레이션 규약, flow 엔진 |
 | `internal/gitx` | git 상태·diff·커밋·push, worktree 위치(`Layout`, `RepoKey`, `LayoutOf`, `MainWorktree`)와 안전 정리, 변경 목록(`WorkTreeChanges`, `BranchChanges`, `RangeChanges`) |
-| `internal/remote`, `internal/sshloop` | 인벤토리, 탐지, exec, 가드(원격 명령, 로컬 스크립트 `guard_exec.go`, 실행기 `guard_launch.go`, 가드 입력 `guard_protect.go`, flow 로컬 규칙), SSH 창 |
+| `internal/remote`, `internal/sshloop` | 인벤토리, 탐지, exec, 가드(원격 명령, 로컬 스크립트 `guard_exec.go`, 실행기 `guard_launch.go`, 가드 입력 `guard_protect.go`, 자기보호 `guard_self.go`, flow 로컬 규칙, `Decision.Refs`), SSH 창 |
+| `internal/guardwin` | 점검 창 덮임 규칙(`Covers`), 기본·스위치 opt-in·never 패턴 목록, 기간 상한 (stdlib만) |
 | `internal/reports`, `internal/usage`, `internal/selfupdate` | v0.9 리포트·서버·열기, 사용량 파서, 자체 업데이트 |
 | `internal/doctor`, `internal/notify`, `internal/envx`, `internal/paths`, `internal/config` | 진단·setup-wsl, 알림, 허용목록 env, 경로, 설정 |
 | `internal/ui/*` | sidebar, palette, form, help, gitview, flowview, placeholder, theme, fuzzy(초성), keys(자모) |

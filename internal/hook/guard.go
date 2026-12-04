@@ -2,6 +2,7 @@ package hook
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -10,8 +11,10 @@ import (
 	"time"
 
 	"github.com/ChahwanSong/adhoc/internal/config"
+	"github.com/ChahwanSong/adhoc/internal/guardwin"
 	"github.com/ChahwanSong/adhoc/internal/paths"
 	"github.com/ChahwanSong/adhoc/internal/remote"
+	"github.com/ChahwanSong/adhoc/internal/rpc"
 )
 
 // GuardArg is the second argument of the guard hook: the plugin registers
@@ -34,7 +37,17 @@ type guardPayload struct {
 	HookEventName string `json:"hook_event_name"`
 	ToolName      string `json:"tool_name"`
 	Cwd           string `json:"cwd"`
-	ToolInput     struct {
+	SessionID     string `json:"session_id"`
+	// PermissionMode is Claude Code's permission mode (default,
+	// acceptEdits, plan, auto, dontAsk, bypassPermissions); nil when the
+	// payload has no such field, which counts as a mode that cannot
+	// prompt.
+	PermissionMode *string `json:"permission_mode"`
+	// AgentID and AgentType are set when a subagent makes the call.
+	AgentID   string `json:"agent_id"`
+	AgentType string `json:"agent_type"`
+	ToolUseID string `json:"tool_use_id"`
+	ToolInput struct {
 		Command      string `json:"command"`
 		FilePath     string `json:"file_path"`
 		NotebookPath string `json:"notebook_path"`
@@ -67,9 +80,9 @@ var guardFileTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": t
 
 // guardUnreadableProtected is the decision when the payload cannot be read
 // but names a file the guard reads: fail closed.
-func guardUnreadableProtected(unattended bool, shown string) remote.Decision {
+func guardUnreadableProtected(unattended bool, shown, role string) remote.Decision {
 	d := remote.Decision{Action: remote.ActionAsk, Pattern: "unreadable hook input",
-		Reason: "adhoc guard: could not read the tool input (malformed hook input) and it mentions " + shown + ", which controls the remote guard."}
+		Reason: "adhoc guard: could not read the tool input (malformed hook input) and it mentions " + shown + ", which " + role + "."}
 	if unattended {
 		d.Action = remote.ActionDeny
 	}
@@ -119,9 +132,13 @@ func Unattended(getenv func(string) string) bool {
 // the decision JSON for "ask" and "deny". For "allow" (the guard has no
 // objection) it prints nothing, so Claude Code's normal permission flow,
 // the user's rules and prompts, still applies: the guard can only add a
-// prompt or a denial, never approve. It never contacts the daemon (the
-// async PreToolUse hook reports status); it reads the hosts cache and the
+// prompt or a denial, never approve. It reads the hosts cache and the
 // [guard] config (loadGuardInputs).
+//
+// The daemon is contacted only for an attended ask of a session's main
+// agent whose every finding a maintenance window could cover
+// (windowCovered): the ask is then left out when the daemon confirms an
+// open window covers it. Allow and deny never contact the daemon.
 func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now time.Time) {
 	unattended := Unattended(getenv)
 	var pl guardPayload
@@ -155,40 +172,43 @@ func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now tim
 	// Read the checks and timeout once, here: the goroutine below may
 	// outlive this call (a hung check), so it must not read them later.
 	check, fileCheck, timeout := guardCheck, fileGuardCheck, guardTimeout
-	done := make(chan remote.Decision, 1)
+	done := make(chan guardResult, 1)
 	go func() {
 		defer func() {
 			if recover() != nil {
-				done <- guardTimedOut(unattended, "failed")
+				done <- guardResult{d: guardTimedOut(unattended, "failed")}
 			}
 		}()
 		var in guardInputs
+		var self *remote.SelfContext
 		// Without paths (no HOME) the guard still runs with no inventory:
 		// dangerous patterns apply to every remote target, no host is
 		// critical, no file is protected.
 		if p, err := paths.Resolve(getenv); err == nil {
 			in = safeGuardInputs(p, getenv, now)
+			self = remote.NewSelfContext(p, getenv)
 		}
 		switch {
 		case parseErr != nil:
 			d := remote.Decision{Action: remote.ActionAllow}
 			if shown, ok := in.protected.MentionedIn(string(data)); ok {
-				d = guardUnreadableProtected(unattended, shown)
+				d = guardUnreadableProtected(unattended, shown, in.protected.Role(shown))
 			}
-			done <- d
+			done <- guardResult{d: d}
 		case file != "":
 			if getenv(EnvFlow) != "" {
 				// A flow worker may not write Claude config or git
 				// internals outside the commit the flow gates.
 				if d := remote.CheckFlowFileWrite(file, pl.Cwd); d.Action != remote.ActionAllow {
-					done <- d
+					done <- guardResult{d: d}
 					return
 				}
 			}
-			done <- fileCheck(file, pl.Cwd, in.protected, unattended)
+			done <- guardResult{d: fileCheck(file, pl.Cwd, in.protected, unattended)}
 		default:
-			done <- check(cmd, in.hosts, remote.CheckOptions{Unattended: unattended, Config: in.guard, Cwd: pl.Cwd,
-				Flow: getenv(EnvFlow) != "", Protected: in.protected})
+			d := check(cmd, in.hosts, remote.CheckOptions{Unattended: unattended, Config: in.guard, Cwd: pl.Cwd,
+				Flow: getenv(EnvFlow) != "", Protected: in.protected, Self: self})
+			done <- guardResult{d: d, guard: in.guard, command: true}
 		}
 	}()
 	// The check bounds its own work; this is the backstop for anything
@@ -197,11 +217,159 @@ func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now tim
 	// answers before that.
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+	var res guardResult
 	select {
-	case d := <-done:
-		WriteGuardDecision(stdout, d)
+	case res = <-done:
 	case <-timer.C:
-		WriteGuardDecision(stdout, guardTimedOut(unattended, "did not finish"))
+		res = guardResult{d: guardTimedOut(unattended, "did not finish")}
+	}
+	d := res.d
+	logged := false
+	if d.Action == remote.ActionAsk && !unattended && res.command && guardTools[pl.ToolName] {
+		var covered bool
+		covered, logged = windowCovered(pl, d, cmd, res.guard, getenv)
+		if covered {
+			// A maintenance window covers it: say nothing, so Claude
+			// Code's own permission flow decides (never "allow").
+			return
+		}
+	}
+	WriteGuardDecision(stdout, d)
+	if d.Action == remote.ActionAsk && !unattended && !logged {
+		subject := cmd
+		if subject == "" {
+			subject = file
+		}
+		logGuardAsk(getenv, guardAskEvent(pl, d, subject, getenv, now))
+	}
+}
+
+// guardResult is what the check goroutine hands runGuard: the decision,
+// and for a Bash command the [guard] config it was checked with.
+type guardResult struct {
+	d       remote.Decision
+	guard   config.Guard
+	command bool
+}
+
+// windowCovered asks the daemon whether an open maintenance window covers
+// the attended ask d of command cmd: only for a session's main agent
+// (ADHOC_SID set, a live parent, no agent_id), with windows enabled, when
+// every finding could be covered by a window naming its hosts. covered
+// needs the daemon's yes AND guardwin.Covers against the hosts it
+// returns. Any failure (no daemon, timeout, an old daemon, garbage)
+// leaves it uncovered. logged: the daemon recorded the ask.
+func windowCovered(pl guardPayload, d remote.Decision, cmd string, g config.Guard, getenv func(string) string) (covered, logged bool) {
+	if getenv(EnvSID) == "" || os.Getppid() <= 1 || pl.AgentID != "" || !g.Window.Enabled() {
+		return false, false
+	}
+	set := g.CoverableSet()
+	mode := ""
+	if pl.PermissionMode != nil {
+		mode = *pl.PermissionMode
+	}
+	// A payload without permission_mode counts as a Claude that cannot
+	// prompt (strict); the daemon may know the mode from other events.
+	noPrompt := guardwin.NoPrompt(mode, pl.PermissionMode != nil)
+	if ok, _ := guardwin.Covers(d.Refs, guardwin.Scope{Hosts: guardwin.RefHosts(d.Refs), Coverable: set, NoPrompt: noPrompt}); !ok {
+		return false, false
+	}
+	p := rpc.GuardWindowCheckParams{SID: getenv(EnvSID), ClaudePID: os.Getppid(), AgentID: pl.AgentID, AgentType: pl.AgentType,
+		ModeKnown: pl.PermissionMode != nil, ToolUseID: pl.ToolUseID, Refs: d.Refs, Summary: remote.AskSummary(d, cmd)}
+	if pl.PermissionMode != nil {
+		p.PermissionMode = *pl.PermissionMode
+	}
+	res, err := windowCheck(getenv, p)
+	if err != nil {
+		return false, false
+	}
+	if !res.Covered {
+		return false, res.Logged
+	}
+	ok, _ := guardwin.Covers(d.Refs, guardwin.Scope{Hosts: res.Hosts, Coverable: set, NoPrompt: noPrompt})
+	return ok, res.Logged
+}
+
+// Window check limits: the whole round trip (rpc.ContextTimeout) and the
+// dial within it.
+const (
+	windowCheckTimeout = rpc.ContextTimeout
+	windowDialTimeout  = 100 * time.Millisecond
+)
+
+// windowCheck is the guard.window.check call (a variable for tests).
+var windowCheck = callWindowCheck
+
+func callWindowCheck(getenv func(string) string, p rpc.GuardWindowCheckParams) (rpc.GuardWindowCheckResult, error) {
+	var res rpc.GuardWindowCheckResult
+	pp, err := paths.Resolve(getenv)
+	if err != nil {
+		return res, err
+	}
+	deadline := time.Now().Add(windowCheckTimeout)
+	c, err := rpc.Dial(pp.CtlSocket, min(windowDialTimeout, time.Until(deadline)))
+	if err != nil {
+		return res, err
+	}
+	defer c.Close()
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	err = c.Call(ctx, rpc.MethodGuardWindowCheck, p, &res)
+	return res, err
+}
+
+// guardAskEvent is the GuardAsk spool event of an attended ask: who asked
+// (session, pane, claude, subagent, permission mode) and AskSummary.
+func guardAskEvent(pl guardPayload, d remote.Decision, subject string, getenv func(string) string, now time.Time) Event {
+	ev := Event{
+		Event:     GuardAsk,
+		TS:        now.UnixNano(),
+		SID:       getenv(EnvSID),
+		Pane:      getenv(EnvPane),
+		ClaudePID: claudePID(os.Getppid(), getenv),
+		SessionID: pl.SessionID,
+		ToolName:  pl.ToolName,
+		AgentID:   pl.AgentID,
+		AgentType: pl.AgentType,
+		Message:   remote.AskSummary(d, subject),
+	}
+	if pl.PermissionMode != nil {
+		ev.PermissionMode = *pl.PermissionMode
+	}
+	return ev.Clip()
+}
+
+// guardLogBudget bounds how long the guard waits for its ask to reach the
+// spool: the decision is already printed, and a hung file system must not
+// hold claude's tool call.
+const guardLogBudget = 50 * time.Millisecond
+
+// logGuardAsk appends ev to the hook spool (the daemon drains it on its
+// tick and records a guard-ask event), waiting at most guardLogBudget. It
+// never contacts the daemon. The spool is the one getenv's paths name. A
+// variable for tests.
+var logGuardAsk = func(getenv func(string) string, ev Event) {
+	p, err := paths.Resolve(getenv)
+	if err != nil {
+		return
+	}
+	spoolGuardAsk(p.SpoolFile, ev, guardLogBudget)
+}
+
+// spoolGuardAsk appends ev to the spool at path in a goroutine and waits
+// for it at most budget.
+func spoolGuardAsk(path string, ev Event, budget time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { _ = recover() }()
+		_ = AppendSpool(path, ev)
+	}()
+	t := time.NewTimer(budget)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
 	}
 }
 

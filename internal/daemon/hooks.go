@@ -380,6 +380,16 @@ func (d *Daemon) ingestLocked(ctx context.Context, ev hook.Event) {
 		}
 		return
 	}
+	if ev.Event == hook.GuardAsk {
+		// Not a Claude hook: the guard's record of an ask. Only the
+		// session's own claude counts; it changes no status.
+		if d.fromOwnClaude(s, ev, how) {
+			d.ingestGuardAsk(ctx, s, ev)
+		} else {
+			d.foreign++
+		}
+		return
+	}
 	if d.git != nil && gitRefreshEvent(ev) {
 		// Also for a claude running inside the session (dropped below):
 		// its edits change the same files.
@@ -425,6 +435,7 @@ func (d *Daemon) ingestLocked(ctx context.Context, ev hook.Event) {
 		s.info = status.ApplyHook(s.info, ev, d.seenOnScreen(ctx, s))
 		s.info = status.Merge(s.info, s.info.HookAt, s.proc, nil, now)
 	}
+	d.windowHookEvent(ctx, s, ev)
 	if !internalAgentEvent(ev) {
 		d.addEvent(ctx, s, ev.Time(), ev.Event, hookDetail(ev))
 	}

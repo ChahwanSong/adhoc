@@ -31,6 +31,14 @@ type ProtectedFiles struct {
 	dirs  []string
 	globs []string
 
+	// adhoc's own state (v0.11: its database, spool and runtime
+	// directory) and Claude Code's settings (hooks, permission rules):
+	// protected too, but they are not guard inputs (Files, Dirs, Paths).
+	stateFiles  []string
+	stateDirs   []string
+	claudeFiles []string
+	claudeTails bool // any path ending in /.claude/settings.json or settings.local.json
+
 	once  sync.Once
 	ents  []protEntry
 	infos []os.FileInfo // the existing protected files, for hard links
@@ -43,12 +51,38 @@ const (
 	protFile protKind = iota
 	protDir           // the directory and everything under it
 	protGlob          // a pattern (filepath.Match)
+	protTail          // any absolute path ending in path ("/.claude/settings.json")
 )
+
+// protRole is why a protected file matters; reasons say it.
+type protRole uint8
+
+const (
+	roleGuard          protRole = iota // a guard input
+	roleAdhocState                     // adhoc's database, spool, runtime directory
+	roleClaudeSettings                 // Claude Code's settings
+)
+
+func (r protRole) text() string {
+	switch r {
+	case roleAdhocState:
+		return "is adhoc's own state"
+	case roleClaudeSettings:
+		return "holds Claude Code's hooks and permission rules"
+	}
+	return "controls the remote guard"
+}
+
+// claudeSettingsTails are the Claude Code settings files of any project
+// (and the user's): a write to one may turn hooks or the plugin off, or
+// allow what asks.
+var claudeSettingsTails = []string{"/.claude/settings.json", "/.claude/settings.local.json"}
 
 type protEntry struct {
 	path  string
 	kind  protKind
 	shown string
+	role  protRole
 }
 
 // NewProtectedFiles returns the set of the given absolute files,
@@ -69,6 +103,58 @@ func NewProtectedFiles(home string, files, dirs, globs []string) *ProtectedFiles
 		return out
 	}
 	return &ProtectedFiles{home: filepath.Clean(home), files: clean(files), dirs: clean(dirs), globs: clean(globs)}
+}
+
+// absClean keeps the absolute paths of in, cleaned.
+func absClean(in []string) []string {
+	var out []string
+	for _, p := range in {
+		if p != "" && filepath.IsAbs(p) {
+			out = append(out, filepath.Clean(p))
+		}
+	}
+	return out
+}
+
+// WithSelf adds adhoc's own state (files and directories) and Claude
+// Code's settings (files, plus every path ending in
+// claudeSettingsTails) to p, which it returns. It must be called before
+// p is used.
+func (p *ProtectedFiles) WithSelf(stateFiles, stateDirs, claudeFiles []string) *ProtectedFiles {
+	if p == nil {
+		return nil
+	}
+	p.stateFiles, p.stateDirs, p.claudeFiles = absClean(stateFiles), absClean(stateDirs), absClean(claudeFiles)
+	p.claudeTails = true
+	return p
+}
+
+// Role is the reason wording for the protected entry shown names (as
+// Match, protectedTarget or describe give it): "controls the remote
+// guard", "is adhoc's own state" or "holds Claude Code's hooks and
+// permission rules".
+func (p *ProtectedFiles) Role(shown string) string {
+	if p == nil {
+		return roleGuard.text()
+	}
+	best, bestLen := roleGuard, -1
+	for _, e := range p.entries() {
+		if e.kind == protTail {
+			continue
+		}
+		k := e.shown
+		if (shown == k || strings.HasPrefix(shown, k+" (") || strings.HasPrefix(shown, k+"/")) && len(k) > bestLen {
+			best, bestLen = e.role, len(k)
+		}
+	}
+	if bestLen < 0 && p.claudeTails {
+		for _, t := range claudeSettingsTails {
+			if strings.Contains(shown, strings.TrimPrefix(t, "/")) {
+				return roleClaudeSettings.text()
+			}
+		}
+	}
+	return best.text()
 }
 
 // Files returns the protected files as configured (not symlink-resolved).
@@ -122,33 +208,50 @@ func (p *ProtectedFiles) Shown(path string) string {
 // symlinks resolved (of the file, or of its parent when it is missing).
 func (p *ProtectedFiles) entries() []protEntry {
 	p.once.Do(func() {
+		role := roleGuard
 		add := func(path string, kind protKind, shown string) {
 			for _, e := range p.ents {
 				if e.path == path && e.kind == kind {
 					return
 				}
 			}
-			p.ents = append(p.ents, protEntry{path: path, kind: kind, shown: shown})
+			p.ents = append(p.ents, protEntry{path: path, kind: kind, shown: shown, role: role})
 		}
-		for _, f := range p.files {
-			add(f, protFile, p.Shown(f))
-			if r := resolvePath(f); r != "" {
-				add(r, protFile, p.Shown(f))
+		addFiles := func(files []string) {
+			for _, f := range files {
+				add(f, protFile, p.Shown(f))
+				if r := resolvePath(f); r != "" {
+					add(r, protFile, p.Shown(f))
+				}
 			}
 		}
-		for _, d := range p.dirs {
-			add(d, protDir, p.Shown(d))
-			if r := resolvePath(d); r != "" {
-				add(r, protDir, p.Shown(d))
+		addDirs := func(dirs []string) {
+			for _, d := range dirs {
+				add(d, protDir, p.Shown(d))
+				if r := resolvePath(d); r != "" {
+					add(r, protDir, p.Shown(d))
+				}
 			}
 		}
+		addFiles(p.files)
+		addDirs(p.dirs)
 		for _, g := range p.globs {
 			add(g, protGlob, p.Shown(g))
 			if r := resolvePath(filepath.Dir(g)); r != "" {
 				add(filepath.Join(r, filepath.Base(g)), protGlob, p.Shown(g))
 			}
 		}
-		for _, f := range p.files {
+		role = roleAdhocState
+		addFiles(p.stateFiles)
+		addDirs(p.stateDirs)
+		role = roleClaudeSettings
+		addFiles(p.claudeFiles)
+		if p.claudeTails {
+			for _, t := range claudeSettingsTails {
+				add(t, protTail, t)
+			}
+		}
+		for _, f := range slices.Concat(p.files, p.stateFiles, p.claudeFiles) {
 			if fi, err := os.Stat(f); err == nil && fi.Mode().IsRegular() {
 				p.infos = append(p.infos, fi)
 				p.named = append(p.named, p.Shown(f))
@@ -185,7 +288,7 @@ func (p *ProtectedFiles) MentionedPath(text string) (string, bool) {
 		return "", false
 	}
 	for _, e := range p.entries() {
-		if e.kind == protGlob {
+		if e.kind == protGlob || e.kind == protTail {
 			continue
 		}
 		if strings.Contains(text, e.path) || (strings.HasPrefix(e.shown, "~/") && strings.Contains(text, e.shown)) {
@@ -231,6 +334,8 @@ func (e protEntry) covers(p string) bool {
 	case protGlob:
 		ok, _ := filepath.Match(e.path, p)
 		return ok
+	case protTail:
+		return strings.HasSuffix(p, e.path)
 	}
 	return p == e.path
 }
@@ -245,6 +350,9 @@ func (p *ProtectedFiles) Match(abs string) (shown string, ok bool) {
 	for _, s := range spellings(abs) {
 		for _, e := range ents {
 			if e.covers(s) {
+				if e.kind == protTail {
+					return p.Shown(filepath.Clean(abs)), true
+				}
 				return e.shown, true
 			}
 		}
@@ -262,6 +370,13 @@ func (p *ProtectedFiles) MatchTree(abs string) (shown string, ok bool) {
 	for _, s := range spellings(abs) {
 		for _, e := range ents {
 			path := e.path
+			if e.kind == protTail {
+				// rm -r proj/.claude: the settings in it go too.
+				if strings.HasSuffix(s+"/", filepath.Dir(path)+"/") {
+					return p.Shown(filepath.Join(s, filepath.Base(path))), true
+				}
+				continue
+			}
 			if e.kind == protGlob {
 				path = filepath.Dir(path)
 			}
@@ -282,6 +397,14 @@ func (p *ProtectedFiles) MatchPattern(pat string, tree bool) (shown string, ok b
 	}
 	pat = filepath.Clean(pat)
 	for _, e := range p.entries() {
+		if e.kind == protTail {
+			// rm proj/.claude/*.json
+			cand := filepath.Join(filepath.Dir(pat), filepath.Base(e.path))
+			if m, _ := filepath.Match(pat, cand); m && strings.HasSuffix(cand, e.path) {
+				return p.Shown(cand), true
+			}
+			continue
+		}
 		if e.kind == protGlob {
 			continue
 		}
@@ -299,7 +422,7 @@ func (p *ProtectedFiles) MatchPattern(pat string, tree bool) (shown string, ok b
 
 // genericBases are protected base names too common to match without a
 // parent directory when the directory of a write is unknown.
-var genericBases = map[string]bool{"config": true, "config.toml": true}
+var genericBases = map[string]bool{"config": true, "config.toml": true, "settings.json": true, "settings.local.json": true}
 
 // MatchSuffix reports a protected entry whose path ends with tail, for a
 // write whose directory is unknown (a relative name after cd "$X", or
@@ -319,6 +442,10 @@ func (p *ProtectedFiles) MatchSuffix(tail string) (shown string, ok bool) {
 		case protFile:
 			if (e.path == tail || strings.HasSuffix(e.path, "/"+tail)) && (strings.Contains(tail, "/") || !genericBases[tail]) {
 				return e.shown, true
+			}
+		case protTail:
+			if strings.HasSuffix("/"+tail, e.path) {
+				return sanitizeText(tail), true
 			}
 		case protDir:
 			for i := 0; i <= len(tail); i++ {
@@ -350,6 +477,23 @@ func (p *ProtectedFiles) MentionedIn(text string) (shown string, ok bool) {
 	for _, d := range p.dirs {
 		if strings.Contains(text, d) {
 			return p.Shown(d), true
+		}
+	}
+	for _, f := range p.stateFiles {
+		if b := filepath.Base(f); strings.Contains(text, b) {
+			return p.Shown(f), true
+		}
+	}
+	for _, d := range p.stateDirs {
+		if strings.Contains(text, d) || strings.Contains(text, "ctl.sock") {
+			return p.Shown(d), true
+		}
+	}
+	if p.claudeTails {
+		for _, t := range claudeSettingsTails {
+			if strings.Contains(text, strings.TrimPrefix(t, "/")) {
+				return sanitizeText(strings.TrimPrefix(t, "/")), true
+			}
 		}
 	}
 	return "", false
@@ -404,7 +548,16 @@ func ProtectedFor(p paths.Paths, getenv func(string) string, sshConfig, hostsTOM
 			files = append(files, exe)
 		}
 	}
-	return NewProtectedFiles(p.Home, files, dirs, globs)
+	set := NewProtectedFiles(p.Home, files, dirs, globs)
+	var state, claude []string
+	if p.DBFile != "" {
+		state = append(state, p.DBFile, p.DBFile+"-wal", p.DBFile+"-shm", p.DBFile+"-journal")
+	}
+	state = append(state, p.SpoolFile)
+	if p.ClaudeHome != "" {
+		claude = append(claude, filepath.Join(p.ClaudeHome, "settings.json"), filepath.Join(p.ClaudeHome, "settings.local.json"))
+	}
+	return set.WithSelf(state, []string{p.RuntimeDir}, claude)
 }
 
 // CheckFileWrite is the guard's decision on a file tool (Edit, Write,
@@ -428,28 +581,32 @@ func CheckFileWrite(path, cwd string, prot *ProtectedFiles, unattended bool) Dec
 	default:
 		shown, ok = prot.MatchSuffix(path)
 	}
+	var role string
 	if abs != "" {
 		if shown, ok = prot.Match(abs); ok {
+			role = prot.Role(shown)
 			shown = prot.describe(abs, shown)
 		}
+	} else if ok {
+		role = prot.Role(shown)
 	}
 	if !ok {
 		return Decision{Action: ActionAllow}
 	}
-	return protectedDecision(shown, unattended)
+	return protectedDecision(shown, role, unattended)
 }
 
 // protectedDecision is the decision on a file tool writing the protected
 // file shown.
-func protectedDecision(shown string, unattended bool) Decision {
+func protectedDecision(shown, role string, unattended bool) Decision {
 	d := Decision{Action: ActionAsk, Pattern: PatternGuardInput,
-		Reason: sanitizeText("adhoc guard: " + shown + " controls the remote guard; confirm this change.")}
+		Reason: sanitizeText("adhoc guard: " + shown + " " + role + "; confirm this change.")}
 	if unattended {
 		d.Action = ActionDeny
-		d.Reason = sanitizeText("adhoc guard: unattended session, so not run: " + shown +
-			" controls the remote guard; change it from an interactive session.")
+		d.Reason = sanitizeText("adhoc guard: unattended session, so not run: " + shown + " " + role +
+			"; change it from an interactive session.")
 	}
-	d.Findings = []string{sanitizeText("changes " + shown + ", which controls the remote guard")}
+	d.Findings = []string{sanitizeText("changes " + shown + ", which " + role)}
 	return d
 }
 
@@ -680,6 +837,13 @@ func (g *guardRun) programProtected(text, cmd string, f *scriptFrame) {
 	if g.protected == nil {
 		return
 	}
+	if db := g.protected.stateDB(); db != "" && strings.Contains(text, filepath.Base(db)) &&
+		dbConnectRE.MatchString(text) && !dbReadOnlyRE.MatchString(text) {
+		// sqlite3.connect('.../adhoc.db').execute('delete ...'): a
+		// database connection may write whatever its statements say.
+		g.protect(g.protected.Shown(db), cmd)
+		return
+	}
 	shown, line, ok := unsafeProgramUse(text, func(stmt string) (string, bool) {
 		if s, ok := g.protected.MentionedPath(stmt); ok {
 			return s, true
@@ -695,6 +859,143 @@ func (g *guardRun) programProtected(text, cmd string, f *scriptFrame) {
 		defer func() { f.line = saved }()
 	}
 	g.protect(shown, cmd)
+}
+
+// dbConnectRE is program text that opens a database (or a file);
+// dbReadOnlyRE one that opens it read-only.
+var (
+	dbConnectRE  = regexp.MustCompile(`\b(?:sqlite3?\.connect|connect|Database|open)\s*\(`)
+	dbReadOnlyRE = regexp.MustCompile(`mode=ro\b|immutable=1|readonly\s*[:=]\s*(?:true|True|1)|SQLITE_OPEN_READONLY`)
+)
+
+// stateDB is adhoc's database among the protected state files ("" =
+// none).
+func (p *ProtectedFiles) stateDB() string {
+	if p == nil {
+		return ""
+	}
+	for _, f := range p.stateFiles {
+		if strings.HasSuffix(f, ".db") {
+			return f
+		}
+	}
+	return ""
+}
+
+// sqliteValueOpts are sqlite3's options that take a value.
+var sqliteValueOpts = setOf("cmd", "init", "separator", "newline", "nullvalue", "vfs", "maxsize", "mmap", "heap",
+	"nonce", "escape", "A")
+
+// sqliteWrites returns the database a sqlite3 command line may write: its
+// first operand, unless -readonly is given, the URI asks for mode=ro or
+// immutable=1, or every SQL statement it is given (operands and -cmd) is
+// read-only (sqliteReadOnly). With no statement (an interactive shell, or
+// SQL on stdin) the database counts as written.
+func sqliteWrites(args []eword) []eword {
+	var db *eword
+	var sql []eword
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a.dynamic && db == nil {
+			return []eword{a}
+		}
+		if db == nil && strings.HasPrefix(a.text, "-") && len(a.text) > 1 {
+			name := strings.TrimLeft(a.text, "-")
+			switch {
+			case name == "readonly":
+				return nil
+			case name == "lookaside" || name == "pagecache":
+				i += 2
+			case sqliteValueOpts[name] && i+1 < len(args):
+				if name == "cmd" {
+					sql = append(sql, args[i+1])
+				}
+				i++
+			}
+			continue
+		}
+		if db == nil {
+			w := a
+			db = &w
+			continue
+		}
+		sql = append(sql, a)
+	}
+	if db == nil {
+		return nil
+	}
+	path := db.text
+	if rest, ok := strings.CutPrefix(path, "file:"); ok {
+		var q string
+		path, q, _ = strings.Cut(rest, "?")
+		if strings.Contains(q, "mode=ro") || strings.Contains(q, "immutable=1") {
+			return nil
+		}
+	}
+	if len(sql) > 0 && sqliteReadOnly(sql) {
+		return nil
+	}
+	return []eword{{text: path, dynamic: db.dynamic}}
+}
+
+// sqliteReadPragmas are pragmas that only report.
+var sqliteReadPragmas = setOf("table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo",
+	"foreign_key_list", "database_list", "schema_version", "user_version", "journal_mode", "page_count", "page_size",
+	"integrity_check", "quick_check", "compile_options", "function_list", "collation_list", "freelist_count")
+
+// sqliteReadDots are sqlite3 dot commands that only read or set output
+// formatting.
+var sqliteReadDots = setOf(".schema", ".tables", ".dump", ".indexes", ".indices", ".headers", ".header", ".mode",
+	".width", ".timer", ".databases", ".help", ".show", ".separator", ".print", ".stats", ".eqp", ".explain",
+	".fullschema", ".dbinfo", ".nullvalue", ".changes", ".echo", ".bail")
+
+// sqliteWriteWordRE is a word of SQL that changes a database.
+var sqliteWriteWordRE = regexp.MustCompile(`(?i)\b(?:insert|update|delete|replace|drop|alter|create|attach|detach|vacuum|reindex|analyze|begin|commit|savepoint|release|rollback|load_extension|writefile|edit)\b`)
+
+// sqliteReadOnly reports whether every statement of sql (sqlite3's SQL
+// operands) only reads: SELECT, WITH ... SELECT, EXPLAIN, a reporting
+// pragma without "=", or a reading dot command.
+func sqliteReadOnly(sql []eword) bool {
+	for _, w := range sql {
+		if w.dynamic {
+			return false
+		}
+		for _, st := range strings.Split(w.text, ";") {
+			st = strings.TrimSpace(st)
+			if st == "" {
+				continue
+			}
+			low := strings.ToLower(st)
+			first := strings.Fields(low)[0]
+			switch {
+			case strings.HasPrefix(first, "."):
+				if !sqliteReadDots[first] {
+					return false
+				}
+			case first == "select" || first == "with" || first == "explain" || first == "values":
+				if sqliteWriteWordRE.MatchString(low) {
+					return false
+				}
+			case first == "pragma":
+				name := strings.TrimSpace(strings.TrimPrefix(low, "pragma"))
+				if strings.Contains(name, "=") {
+					return false
+				}
+				if i := strings.IndexAny(name, "( "); i >= 0 {
+					name = name[:i]
+				}
+				if j := strings.LastIndexByte(name, '.'); j >= 0 {
+					name = name[j+1:]
+				}
+				if !sqliteReadPragmas[name] {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // codeStmt is a statement of program text and the line it starts on.
@@ -1229,6 +1530,8 @@ func (g *guardRun) writeTargets(name string, args []eword, env *evalEnv) []write
 		}
 	case name == "git":
 		add(gitWrites(args), false)
+	case name == "sqlite3" || name == "sqlite":
+		add(sqliteWrites(args), false)
 	case !fileReaders[name] && !wrapperNames[name] && !shells[name] && name != "":
 		add(pathArgs(args), false)
 	}

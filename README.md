@@ -55,12 +55,12 @@
 
 - [설치](#설치) · [빠른 시작](#빠른-시작) · [화면 구성](#화면-구성) · [전체 단축키](#전체-단축키)
 - [상태와 알림](#상태와-알림) · [복구 원리와 한계](#복구-원리와-한계) · [세션 종료(목록에서 삭제)와 복원](#세션-종료목록에서-삭제와-복원)
-- [오케스트레이션과 flow 엔진](#오케스트레이션과-flow-엔진) ([모델 선택](#모델-선택)) · [git과 worktree](#git과-worktree) · [원격 노드](#원격-노드)
+- [오케스트레이션과 flow 엔진](#오케스트레이션과-flow-엔진) ([모델 선택](#모델-선택)) · [git과 worktree](#git과-worktree) · [원격 노드](#원격-노드) ([점검 창](#점검-창-maintenance-window))
 - [리포트](#리포트) · [사용량](#사용량) · [Claude 백그라운드 세션](#claude-백그라운드-세션)
 - [명령 요약](#명령-요약) · [설정 레퍼런스](#설정-레퍼런스) · [문제 해결 FAQ](#문제-해결-faq) · [개발과 테스트](#개발과-테스트)
 - 더 보기: [단축키 치트시트](docs/keybindings.md), [아키텍처](docs/architecture.md), [로드맵과 백로그](docs/roadmap.md),
   [오케스트레이션 비교와 flow 사용 예시](docs/orchestration-and-flow.md),
-  [회사 PC 점검표](docs/verification/wsl-checklist.md), [v0.10 검증 기록](docs/verification/v0.10.md),
+  [회사 PC 점검표](docs/verification/wsl-checklist.md), [v0.11 검증 기록](docs/verification/v0.11.md), [v0.10 검증 기록](docs/verification/v0.10.md),
   [실사용 실증 기록(luminous)](docs/verification/field-demo-luminous.md), [v0.9 검증 기록](docs/verification/v0.9.md)
 
 ## 설치
@@ -313,6 +313,7 @@ adhoc doctor          # 환경 진단
 | `M-/`, `M-?` | | 도움말 오버레이 (`help`) |
 | `M-w` | `M-ㅈ` | 그리드 보기 토글 (`grid`) |
 | `M-a` | `M-ㅁ` | 표시 중인 세션의 오케스트레이션 켜기/끄기, 다음 프롬프트부터 (`orchestrate`) |
+| `M-i` | `M-ㅑ` | 표시 중인 세션의 [점검 창](#점검-창-maintenance-window) 팝업. 키는 팝업을 열기만 하고, 팝업이 보여 주는 코드를 입력해야 열림 (`window`) |
 | `M-g` | `M-ㅎ` | 표시 중인 세션의 git 팝업 (`git`) |
 | `M-h` | `M-ㅗ` | Hosts 탭으로 포커스 (`hosts`) |
 | `M-e` | `M-ㄷ` | Reports 탭으로 포커스 (`reports`) |
@@ -367,6 +368,7 @@ Esc+, Terminal.app: 설정 › 프로파일 › 키보드 › "Option을 Meta �
 | `w` | 표시한 세션들로 그리드 (표시가 없으면 `M-w`와 같은 토글) |
 | `l` | 이벤트 기록 팝업 |
 | `g` | git 팝업 (`adhoc git <세션>`) |
+| `m` (한글 `ㅡ`) | 선택한 세션의 [점검 창](#점검-창-maintenance-window) 팝업 (호스트, 기간, 코드). 창이 열려 있으면 Enter 한 번으로 닫힘. Claude BG 세션 행과 다른 탭에서는 아무 일도 하지 않음 |
 | `N` | 새 flow |
 | `j` (마지막 세션에서) / `Enter` | Claude BG 묶음으로 들어가기 / 펼치기 |
 | Claude BG 안: `Enter` / `r` / `Space`, `h`, `l` | 선택한 백그라운드 세션을 슬롯에 attach / claude에 다시 묻기 / 접기·펴기 |
@@ -1105,6 +1107,45 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   객체를 출력합니다(이 파일들과 `Edit(~/.claude/settings.json)`, `Edit(.claude/settings.local.json)`, `Edit(~/.claude.json)`;
   이미 들어 있는 규칙은
   빼고, 모두 있으면 출력하지 않음. adhoc은 그 파일을 읽기만 하니 직접 넣으세요).
+- **가드 자기보호 (v0.11)**: claude는 adhoc과 같은 사용자로 돌기 때문에, Bash 한 번으로 adhoc 자신을 움직일 수
+  있었습니다. 이제 다음은 대화형 세션에서 확인을 묻고 flow 작업에서는 거부합니다(무엇으로도 풀리지 않음).
+  - **adhoc의 tmux 서버 제어**: adhoc pane 안에서는 물려받은 `$TMUX`가 adhoc의 서버이고, `-L adhoc`, 같은 소켓의 `-S`,
+    명령 줄이 정한 `TMUX=…`도 같은 서버로 봅니다(알 수 없는 값도). 그 서버에 대한 `send-keys -K`(클라이언트가 누른 것처럼
+    adhoc 단축키가 동작), 자기 pane(`-t` 없음)·pane id(`%3`)·창 번호·`{last}` 같은 특수 대상·adhoc의 창(`main`,
+    `grid`, `s-…`, `flow-…`, 접두사 `ma`도)에 글자를 보내는 `send-keys`/`paste-buffer`, `run-shell`·`if-shell`·
+    `display-popup`·`display-menu`·`command-prompt`, `bind-key`·`unbind-key`·`source-file`, 모든 `set-option`·
+    `set-hook`·`set-environment`, 명령이 붙은 `new-window`·`split-window`·`new-session`(`-A`는 `-d`여도 붙으므로 대상),
+    `respawn-*`, `kill-*`, `server-access`, 제어 모드(`-C`), 인자에 `#(…)` 형식 작업이나 `#{E:…}`·`#{T:…}`, 읽을 수 없는
+    인자(`"$X"`; `-F` 없는 `send-keys`의 글자는 예외)가 든 모든 명령(`tmux display -p '#(…)'`, `ls -F '#(…)'`),
+    `choose-tree`·`choose-client`·`choose-buffer`·`customize-mode`·`display-panes`·`find-window`가 대상입니다. 상대
+    경로의 `-S`는 `cd` 뒤처럼 폴더를 모르면, adhoc 소켓 이름(`…/adhoc`)은 그 폴더가 다른 실제 폴더임을 확인할 수 없으면
+    (같은 줄에서 만든 심볼릭 링크) adhoc의 서버로 봅니다. `ssh-<호스트>` 창은 예전대로 원격 검사를 하고, claude가 만든
+    `build` 같은 창에 보내는 글자, `tmux ls`·`capture-pane`·`show-options` 같은 조회, `env -u TMUX tmux …`·
+    `tmux -L work …`처럼 다른 서버는 그대로 통과합니다.
+  - **adhoc CLI**: 읽기만 하는 동사(`list`/`ls`, `usage`, `events`, `exec`(원격 검사는 그대로), `version`, `help`,
+    `doctor`, 인자 없는 `restore`, `orchestrate status`, `flow list|show|logs`, `report list`, `--popup` 없는 `git`)와
+    adhoc이 모르는 동사 밖의 모든 것 — `kill`, `quit`, `new`, `restore <세션>`, `orchestrate on|off`, `form`, `palette`,
+    `hook`, `restart-daemon` 등과 인자 없는 `adhoc` — 을 묻습니다(`env -u`·`nohup`·`systemd-run`·`bash -c` 뒤여도).
+    `ADHOC_HOME=다른 폴더 adhoc …`처럼 다른 인스턴스를 부르는 것은 통과합니다(개발 키트와 e2e 스크립트). flow 작업은
+    `doctor`·`report list`·`git`도 거부합니다.
+  - **소켓**: adhoc이 아닌 프로그램이 daemon 제어 소켓(`$XDG_RUNTIME_DIR/adhoc/ctl.sock`)이나 adhoc의 tmux 소켓을
+    가리키면(`socat`, `nc -U`, `curl --unix-socket`, 그 경로가 든 `python3 -c` 코드) 묻습니다. `ls`·`stat`·`lsof`·
+    `echo` 같은 조회는 통과합니다.
+  - **adhoc 상태와 Claude 설정**: `adhoc.db`(`-wal`·`-shm`·`-journal` 포함), hook spool, 런타임 폴더(`ctl.sock`이 있는
+    곳)를 쓰는 명령과 파일 도구는 `… is adhoc's own state; confirm this change.`로, `~/.claude/settings.json`·
+    `settings.local.json`과 **어느 프로젝트의** `.claude/settings.json`·`.claude/settings.local.json`은 `… holds Claude
+    Code's hooks and permission rules; confirm this change.`로 묻습니다(로드맵 P1). `sqlite3`는 `-readonly`이거나 SQL이
+    모두 읽기(`select`, `explain`, 조회 pragma, `.schema`·`.tables`·`.dump`)일 때만 읽기로 보고, SQL 없이(대화형·stdin)
+    열면 쓰기로 봅니다. 인터프리터 코드가 `adhoc.db`에 연결하면(`sqlite3.connect(…)`) `mode=ro`·`immutable=1`이 없는 한
+    묻습니다. 읽기(`cat`, `jq`, `grep`)는 그대로 허용합니다. 따라서 claude는 `adhoc.db`의 세션·이벤트 기록을 읽을 수
+    있습니다(의도된 동작). 점검 창 상태는 daemon 메모리에만 있고 DB에 쓰지 않습니다.
+  - 사유는 무엇을 건드리는지만 말합니다(`adhoc's tmux server runs your sessions and its keys open adhoc's own
+    controls; this command (send-keys -K, which presses keys as a client) would act on it from inside a session: …`,
+    `this changes adhoc itself (its sessions, keys or daemon) from inside a session: …`).
+  - **확인 기록**: 대화형 세션에서 가드가 확인을 물을 때마다 hook이 결정을 출력한 뒤 spool에 한 줄을 남기고(daemon에
+    접속하지 않음, 최대 50 ms), daemon이 500 ms마다 읽어 `guard-ask` 이벤트(`asked: gpu3 · rm -rf · ssh gpu3 rm -rf /x
+    [mode default]`, subagent면 `(subagent <종류>)`)로 남깁니다. 사이드바 `l`과 `adhoc events`에서 보이며, 같은 확인은
+    세션당 1분에 한 번, 시간당 120개까지만 기록합니다. 어떤 확인이 자주 뜨는지(오탐인지) 재는 용도입니다.
 - **업그레이드 뒤**: Edit·Write 도구 보호는 업그레이드 **뒤에 시작(또는 suspend 후 다시 표시)한** claude 세션부터
   적용됩니다. Claude Code는 세션을 시작할 때 플러그인 hook을 읽으므로, 이미 돌던 세션은 예전 `hooks.json`을 계속 씁니다
   (Bash 검사는 `bin/adhoc`이 새 바이너리를 가리키므로 바로 적용). 오래 돈 세션은 다시 시작하거나 `z`로 suspend했다가
@@ -1145,13 +1186,88 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   보호 파일이 들어 있는 폴더 전체에 대한 `tar -x -C ~/.local`·`unzip -d ~/`·홈에서의 `find . -delete`, SSH 창이
   아닌 pane에 `tmux send-keys`로 보내는 `rm -rf build`, 호스트 이름과 `ssh`가 함께 나오는 인터프리터 스크립트의 다른 줄
   (로컬 `rm -rf`를 출력하는 `print`도 그 호스트의 명령으로 비교). `find -exec bash {}`·`xargs -I{} bash {}`처럼
-  실행할 파일이 실행 때 정해지면 인벤토리가 있을 때 확인합니다. claude가 `~/.claude/settings.json`(`disableAllHooks`,
-  `enabledPlugins`)을 고쳐 플러그인 hook 자체를 끄는 것은 이 가드가 막지 않습니다. 걱정되면 doctor의 스니펫(이 규칙이
-  들어 있음)을 `permissions.deny`에 넣으세요. 가드는 사고를 막는 안전망이지 권한 경계가 아닙니다.
+  실행할 파일이 실행 때 정해지면 인벤토리가 있을 때 확인합니다. Claude 설정 파일을 고쳐 hook을 끄는 것은 v0.11부터
+  확인을 묻지만(가드 자기보호), Yes를 누르면 실행되므로 반드시 막으려면 doctor의 스니펫(이 규칙이 들어 있음)을
+  `permissions.deny`에 넣으세요. 자기보호 규칙도 난독화(이어 붙인 문자열로 만든 tmux 명령, 받은 뒤 실행하는 스크립트,
+  `at`·cron 같은 우회)까지 막지는 못합니다. 기준은 "난독화하지 않은 tool call 한 번으로는 adhoc 자신을 움직일 수
+  없다"입니다. 가드는 사고를 막는 안전망이지 권한 경계가 아닙니다.
 
 `config.toml`의 `[guard]`로 조정합니다([설정 레퍼런스](#guard)). 내장 `remote-ops` 에이전트와 skill
 (`/adhoc:remote-ops <작업>`)은 `adhoc exec --json`, 읽기 전용 먼저 → 근거 → 허가된 변경만, 가드를 우회하지 않기를
 따르도록 쓰여 있습니다.
+
+### 점검 창 (maintenance window)
+
+노드 정비(재부팅, 서비스 재시작, GPU 리셋…)를 claude에게 맡기면 같은 호스트의 같은 확인이 계속 뜹니다. **점검 창**은
+사람이 한 세션에 대해 시간을 정해 여는 창입니다. 열려 있는 동안 가드는 **고른 비-critical 호스트**에서 **노드 정비
+패턴만** 있는 확인을 띄우지 않고 조용히 넘깁니다(v0.11, 사이드바 `⚒`).
+
+- **열기**: `M-i`(`M-ㅑ`), 사이드바 Sessions 탭의 `m`(`ㅡ`), 팔레트 "Maintenance window…"(`점검`·`maint`로 찾음).
+  모두 팝업을 열 뿐이고, 팝업이 보여 주는 **4자리 코드**를 입력해야 열립니다. 코드는 팝업 프로세스 안에서만 만들어지고
+  (`crypto/rand`) 명령 인자·환경·파일·RPC 어디에도 없으며, 세 번 틀리면 아무것도 열지 않고 그렇게 알린 뒤 아무 키로
+  닫힙니다. 숫자라서 한글 입력 상태와 상관없고, 어느 줄에 커서가 있든 숫자는 코드로 들어갑니다.
+- **팝업**: 세션 이름·id·폴더, Claude 권한 모드, 호스트 목록(`Space`로 체크, `/` 필터; critical 호스트와 critical
+  호스트와 같은 주소를 쓰는 별칭은 `[-]`로 선택 불가; 목록이 넘치면 위·아래에 남은 수 표시), 기간 `15m`/`30m`/`1h`/`2h`
+  (기간 줄에서 `←`/`→`, 기본 30분), 덮는 패턴과 계속 묻는 것. `Tab`으로 호스트 → 기간 → 코드로 옮깁니다. 이미 열린
+  창이면 "Close now"가 기본이라 `Enter` 한 번에 닫히고, `c`로 바꾸거나 다시 시작합니다(새 코드 필요). 내가 열지 않은
+  팝업이면 `Esc`. 열기를 거부하면(아래 검사) 팝업 안에 이유를 보여 주고 아무 키로 닫힙니다.
+- **덮는 것 (기본)**: `reboot`, `shutdown`, `poweroff`, `halt`, `init 0/6`, `fast-reboot|warm-reboot`,
+  `systemctl stop|restart <중요 서비스>`, `service <중요 서비스> stop|restart`, `nvidia-smi --gpu-reset`,
+  `ipmitool power off|cycle|reset`, `interface down`. 한 명령의 **모든** 발견이 이 패턴이고, 대상이 인벤토리에 있는
+  고른 호스트일 때만 넘깁니다. 중요 서비스의 `systemctl disable|mask|kill`(다음 재부팅 뒤 노드에 접속할 수 없게 될 수
+  있음)은 덮지 않습니다.
+- **계속 묻는 것**: critical 호스트와 인벤토리에 없는 호스트(`ssh "$h"`처럼 정해지지 않은 대상 포함), 다른 모든 패턴,
+  코드에 고정된 **비가역 패턴**(`rm -rf`, `mkfs`, `dd of=/dev/`, `wipefs`, `parted`, `fdisk`, `zpool`/`zfs destroy`,
+  `ceph osd out|purge|destroy`, `ceph osd pool delete`, `nvme format`, `shred`, `blkdiscard`, 스위치 `erase`·`delete`·
+  `boot system` 등; 설정으로도 덮을 수 없음), base64 등으로 만든 명령, 로컬 스크립트·tmux `send-keys`를 거친 명령,
+  읽을 수 없는 명령, 보호 파일, 가드 자기보호 규칙, **도구가 자기 설정으로 호스트를 정하는 명령**(`ssh -F`/`-o Include`,
+  `ansible`·`ansible-playbook`의 모든 대상, `pdsh -g`·`clush -g`·`@그룹`; 그 설정이 다른 호스트나 더 많은 호스트를 가리킬
+  수 있음 — 호스트 이름을 직접 쓰면 덮임), 그리고 **subagent의 명령**(메인 에이전트만 덮음; subagent가 하나라도 돌고
+  있으면 메인 에이전트의 호출도 덮지 않음). Claude가 확인을 못 띄우는 모드에서는 **같은 tool call에 패턴에 걸리지 않는
+  다른 원격 명령이 섞인 경우**(`ssh gpu3 'reboot; mv /etc /x'`, `cd /tmp && sudo reboot`, 업로드)도 덮지 않습니다 —
+  그 모드에서는 아무도 전체 명령을 보여 주지 않기 때문입니다. 스위치 설정 패턴(`configure`, `commit`, `write`,
+  `reload` …)은 `[guard.window] extra`로 직접 켜야 합니다.
+- **가드는 `allow`를 출력하지 않습니다.** 덮인 확인은 출력이 없어질 뿐이라 Claude Code 자신의 규칙과 모드가 그대로
+  판단합니다:
+
+  | Claude 권한 모드 | 창이 덮은 명령 |
+  |---|---|
+  | `default`, `acceptEdits`, `plan` | Claude Code 자신의 권한 확인은 그대로 뜸 (가드의 확인만 빠짐) |
+  | `bypassPermissions`, `auto`, `dontAsk`, 모드를 알 수 없음 | **아무것도 묻지 않음**. 팝업과 칩이 빨갛게 경고하고, 창은 최대 **30분** (`1h`/`2h`는 보이지 않음) |
+
+  모드는 hook 입력의 `permission_mode`로 압니다. PreToolUse에 필드가 없으면 그 세션의 다른 hook이 마지막으로 알린
+  모드를 쓰고, 그것도 없으면(세션이 아직 한 턴도 돌지 않음) "unknown — treated as unable to prompt"로 가장 엄격하게
+  봅니다. 모드를 모르거나 확인을 못 띄우는 모드에서 연 창은 나중에 `default`가 되어도 30분 상한이 그대로이고, 팝업과
+  `adhoc guard window status`가 "capped at 30m (opened while Claude's mode was unknown)"처럼 그 이유를 보여 줍니다.
+- **표시**: 사이드바 세션 행의 `⚒23m` 칩(1분 미만은 `⚒<1m`; 2분 미만이거나 Claude가 확인을 못 띄우면 빨강), 헤더의 `⚒1`, pane 테두리의
+  ` · ⚒ 23m`(호스트 이름은 넣지 않음), tmux 상태줄 `⚒ maint 1`, Hosts 탭의 덮인 호스트 행 `⚒23m`과 상세 패널의
+  세션 이름(그 호스트를 덮는 창마다 한 줄), `adhoc ls`의 `window <세션>: gpu3 until 15:04 (23m left)` 줄. 열 때·끝날 때·거부할 때 상태줄에 알리고,
+  끝나기 2분 전에 알림을 보냅니다.
+- **닫히는 때**: 기간이 끝남(monotonic과 wall clock 중 먼저; WSL 절전 대비), 사용자가 닫음(팝업 `Enter`, 팔레트
+  "Close maintenance window", `adhoc guard window close [<세션>|--all]`), claude 재시작(새 프로세스), `/clear`,
+  Claude 안의 `/resume`(다른 대화), relaunch·`M-r`·resume, suspend, 종료(kill), claude가 끝남, 45분 동안 그 세션의
+  tool call이나 프롬프트가 없음(`idle_close`), `adhoc quit`, daemon 재시작·업데이트, `[guard.window] enable = false`
+  (daemon이 config.toml을 5초마다, 그리고 팝업을 열 때 다시 읽음; 읽을 수 없는 파일은 이전 설정을 유지). compact로는 닫히지 않습니다. 창은 daemon
+  메모리에만 있어(DB·파일·tmux option에 저장하지 않음) 재부팅이나 crash 뒤에는 남지 않고, 자동 연장도 없습니다.
+- **기록**: 사이드바 `l`과 `adhoc events`에 `guard-window`(`opened: gpu3 for 30m [mode default] by popup pid …`,
+  `closed by user: 3 skipped`, `expired: …`, `ended (new conversation): …`), `guard-skip`(`skipped (maintenance window):
+  gpu3 · reboot · ssh gpu3 sudo reboot`; "승인"이 아니라 "건너뜀"; 묻기 기록과 달리 분당 제한 없이 창마다 500개까지
+  모두 남기고, 넘친 수는 닫힘 기록에 `(N not recorded as events)`로 붙음), `guard-window-refused`(거부된 열기 시도,
+  상태줄과 알림으로도 표시)가 남습니다.
+- **flow 작업과 무인 실행은 그대로 거부**합니다(창을 보지도 않음, daemon에 접속하지 않음).
+- **claude는 창을 열 수 없습니다(안전망 수준)**: 창을 여는 CLI 동사나 공개 RPC는 없고(`adhoc guard window`는
+  `status`와 `close`뿐), 여는 RPC는 연결한 프로세스를 검사합니다 — adhoc 실행 파일이고, adhoc의 tmux 서버가 띄웠고
+  (`display-popup`), 어느 세션 claude의 자손도 아니고, 세션·flow 환경 변수가 없고, 어떤 pane의 tty도 아닌 터미널
+  (팝업의 pty)에 stdin·stdout·stderr가 모두 있어야 하며, 팝업이 받은 1회용 nonce도 필요합니다. adhoc 서버에 붙은
+  클라이언트 중 하나라도 세션 claude의 자손이거나 세션 환경 변수를 가지면(claude가 직접 붙인 클라이언트는 키를 누르고
+  팝업 코드를 읽을 수 있음) 열지 않습니다. adhoc 클라이언트가 다른 tmux·screen 안에서 돌면(그 화면은 claude가 다른
+  서버에서 읽을 수 있음) `allow_nested = true` 없이는 열지 않습니다. claude가 `adhoc form window`·`tmux send-keys -K
+  M-i`·`send-keys -X copy-pipe`·`attach`·`display-popup`·`ctl.sock` 접속을 시도하면 가드 자기보호가 창이 열려 있어도
+  확인을 묻습니다. 같은 사용자로 도는 프로세스의 자가 활성화를 증명적으로 막을 수는 없으며, 기준은
+  "난독화하지 않은 tool call 한 번으로는 사람의 확인 없이 창을 열거나 넓힐 수 없다"입니다. 가드는 안전망이지 권한
+  경계가 아닙니다.
+- 설정은 [`[guard.window]`](#guard), 권한 모드와의 관계는 [권한 정리 5.9](docs/orchestration-and-flow.md#59-점검-창과-권한-모드)에
+  있습니다.
 
 ## 리포트
 
@@ -1277,6 +1393,8 @@ adhoc quit [--yes]               adhoc 끝내기: 모든 세션과 tmux 서버�
                                  복구). claude가 다 끝날 때까지 기다림. 터미널에서는 확인(기본 No), 아니면 --yes 필요
 adhoc grid toggle [<id|name>...] 그리드 보기 (세션 최대 4개)
 adhoc orchestrate [on|off|toggle|status] [<id|name>]  (status: 바꾸지 않고 상태만)
+adhoc guard window status [--json] | close [<id|name>|--all]
+                                 열린 점검 창 보기 / 닫기 (여는 명령은 없음: M-i 팝업과 코드로만)
 adhoc events <id|name> [--limit N] [--plain]
 adhoc git [status|diff|log|commit|push] [<id|name>] [--plain]
           [log -n N] [commit -m MSG [--all] [--yes]] [push [--remote R]]
@@ -1487,7 +1605,8 @@ grid = "none"             # "none" 또는 "" = 바인딩 해제
 ```
 
 동작 이름(기본 키는 [전역 키](#전역-키-prefix-없음) 표): `next`, `prev`, `jump1`…`jump9`, `attention`, `focus`, `new`,
-`palette`, `help`, `grid`, `orchestrate`, `git`, `hosts`, `reports`, `resume`, `zoom`, `detach`. 키는 `C-`나 `M-`가 있어야
+`palette`, `help`, `grid`, `orchestrate`, `window`, `git`, `hosts`, `reports`, `resume`, `zoom`, `detach`
+(`window = ""`는 `M-i` 점검 창 키를 해제; 사이드바 `m`과 팔레트는 그대로). 키는 `C-`나 `M-`가 있어야
 하고(F1–F12 제외), Alt+영문 키에는 2벌식 자모 키가 자동으로 함께 바인딩됩니다. `M-Enter`·`M-[`·`M-]`, `C-c`·`C-d`·`C-m`·
 `C-i`·`C-[`·`C-h`·`C-j`, 알 수 없는 동작·키, 두 동작에 같은 키는 거부되어 그 동작은 기본 키를 유지합니다. Claude Code나
 Windows Terminal과 겹치는 키는 바인딩하되 경고합니다. 고친 뒤 `adhoc`을 다시 실행하면(서버가 떠 있어도) 바로
@@ -1581,7 +1700,25 @@ critical_services = []                    # "systemctl stop <중요 서비스>"�
 name = "drop database"
 regexp = '(?i)drop\s+database'
 target = "linux"                          # all(기본) | linux | switch | 벤더 이름
+
+[guard.window]                            # 점검 창 (v0.11)
+enable = true                             # false: 팝업이 거부하고, hook은 daemon에 묻지 않고, 열린 창은 5초 안에 닫힘 (daemon이 파일을 다시 읽음)
+default = "30m"                           # 팝업에서 미리 고른 기간 (상한 안으로 줄임)
+max = "2h"                                # 상한 (2h를 넘으면 2h로, 경고; 15m보다 짧으면 그 값 하나만 고를 수 있음, 1m 미만은 경고)
+no_prompt_max = "30m"                     # Claude가 확인을 못 띄우는 모드의 상한 (30m를 넘으면 30m로, 경고)
+idle_close = "45m"                        # 이 동안 그 세션의 tool call이나 프롬프트가 없으면 닫음, "0" = 끔
+coverable = ["reboot", "shutdown", "poweroff", "halt", "init 0/6", "fast-reboot|warm-reboot",
+             "systemctl stop|restart <critical>", "service <critical> stop|restart",
+             "nvidia-smi --gpu-reset", "ipmitool power off|cycle|reset", "interface down"]   # 기본 목록에서 빼기만 가능
+extra = []                                # 직접 켤 패턴: 스위치 설정("configure", "commit", "write", "copy run start",
+                                          # "reload", "request system reboot", "vtysh conf|clear|write",
+                                          # "config save|reload", "nv config apply", "net commit")이나 [[guard.patterns]] 이름
+allow_nested = false                      # adhoc 클라이언트가 다른 tmux/screen 안에 있어도 열기 허용 (세션 claude가 띄운 클라이언트는 항상 거부)
+                                          # enable·allow_nested는 5초 안에 반영, 나머지는 다음 `adhoc` 실행(설정 재로드)이나 daemon 재시작 때
 ```
+
+`coverable`은 기본 목록 밖의 이름을 받지 않고, `extra`와 `coverable` 모두 비가역 패턴(`rm -rf` 등)은 경고와 함께
+무시합니다. `config.toml`은 가드가 보호하는 파일이라 claude가 고치려 하면 확인을 묻습니다.
 
 `read_only`에 다른 명령을 실행하는 명령(`sudo`, `bash`, `env`, `timeout` 등)으로 시작하는 접두어는 무시합니다.
 
@@ -1796,10 +1933,10 @@ prompt for untrusted folders), `M-j`/`M-k` or `M-1`..`M-9` to switch, `M-u` to j
 Global (no prefix; every Alt+letter is also bound to its Hangul 2-beolsik jamo, so they work in Korean IME mode):
 `M-j`/`M-k` next/previous, `M-1`..`M-9` jump, `M-u` attention, `M-s` focus toggle, `M-n` new, `M-x` palette,
 `M-/` or `M-?` help, `M-w` grid of up to 4 sessions, `M-a` orchestration on/off, `M-g` git popup, `M-h` Hosts tab,
-`M-e` Reports tab, `M-r` resume, `M-z` zoom, `M-q` detach. None clashes with Claude Code or Windows Terminal defaults;
+`M-e` Reports tab, `M-i` maintenance window popup, `M-r` resume, `M-z` zoom, `M-q` detach. None clashes with Claude Code or Windows Terminal defaults;
 `M-Enter`, `M-[` and `M-]` are never bound. `[keys]` rebinds them by action name. Sidebar: `j`/`k` move, `Enter` show,
 `/` filter, `n` new, `r` rename, `x` kill (removes it from the list; the conversation is kept), `R` resume, `z` suspend, `p` pin, `a` orchestration, `J`/`K` reorder, `o` group by
-status, `Space` mark for the grid, `w` grid, `l` events, `g` git, `N` new flow, `Tab` cycles Sessions, Hosts, Flows and
+status, `Space` mark for the grid, `w` grid, `l` events, `g` git, `m` maintenance window, `N` new flow, `Tab` cycles Sessions, Hosts, Flows and
 Reports. The footer shows `M-s x kill` (`x kill` with the sidebar focused); in the palette "삭제", "delete" or "remove"
 find Kill session. A killed session comes back with its conversation from the palette ("Restore killed session…") or
 `adhoc restore [<name>]` (claude --resume, no prompt; the newest 200 are kept); `adhoc kill --exited` or "Remove ended
@@ -1863,6 +2000,15 @@ sessions (n)" clears every session whose claude has ended, keeping worktrees. Th
   sessions can be suspended to free memory (sidebar `z`, palette, `adhoc suspend <name>… | --idle`,
   `[limits] suspend_idle_after`); showing one resumes it with `claude --resume` and no prompt, and suspends survive
   daemon restarts and reboots.
+- **Guard self-protection (v0.11):** from inside a session, one Bash call can no longer drive adhoc itself without a
+  prompt (deny in flows): commands on adhoc's tmux server (the inherited `$TMUX`, `-L adhoc`, its `-S` path) that press
+  keys as a client (`send-keys -K`), type into adhoc's own panes or the caller's pane, run shell commands
+  (`run-shell`, `if-shell`, popups, menus, `new-window CMD`), rebind keys, source config, set options/hooks/environment,
+  respawn or kill; state-changing `adhoc` verbs (`kill`, `quit`, `new`, `orchestrate on`, `form`, `hook`, …; read-only
+  verbs and other instances via `ADHOC_HOME` pass); non-adhoc programs naming the control socket or tmux socket; writes
+  to `adhoc.db` (incl. non-read-only `sqlite3`), the spool and the runtime directory; and writes to
+  `~/.claude/settings*.json` or any project's `.claude/settings*.json`. Every attended ask is spooled after the
+  decision (never blocking on the daemon) and shows up as a rate-limited `guard-ask` event.
 - **Performance:** with 20 sessions under 100 hook events/s the daemon stays near 30 MiB RSS, hook-to-sidebar p95 is
   about 74 ms and a sidebar frame renders in under 1 ms ([docs/verification/v0.9.md](docs/verification/v0.9.md)).
 
@@ -1870,8 +2016,18 @@ sessions (n)" clears every session whose claude has ended, keeping worktrees. Th
 
 `~/.config/adhoc/config.toml`: `[claude]`, `[profiles.<name>]` (model, permission_mode, mcp, orchestrate,
 max_subagents, extra_args), `[orchestration]`, `[flow]`, `[roles.<role>]`, `[git]`, `[worktree]`, `[ui]`, `[keys]`,
-`[notify]`, `[env] passthrough`, `[reports]`, `[limits]` (incl. `suspend_idle_after`), `[remote]`, `[guard]`; every key with its default is in the Korean
-[configuration reference](#설정-레퍼런스). Session panes get an allowlisted environment (`CLAUDECODE`, `CLAUDE_CODE_*`
+`[notify]`, `[env] passthrough`, `[reports]`, `[limits]` (incl. `suspend_idle_after`), `[remote]`, `[guard]` (incl.
+`[guard.window]`); every key with its default is in the Korean [configuration reference](#설정-레퍼런스).
+
+Maintenance window (v0.11, `⚒`): `M-i` (or the sidebar's `m`, or the palette) opens a popup for the shown session; a human
+ticks non-critical inventory hosts, picks 15m/30m/1h/2h and types the 4-digit code only the popup shows. While it is open
+the guard stays silent on asks whose every finding is a node-maintenance pattern (reboot, shutdown, systemctl
+restart/stop of critical units, nvidia-smi --gpu-reset, ipmitool power, interface down…) on those hosts, from that
+session's main agent. It never prints "allow", so Claude Code's own mode still decides; in bypassPermissions/auto/dontAsk
+(or an unknown mode) nothing else asks, so the popup and chip turn red and the window is capped at 30 minutes. Critical
+hosts, irreversible patterns (rm -rf, mkfs, dd, zpool destroy…), subagents and flows are never covered; switch config
+patterns need `[guard.window] extra`. The window lives only in daemon memory and ends on expiry, close
+(`adhoc guard window close`), a new claude, `/clear`, relaunch, suspend, kill, idle 45m or a daemon restart. Session panes get an allowlisted environment (`CLAUDECODE`, `CLAUDE_CODE_*`
 and `TMUX` are stripped). adhoc never writes Claude's settings (`~/.claude`, `~/.claude.json`), never types slash
 commands into claude, and never touches the default tmux server.
 

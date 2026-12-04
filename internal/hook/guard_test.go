@@ -197,10 +197,12 @@ func TestGuardHookOutputJSON(t *testing.T) {
 		})
 	}
 
-	// The guard never talks to the daemon nor spools: the async status
-	// hook reports PreToolUse.
-	if _, err := os.Stat(ge.p.SpoolFile); err == nil {
-		t.Error("guard hook wrote the spool")
+	// The guard never talks to the daemon: the async status hook reports
+	// PreToolUse. It spools only its asks (GuardAsk, v0.11).
+	for _, ev := range spooled(t, ge.p.SpoolFile) {
+		if ev.Event != GuardAsk {
+			t.Errorf("guard hook spooled %+v", ev)
+		}
 	}
 }
 

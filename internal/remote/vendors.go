@@ -82,9 +82,8 @@ var linuxDangerous = []Pattern{
 	{"poweroff", `(?i)` + wb + `poweroff` + we},
 	{"halt", `(?i)` + wb + `halt` + we},
 	{"init 0/6", `(?i)` + wb + `(?:init|telinit)\s+[06]` + we},
-	{"systemctl stop|restart|disable <critical>", `(?i)` + wb + `systemctl\s+` + anyArgs +
-		`(?:stop|restart|disable|mask|kill)\s+` + anyArgs +
-		`(?:` + strings.Join(criticalServices, "|") + `)(?:\.service)?` + we},
+	systemctlPatterns(criticalServices)[0],
+	systemctlPatterns(criticalServices)[1],
 	{"kill -9 1", `(?i)` + wb + `kill\s+` + anyArgs + `(?:-(?:9|kill|sigkill)|(?:-s|--signal)\s+(?:9|kill|sigkill))\s+` + anyArgs + `-?1` + we},
 	{"fast-reboot|warm-reboot", `(?i)` + wb + `(?:fast|warm|soft|cold)-reboot` + we},
 	{"systemctl isolate|rescue|emergency", `(?i)` + wb + `systemctl\s+` + anyArgs + `(?:isolate|rescue|emergency|kexec|soft-reboot)` + we},

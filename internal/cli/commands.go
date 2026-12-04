@@ -179,6 +179,25 @@ func (a *app) cmdForm(args []string) error {
 		}
 		useTheme()
 		return form.RunRestore(p.CtlSocket)
+	case "window":
+		// The maintenance-window popup (v0.11; M-i, the sidebar's m, the
+		// palette). Not listed in the usage: claude-visible text never
+		// describes how to open a window.
+		if len(args) != 2 {
+			return usagef("form window: want <id>")
+		}
+		id := args[1]
+		if id == "--focused" {
+			id = focusedSession(p.Socket)
+		}
+		useTheme()
+		if err := form.RunWindow(p.CtlSocket, id); err != nil {
+			if errors.Is(err, form.ErrWindowCode) {
+				return exitError(1)
+			}
+			return err
+		}
+		return nil
 	case "confirm":
 		if len(args) != 2 && len(args) != 3 {
 			return usagef("form confirm: want <title> [<details>]")
@@ -671,6 +690,20 @@ func writeTable(a *app, snap rpc.Snapshot) {
 		rows = append(rows, []string{mark, strconv.Itoa(v.Index), v.Short, v.Name, state, v.Detail, gitBrief(v.Git), v.Cwd})
 	}
 	writeColumns(a.stdout, rows, 2)
+	var wins []rpc.WindowView
+	for _, v := range snap.Sessions {
+		if v.Window != nil {
+			w := *v.Window
+			if w.Name == "" {
+				w.Name = v.Name
+			}
+			wins = append(wins, w)
+		}
+	}
+	if len(wins) > 0 {
+		fmt.Fprintln(a.stdout)
+		writeWindowLines(a.stdout, wins, guardNow())
+	}
 }
 
 // gitBrief is a session's git badge for the list: "main*↑2↓1",

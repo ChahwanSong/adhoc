@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf16"
 
@@ -426,10 +429,14 @@ type decisionRecord struct {
 	Decision  string `json:"decision"`
 	Reason    string `json:"reason,omitempty"`
 	TS        int64  `json:"ts"`
+	// PermissionMode is the permission_mode the hook was sent ("" =
+	// left out); AgentID the subagent that made the call.
+	PermissionMode string `json:"permissionMode,omitempty"`
+	AgentID        string `json:"agentId,omitempty"`
 }
 
 // logDecision appends a decisionRecord to the decision log.
-func logDecision(sessionID, tool, command string, d permDecision) {
+func logDecision(sessionID, tool, command string, d permDecision, mode, agentID string) {
 	path := decisionLogPath()
 	if path == "" {
 		return
@@ -437,6 +444,7 @@ func logDecision(sessionID, tool, command string, d permDecision) {
 	line, err := json.Marshal(decisionRecord{
 		PID: os.Getpid(), AdhocSid: os.Getenv("ADHOC_SID"), SessionID: sessionID, Tool: tool,
 		Command: command, Decision: d.Decision, Reason: d.Reason, TS: time.Now().UnixNano(),
+		PermissionMode: mode, AgentID: agentID,
 	})
 	if err == nil {
 		err = appendLine(path, line, 0o755)
@@ -449,4 +457,31 @@ func logDecision(sessionID, tool, command string, d permDecision) {
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+// runDetached runs command with /bin/sh in a new session (no controlling
+// terminal), stdin /dev/null, stdout and stderr appended to
+// $FAKECLAUDE_LOG.run with a final "exit N" line (/fake run).
+func runDetached(command string) {
+	logPath := os.Getenv("FAKECLAUDE_LOG")
+	if logPath == "" {
+		return
+	}
+	f, err := os.OpenFile(logPath+".run", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Stdout, cmd.Stderr = f, f
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	code := 0
+	if err := cmd.Run(); err != nil {
+		code = -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		}
+	}
+	fmt.Fprintf(f, "exit %d\n", code)
 }

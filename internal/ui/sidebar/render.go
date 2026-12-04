@@ -43,6 +43,12 @@ func (p painter) counts(s rpc.Snapshot) []seg {
 		}
 		out = append(out, seg{text: lead + p.ic.Orchestrate, fg: p.th.Accent}, seg{text: strconv.Itoa(n), fg: p.th.Muted})
 	}
+	if w := p.windowCount(s); w != nil {
+		if len(out) == 0 {
+			w[0].text = strings.TrimPrefix(w[0].text, " ")
+		}
+		out = append(out, w...)
+	}
 	return out
 }
 

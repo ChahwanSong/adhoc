@@ -181,6 +181,16 @@ func (g *guardRun) command(cmd *shCmd, upstream []shElem, at *target, env *evalE
 	if !g.step() {
 		return
 	}
+	if at != nil && g.quiet == 0 {
+		// A remote command that raises no finding rides along with the
+		// ones that do (guardwin.Ref Bundled).
+		before := g.addCalls
+		defer func() {
+			if g.addCalls == before {
+				g.remoteExtra++
+			}
+		}()
+	}
 	names := multiVars(cmd, env)
 	if len(names) == 0 {
 		g.command1(cmd, upstream, at, env, env, depth)
@@ -626,6 +636,7 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 		}
 		if at == nil {
 			g.protectedWrite(name, args, env)
+			g.selfMention(name, args, ci)
 			g.noteCopy(name, args)
 		}
 		if !w0.quoted {
@@ -656,6 +667,12 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 			return
 		case "unset":
 			for _, a := range args {
+				if a.text == "TMUX" {
+					// tmux then reaches the default server, not the
+					// inherited one (tmuxServer).
+					env.vars[a.text] = varVal{vals: []string{""}}
+					continue
+				}
 				delete(env.vars, a.text)
 			}
 			return
@@ -1024,14 +1041,14 @@ func (g *guardRun) leaf(av []eword, ci *cmdInfo, at *target) {
 	if !g.disabled[PatternDiskRedirect] {
 		for _, r := range redirs {
 			if (r.op == ">" || r.op == ">>" || r.op == ">|" || r.op == "&>" || r.op == "<>") && diskDevRE.MatchString(r.target) {
-				g.add(finding{kind: findDanger, host: at.label, pattern: PatternDiskRedirect, cmd: text + " " + r.op + " " + r.target})
+				g.addAt(at, finding{kind: findDanger, host: at.label, pattern: PatternDiskRedirect, cmd: text + " " + r.op + " " + r.target})
 			}
 		}
 	}
 	if !g.disabled[PatternSysrq] {
 		for _, r := range redirs {
 			if (r.op == ">" || r.op == ">>" || r.op == ">|" || r.op == "&>" || r.op == "<>") && r.target == "/proc/sysrq-trigger" {
-				g.add(finding{kind: findDanger, host: at.label, pattern: PatternSysrq, cmd: text + " " + r.op + " " + r.target})
+				g.addAt(at, finding{kind: findDanger, host: at.label, pattern: PatternSysrq, cmd: text + " " + r.op + " " + r.target})
 			}
 		}
 	}
@@ -1107,6 +1124,26 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 				continue
 			case strings.HasPrefix(a, "-S"):
 				pre = append(pre, splitWords(eword{text: a[2:], dynamic: args[i].dynamic})...)
+				i++
+				continue
+			case a == "-i" || a == "--ignore-environment" || (a == "-" && i == 0):
+				// Nothing is inherited: tmux reaches the default server,
+				// adhoc the default instance (tmuxServer, adhocSelf).
+				for _, n := range []string{"TMUX", "ADHOC_HOME", "XDG_RUNTIME_DIR"} {
+					unsetFor(ci, n)
+				}
+				i++
+				continue
+			case (a == "-u" || a == "--unset") && i+1 < len(args):
+				unsetFor(ci, args[i+1].text)
+				i += 2
+				continue
+			case strings.HasPrefix(a, "--unset="):
+				unsetFor(ci, strings.TrimPrefix(a, "--unset="))
+				i++
+				continue
+			case strings.HasPrefix(a, "-u") && len(a) > 2 && !strings.HasPrefix(a, "--"):
+				unsetFor(ci, a[2:])
 				i++
 				continue
 			case a == "-u" || a == "-C" || a == "--unset" || a == "--chdir":
@@ -1511,6 +1548,22 @@ func (g *guardRun) unwrapSu(name string, args []eword, ci *cmdInfo, at *target, 
 	}
 	g.shellStdin([]eword{{text: name}}, ci, at, env, depth)
 	return nil
+}
+
+// selfEnvVars are the variables env -u / env -i bookkeeping tracks for
+// the self-protection rules (which tmux server, which adhoc instance).
+var selfEnvVars = map[string]bool{"TMUX": true, "ADHOC_HOME": true, "XDG_RUNTIME_DIR": true}
+
+// unsetFor records that the command ci runs has name removed from its
+// environment (env -u NAME): an empty value, as tmux and adhoc read it.
+func unsetFor(ci *cmdInfo, name string) {
+	if ci == nil || !selfEnvVars[name] {
+		return
+	}
+	if ci.prefix == nil {
+		ci.prefix = map[string]eword{}
+	}
+	ci.prefix[name] = eword{}
 }
 
 // splitWords splits an env -S string into words.

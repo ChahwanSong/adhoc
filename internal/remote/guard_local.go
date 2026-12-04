@@ -156,7 +156,7 @@ func (g *guardRun) localLauncher(name string, av []eword, ci *cmdInfo, env *eval
 		g.vimLaunch(name, args, ci, env, depth)
 		return true
 	case name == "tmux":
-		g.tmuxLaunch(args, env, depth)
+		g.tmuxLaunch(args, ci, env, depth)
 		return true
 	case runsCode || launchers[name]:
 		text := joinText(args)

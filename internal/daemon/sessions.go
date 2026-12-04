@@ -791,6 +791,7 @@ func (d *Daemon) killSession(ctx context.Context, s *session, avoid map[*session
 	if d.isShown(s) && !d.gridActive() {
 		nb = d.neighbour(s, avoid)
 	}
+	d.closeWindow(ctx, s, whyKilled)
 	d.rememberDying(s)
 	d.persistDying(ctx)
 	if s.rec.Worktree != "" {

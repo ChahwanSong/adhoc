@@ -138,6 +138,7 @@ var fixedSections = []Section{
 		row("grid: pick the tile that gets keys, M-z, M-r, M-a, M-g (tmux prefix + arrow; o = next tile)", "click", "C-b ←→↑↓", "C-b o"),
 		row("events log", "l"),
 		row("git popup: status, diff, log, commit, push", "g"),
+		row("maintenance window (hosts, duration, code)", "m"),
 		row("this help", "?"),
 		row("back to the session", "q", "Esc"),
 		row("sidebar narrower / wider by 2 / default width (kept; dragging the border works too)", "<", ">", "="),

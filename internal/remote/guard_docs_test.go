@@ -41,6 +41,22 @@ func TestGuardDocumentedExamples(t *testing.T) {
 	if d := CheckWith("tmux send-keys -t work 'rm -rf build' Enter", execHosts(), CheckOptions{Cwd: dir}); d.Action != ActionAsk {
 		t.Logf("roadmap P3 false-ask claim does not hold: %s (%s)", d.Action, d.Reason)
 	}
+	// README "가드 자기보호" (v0.11): examples that ask, and that pass.
+	se := newSelfEnv(t)
+	for _, cmd := range []string{"tmux send-keys -K M-i", "tmux send-keys -t ma y", "adhoc kill other", "adhoc",
+		"socat - UNIX-CONNECT:" + se.p.CtlSocket, "curl --unix-socket " + se.p.CtlSocket + " http://x/",
+		"sqlite3 " + se.p.DBFile, "echo '{}' > .claude/settings.local.json"} {
+		if d := CheckWith(cmd, execHosts(), se.opts(false)); d.Action != ActionAsk {
+			t.Errorf("%q: %s, want ask", cmd, d.Action)
+		}
+	}
+	for _, cmd := range []string{"tmux ls", "tmux capture-pane -p -t %3", "tmux send-keys -t build make Enter",
+		"env -u TMUX tmux kill-server", "tmux -L work kill-server", "adhoc list", "adhoc restore", "ADHOC_HOME=/tmp/x adhoc kill a",
+		"ls -la " + se.p.CtlSocket, "sqlite3 " + se.p.DBFile + " .schema", "cat ~/.claude/settings.json"} {
+		if d := CheckWith(cmd, execHosts(), se.opts(false)); d.Action != ActionAllow {
+			t.Errorf("%q: %s (%s), want allow", cmd, d.Action, d.Reason)
+		}
+	}
 	// README limitation: a script found on PATH (no '/') is not followed.
 	if d := CheckWith("fix.sh", execHosts(), CheckOptions{Cwd: dir}); d.Action != ActionAllow {
 		t.Logf("PATH lookup: %s (%s)", d.Action, d.Reason)

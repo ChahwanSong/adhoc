@@ -692,7 +692,8 @@ claude가 도구를 쓰려 할 때 그냥 실행되는지, 사람에게 묻는�
 요점:
 
 - 대화형 세션에는 **adhoc 자체의 권한 우회 스위치가 없습니다.** 프로필의 `permission_mode`가 Claude Code의 모드를 그대로
-  넘깁니다. flow는 역할 프로필 `[roles.<역할>]`로 정하고, `adhoc flow new --yolo`는 쓰기 작업자에만 Claude의
+  넘깁니다. v0.11의 **점검 창**은 모드가 아니라, 사람이 연 시간 동안 가드 **자신의** 확인 일부(고른 비-critical 호스트의
+  노드 정비 패턴)를 띄우지 않는 것뿐입니다. Claude Code의 규칙과 모드는 그대로 판단합니다([5.9](#59-점검-창과-권한-모드)). flow는 역할 프로필 `[roles.<역할>]`로 정하고, `adhoc flow new --yolo`는 쓰기 작업자에만 Claude의
   `bypassPermissions`를 거는 단축 옵션입니다.
 - adhoc이 더하는 것은 두 가지입니다. **가드**(위험한 호출에 확인이나 거부를 더할 뿐, 승인은 하지 않음)와 flow의
   **승인 대기열**(거부된 호출을 사람이 나중에 허용).
@@ -796,8 +797,13 @@ claude가 도구를 부르려 함 (Bash, Edit, Write, ...)
 | `risk = "critical"` 호스트에 읽기 전용이 아닌 명령 | 확인 | 거부 |
 | 읽을 수 없거나 감춘 원격 명령, 가드가 3초 안에 답하지 못함 | 확인 | 거부 |
 | 가드 설정 파일 변경(`config.toml`, `hosts.toml`, ssh 설정, 플러그인) | 확인 | 거부 |
-| 파괴적인 로컬 명령(작업 폴더 밖 `rm`, `git push`·`reset --hard`, `tmux`, `pkill` 등) | 보지 않음(모드가 결정) | flow 작업자만 거부 |
+| adhoc 자신을 움직이는 명령(v0.11): adhoc tmux 서버의 `send-keys -K`·`run-shell`·`bind-key`·`set-option` 등, 상태를 바꾸는 `adhoc` 동사(`kill`, `quit`, `orchestrate on` …), 제어 소켓 접속, `adhoc.db`·런타임 폴더 쓰기 | 확인 | 거부 |
+| Claude 설정 변경(`~/.claude/settings*.json`, 프로젝트의 `.claude/settings*.json`) | 확인 | 거부 |
+| 파괴적인 로컬 명령(작업 폴더 밖 `rm`, `git push`·`reset --hard`, `tmux`, `pkill` 등) | 보지 않음(모드가 결정; adhoc의 tmux 서버에 대한 것은 위 줄) | flow 작업자만 거부 |
 | 그 밖의 호출 | 관여 안 함 | 관여 안 함 |
+
+가드가 확인을 물으면 그 기록이 `guard-ask` 이벤트로 남습니다(사이드바 `l`, `adhoc events`; 권한 모드와 subagent 여부
+포함). 자세한 규칙은 [README의 가드 자기보호](../README.md#원격-명령-가드)에 있습니다.
 
 가드는 `TMUX_PANE`도 `ADHOC_SID`도 없는 claude도 무인으로 봅니다. 다만 가드는 adhoc이 tmux 환경으로 넘기는 플러그인에
 들어 있어서, adhoc pane 밖에서 띄운 claude에는 보통 가드가 실리지 않습니다. adhoc pane 안에서 띄운 `claude -p`는 "확인"을
@@ -885,6 +891,11 @@ Yes를 누르면 실행되는 **확인**이지 차단이 아니고, 문서에 �
   `default`로 바뀝니다(역할에 `dontAsk`·`plan`을 적었으면 그대로). 승인으로도 편집 도구는 생기지 않습니다.
 - `--yolo`에서도 deny 규칙과 가드는 그대로입니다. 가드는 flow 작업자에서 묻지 않고 **거부**하며, 위험한 원격 명령에 더해
   파괴적인 로컬 명령도 거부합니다([4.10](#410-안전-장치-정리)).
+- v0.11부터 작업자는 adhoc의 상태를 바꾸는 `adhoc` 동사도 쓸 수 없습니다(`adhoc kill`, `adhoc new`, `adhoc orchestrate on`,
+  `adhoc flow approve` 등: `local: adhoc <동사> (changes adhoc's state)`로 거부). 읽기만 하는 `adhoc list`·`usage`·`events`·
+  `exec`·`flow list|show|logs`는 되고, 대화형 세션에서만 쓰는 `doctor`·`report list`·`git`은 거부됩니다. adhoc의 제어 소켓
+  접속, `adhoc.db` 쓰기, 작업 worktree 안에서도 `.claude/settings*.json` 쓰기(Claude가 실행 중에 다시 읽는 권한 규칙)도
+  거부합니다.
 
 **예 A. 허용되지 않은 명령 (기본 모드)**
 
@@ -967,6 +978,13 @@ CLI 메시지는 "직접 한 뒤 resume"이라고 하지만 `adhoc flow resume`�
   실행해 보지 않고는 판단할 수 없습니다([README의 "가드가 볼 수 없는 것"](../README.md#원격-명령-가드)).
 - **대화형 세션의 로컬 명령은 가드가 보지 않습니다.** `rm -rf`, `git reset --hard` 같은 로컬 명령은 권한 모드가 정합니다.
   `bypassPermissions` 세션이면 묻지 않고 실행됩니다(Claude Code 자체의 `rm -rf /`·`rm -rf ~` 같은 위험 경로 보호는 별개).
+  예외는 adhoc 자신과 Claude 설정입니다(v0.11 가드 자기보호): adhoc의 tmux 서버·CLI·제어 소켓·DB, Claude 설정 파일을
+  바꾸는 명령은 확인을 묻습니다.
+- **같은 사용자가 adhoc을 움직이는 것을 증명적으로 막을 수는 없습니다.** claude는 adhoc과 같은 uid로 돌기 때문에, 이어 붙인
+  문자열로 만든 tmux 명령, 받은 뒤 실행하는 스크립트, `at`·cron·`systemd-run`으로 띄운 이중 fork 같은 난독화나 우회는
+  자기보호 규칙도 놓칠 수 있습니다. 기준은 "난독화하지 않은 tool call 한 번으로는 사람의 확인 없이 adhoc 자신(tmux 서버,
+  CLI, 제어 소켓, DB)이나 Claude 설정을 바꿀 수 없다"입니다. 어떤 경우에도 막아야 하면 `permissions.deny`에
+  `Bash(tmux -L adhoc *)`·`Bash(adhoc kill*)` 같은 규칙을 직접 넣으세요.
 - **`--yolo`에서 작업 폴더 밖 쓰기**: 리디렉션·`cp`·`mv`·`tee`·`sed -i`로 작업 폴더 밖에 쓰는 것(예: `echo x >> ~/.bashrc`)은
   아직 막지 않습니다(로드맵 A12).
 - **`--verify`는 claude 밖에서 실행됩니다.** 실행기가 flow worktree에서 `sh -c`로 직접 돌리므로 권한 모드도 가드도 적용되지
@@ -974,6 +992,12 @@ CLI 메시지는 "직접 한 뒤 resume"이라고 하지만 `adhoc flow resume`�
 - 가드의 확인이 bypass에서도 묻는다는 것은 한 버전에서 관찰한 동작입니다([5.4](#54-실험-bypasspermissions에서도-가드가-묻는가)).
 - 테스트·빌드 명령(`go test`, `make`, `npm test`)은 저장소의 코드를 실행합니다. 허용 규칙은 명령 이름을 볼 뿐 그 안에서 무엇이
   돌지는 모릅니다.
+
+- **점검 창도 같은 기준입니다.** 창을 여는 경로는 팝업과 코드뿐이고, 여는 RPC는 연결한 프로세스(adhoc 실행 파일,
+  tmux가 띄운 팝업, claude의 자손이 아님, pane이 아닌 터미널)와 1회용 nonce를 검사하며, claude가 `adhoc form window`·
+  `tmux send-keys -K M-i`·`display-popup`·제어 소켓을 쓰려 하면 자기보호가 확인을 묻습니다. 그래도 같은 uid의 난독화된
+  자가 활성화를 증명적으로 막지는 못합니다. 기준은 "난독화하지 않은 tool call 한 번으로는 사람의 확인 없이 창을 열거나
+  넓힐 수 없다"입니다.
 
 ### 5.8 권장
 
@@ -983,6 +1007,30 @@ CLI 메시지는 "직접 한 뒤 resume"이라고 하지만 `adhoc flow resume`�
 - flow는 먼저 기본 모드로 돌려 어떤 명령이 승인을 기다리는지 보고, 자주 나오는 것은 `[roles.<역할>] allow`에 적으세요. 익숙한
   저장소에서만 `--yolo`를 씁니다.
 - 반드시 막아야 하는 것은 가드에 기대지 말고 Claude 설정의 `permissions.deny`에 넣으세요. deny는 어떤 모드에서도 막습니다.
+
+### 5.9 점검 창과 권한 모드
+
+점검 창(v0.11, [README](../README.md#점검-창-maintenance-window))은 가드가 덮인 확인에서 **출력을 내지 않는** 것이지
+`allow`를 내는 것이 아닙니다. 그래서 결과는 Claude Code의 모드에 달려 있습니다.
+
+| 모드 | 창이 덮은 명령 | 창의 상한 |
+|---|---|---|
+| `default`, `acceptEdits`, `plan` | Claude Code 자신의 권한 확인은 뜸(Bash 허용 규칙이 없으면) | `[guard.window] max` (기본·최대 2h) |
+| `bypassPermissions`, `auto`, `dontAsk` | **아무것도 묻지 않고 실행** | 30분 (`no_prompt_max`), 팝업과 칩이 빨강 |
+| 알 수 없음(`permission_mode` 필드 없음, 아직 턴이 없음) | 가장 나쁜 경우로 봄: 아무것도 묻지 않는 것으로 | 30분 |
+
+- 모드는 hook 입력의 `permission_mode`로 압니다. 창을 연 뒤 Shift+Tab으로 모드를 바꿔도 hook마다 그 호출의 모드로
+  판단하므로, 1시간 창을 열고 31분째에 bypass로 바꾸면 그때부터는 덮지 않습니다(30분 상한).
+- **subagent는 덮지 않습니다**(메인 에이전트만). PreToolUse에 `agent_id`가 오면 subagent로 보고, subagent가 하나라도
+  돌고 있으면 메인 에이전트의 호출도 덮지 않습니다(`agent_id` 없이 오는 subagent 호출이 메인 에이전트의 것으로 보이지
+  않도록). `M-a`의 `adhoc:remote-ops` 역할 에이전트도 같습니다.
+- **확인을 못 띄우는 모드에서는 한 호출에 하나만**: `bypassPermissions`·`auto`·`dontAsk`·알 수 없음에서는 덮인 패턴 옆에
+  패턴에 걸리지 않는 다른 원격 명령(`ssh gpu3 'reboot; mv /etc /x'`, `cd /tmp && sudo reboot`)이나 업로드가 같은 tool
+  call에 있으면 덮지 않습니다. 그 모드에서는 가드의 확인이 전체 명령을 보여 주는 마지막 장치이기 때문입니다.
+- 모드를 모르거나 확인을 못 띄울 때 연 창은 그 뒤 모드가 `default`가 되어도 30분 상한이 남고, 팝업과 `adhoc guard window
+  status`는 "capped at 30m (opened while Claude's mode was unknown)"로 이유를 보여 줍니다.
+- **flow 작업자와 무인 실행(`claude -p`, SDK)은 그대로 거부**합니다. hook은 무인 여부를 먼저 보고 daemon에 묻지 않습니다.
+- 반드시 막을 것은 여전히 `permissions.deny`에 넣으세요. deny는 창과 상관없이 막습니다.
 
 <a id="5-연속-예시-unitconv-저장소에서-flow-두-번-돌리기"></a>
 

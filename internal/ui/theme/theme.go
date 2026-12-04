@@ -281,6 +281,8 @@ type Icons struct {
 	// Branch leads a session's git badge ("⎇ main*"); Ahead and Behind
 	// prefix its commit counts ("↑2↓1", v0.6).
 	Branch, Ahead, Behind string
+	// Window marks an open maintenance window ("⚒23m", v0.11).
+	Window string
 
 	// ASCII marks the 7-bit set, whose state glyphs are not self-explanatory:
 	// rows then spell out states the glyph alone would carry ("suspended").
@@ -316,6 +318,7 @@ func IconSet(kind string) Icons {
 			Branch:      "git",
 			Ahead:       "+",
 			Behind:      "-",
+			Window:      "M!",
 		}
 	}
 	return Icons{
@@ -342,5 +345,6 @@ func IconSet(kind string) Icons {
 		Branch:      "⎇",
 		Ahead:       "↑",
 		Behind:      "↓",
+		Window:      "⚒",
 	}
 }

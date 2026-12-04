@@ -37,6 +37,12 @@ func (g *guardRun) remote(t *target, rc remoteCmd, depth int) {
 		default:
 			g.remoteShell(t, rc.text, depth)
 		}
+	case rcOpaque, rcUpload:
+		if g.quiet == 0 {
+			g.remoteExtra++ // something runs or is written that no pattern sees
+		}
+	}
+	switch rc.kind {
 	case rcOpaque:
 		if g.critical(t) {
 			g.add(finding{kind: findOpaque, host: t.label, pattern: PatternOpaque, cmd: rc.cmd, note: unresolvedNote(t)})
@@ -88,7 +94,9 @@ func (g *guardRun) cliRemote(t *target, text string, dangerOnly bool, depth int)
 				continue
 			}
 		}
+		before := g.addCalls
 		if g.allowed(s) {
+			g.countExtra(dangerOnly, before)
 			continue
 		}
 		for _, r := range g.rulesFor(t) {
@@ -96,13 +104,23 @@ func (g *guardRun) cliRemote(t *target, text string, dangerOnly bool, depth int)
 				continue
 			}
 			if g.spend(len(s)) && r.re.MatchString(s) {
-				g.add(finding{kind: findDanger, host: t.label, pattern: r.name, cmd: s})
+				g.addAt(t, finding{kind: findDanger, host: t.label, pattern: r.name, cmd: s})
 			}
 		}
 		g.scanBase64(t, s)
 		if !dangerOnly && g.critical(t) && !g.cliReadOnly(t, s) {
 			g.add(finding{kind: findWrite, host: t.label, pattern: PatternCriticalWrite, cmd: s, note: unresolvedNote(t)})
 		}
+		g.countExtra(dangerOnly, before)
+	}
+}
+
+// countExtra counts a switch CLI line that raised no finding since before
+// (remoteExtra). A host of unknown kind (dangerOnly) is also checked as a
+// shell, which counts its commands.
+func (g *guardRun) countExtra(dangerOnly bool, before int) {
+	if !dangerOnly && g.quiet == 0 && g.addCalls == before {
+		g.remoteExtra++
 	}
 }
 
@@ -151,19 +169,29 @@ func (g *guardRun) remoteTool(name string, av []eword, ci *cmdInfo, at *target, 
 		host, _, _ := remoteSpec(ops[0].text, true)
 		g.remote(g.resolveHost(host, ops[0].dynamic), remoteCmd{kind: rcOpaque, cmd: cmd}, depth)
 	case "pdsh", "pdcp", "rpdcp", "clush":
-		g.pdsh(name, args, ci, cmd, depth, stdinArgs)
+		g.pdsh(name, args, ci, env, cmd, depth, stdinArgs)
 	case "ansible":
 		g.ansible(args, cmd, depth)
 	case "ansible-playbook", "ansible-pull", "ansible-console":
 		g.ansiblePlaybook(args, cmd, depth)
 	case "adhoc":
+		if at == nil {
+			g.adhocSelf(args, ci, env, cmd)
+		}
 		g.adhocExec(args, ci, cmd, depth)
 	case "ipmitool":
 		host := ""
-		for i := 0; i+1 < len(args); i++ {
-			if args[i].text == "-H" {
+		for i := 0; i < len(args); i++ {
+			switch a := args[i].text; {
+			case a == "-H" && i+1 < len(args):
 				host = args[i+1].text
 				if args[i+1].dynamic {
+					host = "$?"
+				}
+			case strings.HasPrefix(a, "-H") && len(a) > 2:
+				// -H<host>, joined as getopt allows.
+				host = a[2:]
+				if args[i].dynamic {
 					host = "$?"
 				}
 			}
@@ -247,6 +275,10 @@ func (g *guardRun) ssh(args []eword, ci *cmdInfo, cmd string, depth int, stdinAr
 	var dest *eword
 	var remoteOpt, hostOpt string
 	noCmd, subsystem, ownConfig, hostOptDyn := false, false, false, false
+	// routed: an option that may send the command elsewhere than the
+	// destination resolves to (an existing mux master, a proxy, another
+	// host key name, canonicalized names): target.mapped.
+	routed := false
 	i := 0
 	for i < len(args) {
 		a := args[i].text
@@ -271,6 +303,7 @@ func (g *guardRun) ssh(args []eword, ci *cmdInfo, cmd string, depth int, stdinAr
 					switch c {
 					case 'o':
 						k, v := splitSSHOption(val)
+						routed = routed || valDyn // an option the guard cannot read
 						switch k {
 						case "remotecommand":
 							remoteOpt = v
@@ -279,12 +312,19 @@ func (g *guardRun) ssh(args []eword, ci *cmdInfo, cmd string, depth int, stdinAr
 							subsystem = subsystem || strings.EqualFold(v, "subsystem")
 						case "hostname":
 							hostOpt, hostOptDyn = v, valDyn
+						case "include":
+							ownConfig = true
+						case "controlpath", "hostkeyalias", "proxyusefdpass", "canonicalizehostname":
+							routed = routed || valDyn || !strings.EqualFold(v, "none") && !strings.EqualFold(v, "no")
 						case "proxycommand", "localcommand", "knownhostscommand":
 							// Run locally, and may hold another ssh.
 							if !strings.EqualFold(v, "none") {
+								routed = routed || k == "proxycommand"
 								g.scriptText(v, nil, newEnv(), depth+1)
 							}
 						}
+					case 'S':
+						routed = routed || !strings.EqualFold(val, "none") || valDyn
 					case 'F':
 						ownConfig = true
 					case 'O', 'W', 'Q':
@@ -325,9 +365,11 @@ func (g *guardRun) ssh(args []eword, ci *cmdInfo, cmd string, depth int, stdinAr
 	}
 	g.sawRemote = true
 	for _, t := range targets {
+		t.mapped = t.mapped || routed
 		if ownConfig {
 			// -F: a config of the command's choosing may carry a
 			// RemoteCommand, LocalCommand or another HostName.
+			t.mapped = true
 			g.remote(t, remoteCmd{kind: rcOpaque, cmd: cmd + " (own ssh config)"}, depth)
 		}
 		if noCmd {
@@ -507,15 +549,15 @@ func (g *guardRun) transfer(ops []eword, cmd string, deleteDest, removeSrc bool)
 		}
 		if i < len(ops)-1 {
 			if removeSrc && !g.disabled["rsync --remove-source-files"] {
-				g.add(finding{kind: findDanger, host: t.label, pattern: "rsync --remove-source-files", cmd: cmd})
+				g.addAt(t, finding{kind: findDanger, host: t.label, pattern: "rsync --remove-source-files", cmd: cmd})
 			}
 			continue
 		}
 		if deleteDest && !g.disabled["rsync --delete"] && !g.allowed(collapse(cmd)) {
-			g.add(finding{kind: findDanger, host: t.label, pattern: "rsync --delete", cmd: cmd})
+			g.addAt(t, finding{kind: findDanger, host: t.label, pattern: "rsync --delete", cmd: cmd})
 		}
 		if diskDevRE.MatchString(p) && !g.disabled[PatternDiskRedirect] {
-			g.add(finding{kind: findDanger, host: t.label, pattern: PatternDiskRedirect, cmd: cmd})
+			g.addAt(t, finding{kind: findDanger, host: t.label, pattern: PatternDiskRedirect, cmd: cmd})
 		}
 		g.remote(t, remoteCmd{kind: rcUpload, cmd: cmd}, 0)
 	}
@@ -569,7 +611,7 @@ func (g *guardRun) rsync(args []eword, cmd string, depth int) {
 }
 
 // pdsh handles pdsh, pdcp, rpdcp and clush.
-func (g *guardRun) pdsh(name string, args []eword, ci *cmdInfo, cmd string, depth int, stdinArgs bool) {
+func (g *guardRun) pdsh(name string, args []eword, ci *cmdInfo, env *evalEnv, cmd string, depth int, stdinArgs bool) {
 	argShort := "wxgXRltufmMFe"
 	argLong := []string(nil)
 	if name == "clush" {
@@ -580,6 +622,17 @@ func (g *guardRun) pdsh(name string, args []eword, ci *cmdInfo, cmd string, dept
 	}
 	var targets []*target
 	copyMode, all := false, false
+	// routed: ssh options of the command's choosing (clush -o, pdsh's
+	// PDSH_SSH_ARGS[_APPEND]) or another remote command module (-R
+	// exec, --worker) may send the command elsewhere than the names say.
+	routed := false
+	if name != "clush" {
+		for _, v := range []string{"PDSH_SSH_ARGS", "PDSH_SSH_ARGS_APPEND", "PDSH_RCMD_TYPE"} {
+			if w, set := envValue(v, ci, env); set && (w.dynamic || w.text != "") {
+				routed = routed || v != "PDSH_RCMD_TYPE" || w.dynamic || w.text != "ssh"
+			}
+		}
+	}
 	i := 0
 	for i < len(args) {
 		a := args[i].text
@@ -598,10 +651,15 @@ func (g *guardRun) pdsh(name string, args []eword, ci *cmdInfo, cmd string, dept
 				i++
 			}
 			switch key {
+			case "--options", "--worker":
+				routed = routed || key == "--options" || val != "ssh"
+				continue
+			}
+			switch key {
 			case "--nodes":
 				targets = append(targets, g.hostlist(val, args[i-1].dynamic)...)
 			case "--group":
-				targets = append(targets, g.groupTargets(val)...)
+				targets = append(targets, mappedTargets(g.groupTargets(val))...)
 			case "--copy":
 				copyMode = true
 			case "--all":
@@ -622,7 +680,11 @@ func (g *guardRun) pdsh(name string, args []eword, ci *cmdInfo, cmd string, dept
 				case 'w':
 					targets = append(targets, g.hostlist(val, dyn)...)
 				case 'g':
-					targets = append(targets, g.groupTargets(val)...)
+					targets = append(targets, mappedTargets(g.groupTargets(val))...)
+				case 'o':
+					routed = routed || name == "clush"
+				case 'R':
+					routed = routed || name != "clush" && (dyn || val != "ssh")
 				}
 				break
 			}
@@ -658,12 +720,23 @@ func (g *guardRun) pdsh(name string, args []eword, ci *cmdInfo, cmd string, dept
 	}
 	in := ci.stdin()
 	for _, t := range targets {
+		t.mapped = t.mapped || routed
 		g.withInherit(in, func() { g.remote(t, rc, depth) })
 		if stdinArgs {
 			g.remote(t, remoteCmd{kind: rcOpaque, cmd: cmd}, depth)
 		}
 	}
 	g.sawRemote = true
+}
+
+// mappedTargets marks ts as resolved by the tool's own configuration (a
+// pdsh genders or clush group of that name may hold other hosts than
+// adhoc's group): target.mapped.
+func mappedTargets(ts []*target) []*target {
+	for _, t := range ts {
+		t.mapped = true
+	}
+	return ts
 }
 
 // groupTargets resolves comma-separated inventory group names; an unknown
@@ -695,7 +768,7 @@ func (g *guardRun) hostlist(list string, dynamic bool) []*target {
 	var out []*target
 	for _, item := range splitTopLevel(list, ',') {
 		if strings.HasPrefix(item, "@") {
-			out = append(out, g.groupTargets(item)...)
+			out = append(out, mappedTargets(g.groupTargets(item))...)
 			continue
 		}
 		for _, h := range expandBrackets(item, 512) {
@@ -814,6 +887,12 @@ func ansibleArgs(args []eword, playbook bool) (opts map[string]eword, positional
 // Exclusions are ignored (a superset is checked); names adhoc does not
 // know become unresolved targets, since ansible has its own inventory.
 func (g *guardRun) ansiblePattern(p string, dynamic bool) []*target {
+	// Every name goes through ansible's own inventory (-i, ansible.cfg,
+	// ANSIBLE_INVENTORY), which may map it to other hosts.
+	return mappedTargets(g.ansiblePattern1(p, dynamic))
+}
+
+func (g *guardRun) ansiblePattern1(p string, dynamic bool) []*target {
 	if dynamic {
 		return []*target{{label: sanitizeText(p), dynamic: true, kind: tkUnknown}}
 	}
@@ -919,13 +998,13 @@ func (g *guardRun) ansible(args []eword, cmd string, depth int) {
 			g.remote(t, remoteCmd{kind: rcScript, text: text, cmd: cmd}, depth)
 		case "reboot", "shutdown":
 			if !g.disabled[module] {
-				g.add(finding{kind: findDanger, host: t.label, pattern: module, cmd: cmd})
+				g.addAt(t, finding{kind: findDanger, host: t.label, pattern: module, cmd: cmd})
 			}
 		case "script":
 			g.remote(t, remoteCmd{kind: rcOpaque, cmd: cmd}, depth)
 		case "file":
 			if kv["state"] == "absent" && !g.disabled["file state=absent"] {
-				g.add(finding{kind: findDanger, host: t.label, pattern: "file state=absent", cmd: cmd})
+				g.addAt(t, finding{kind: findDanger, host: t.label, pattern: "file state=absent", cmd: cmd})
 			}
 			g.remote(t, remoteCmd{kind: rcUpload, cmd: cmd}, depth)
 		case "systemd", "service", "systemd_service", "sysvinit":
@@ -980,6 +1059,18 @@ func (g *guardRun) adhocExec(args []eword, ci *cmdInfo, cmd string, depth int) {
 	args = args[1:]
 	var targets []*target
 	selected := false
+	// adhoc's CLI takes the command after the first "--" and its flags
+	// anywhere before it; a word there that is no flag is the host list
+	// (`adhoc exec gpu1 -- reboot`: the CLI refuses it with a hint to
+	// write -H gpu1, so it runs nothing, and the guard reads the word as
+	// the hosts it names).
+	dd := -1
+	for j, a := range args {
+		if a.text == "--" && !a.dynamic {
+			dd = j
+			break
+		}
+	}
 	i := 0
 	for i < len(args) {
 		a := args[i].text
@@ -987,10 +1078,21 @@ func (g *guardRun) adhocExec(args []eword, ci *cmdInfo, cmd string, depth int) {
 			i++
 			break
 		}
+		plain := !strings.HasPrefix(a, "-") || len(a) == 1
+		if (args[i].dynamic || plain) && i < dd {
+			for _, h := range strings.Split(a, ",") {
+				if h = strings.TrimSpace(h); h != "" {
+					targets = append(targets, g.resolveHost(h, args[i].dynamic))
+				}
+			}
+			selected = true
+			i++
+			continue
+		}
 		if args[i].dynamic && i > 0 {
 			break
 		}
-		if !strings.HasPrefix(a, "-") || len(a) == 1 {
+		if plain {
 			break
 		}
 		name := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")

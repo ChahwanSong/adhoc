@@ -646,6 +646,9 @@ func (p painter) hostLine(s rpc.Snapshot, v rpc.HostView, selected bool, match [
 	if v.Risk == "critical" {
 		addChip(g.critical, p.th.Error)
 	}
+	if w, ok := hostWindow(s, v.Name); ok {
+		addChip(p.windowChip(w))
+	}
 	switch v.SSH {
 	case rpc.SSHConnected:
 		addChip(g.open, p.th.Done)
@@ -778,6 +781,10 @@ func (p painter) hostPanel(s rpc.Snapshot, r hostRow, room int) []string {
 	out = append(out, text(reach, col))
 	if v.SSH != "" {
 		out = append(out, text("ssh window: "+v.SSH, p.th.Accent))
+	}
+	for _, w := range hostWindows(s, v.Name) {
+		_, col := p.windowChip(w)
+		out = append(out, text(p.hostWindowNote(w), col))
 	}
 	if len(v.Tags) > 0 {
 		out = append(out, text("tags: "+cleanLine(strings.Join(v.Tags, ", ")), p.th.Muted))

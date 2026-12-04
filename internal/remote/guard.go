@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ChahwanSong/adhoc/internal/config"
+	"github.com/ChahwanSong/adhoc/internal/guardwin"
 )
 
 // Guard actions (Decision.Action).
@@ -36,6 +37,10 @@ type Decision struct {
 	// Findings names every rule that fired (host and pattern, most severe
 	// first), for confirmations that can show more than one line.
 	Findings []string `json:"findings,omitempty"`
+	// Refs are the findings in structured form (kind, pattern, canonical
+	// host), for the maintenance window's coverage rule (guardwin.Covers).
+	// Never encoded: the hook sends them to the daemon itself.
+	Refs []guardwin.Ref `json:"-"`
 }
 
 // Pattern names of the guard's own (non-pattern-table) rules.
@@ -110,10 +115,26 @@ func servicePattern(units []string) Pattern {
 		`)(?:\.service)?\s+(?:stop|restart|force-reload)` + we}
 }
 
-// systemctlPattern is LinuxDangerous' systemctl rule for extra units.
-func systemctlPattern(units []string) Pattern {
-	return Pattern{"systemctl stop|restart|disable <critical>", `(?i)` + wb + `systemctl\s+` + anyArgs +
-		`(?:stop|restart|disable|mask|kill)\s+` + anyArgs + `(?:` + strings.Join(units, "|") + `)(?:\.service)?` + we}
+// Names of the systemctl rules on critical units: stopping or restarting
+// one (a maintenance step a window may cover), and disabling, masking or
+// killing it (which can leave a node unreachable after its next reboot:
+// never covered).
+const (
+	PatternSystemctlStop    = "systemctl stop|restart <critical>"
+	PatternSystemctlDisable = "systemctl disable|mask|kill <critical>"
+	// patternSystemctlV010 is the v0.10 name of both rules: [guard]
+	// disable may still name it.
+	patternSystemctlV010 = "systemctl stop|restart|disable <critical>"
+)
+
+// systemctlPatterns are LinuxDangerous' systemctl rules for units (stop
+// or restart, then disable, mask or kill).
+func systemctlPatterns(units []string) []Pattern {
+	u := `(?:` + strings.Join(units, "|") + `)(?:\.service)?` + we
+	return []Pattern{
+		{PatternSystemctlStop, `(?i)` + wb + `systemctl\s+` + anyArgs + `(?:stop|restart)\s+` + anyArgs + u},
+		{PatternSystemctlDisable, `(?i)` + wb + `systemctl\s+` + anyArgs + `(?:disable|mask|kill)\s+` + anyArgs + u},
+	}
 }
 
 // unitRegexp turns a configured unit name ("*" = any name characters)
@@ -155,6 +176,7 @@ const (
 	findOpaque                        // cannot see what runs on a critical host
 	findProtected                     // changes a file the guard reads (CheckOptions.Protected)
 	findLocal                         // a flow worker's destructive local command (CheckOptions.Flow)
+	findSelf                          // drives adhoc itself: its tmux server, CLI, socket (guard_self.go)
 )
 
 type finding struct {
@@ -167,6 +189,18 @@ type finding struct {
 	why     string // PatternUnreadableScript: why it could not be read
 	loc     string // inside followed local scripts: "fix.sh:3 → lib/inner.sh:7"
 	via     string // run by a launcher: "typed into tmux pane ssh-stor1", "run by vim -c"
+
+	// The target of a findDanger finding (addAt): its canonical inventory
+	// name ("" = unknown), whether it is known, unresolved or critical.
+	// fallback: added by the text scan of an unparsed command line.
+	canon                    string
+	known, dynamic, critical bool
+	fallback                 bool
+	// mapped: the tool resolves the target through its own configuration
+	// (target.mapped). indirectDup: the same finding was also raised
+	// indirectly (a followed script, a launcher), deduplicated into this
+	// one.
+	mapped, indirectDup bool
 }
 
 // targetKind says how a remote command is interpreted.
@@ -185,6 +219,11 @@ type target struct {
 	known   bool   // in the inventory
 	dynamic bool   // the host could not be resolved (e.g. ssh "$h")
 	kind    targetKind
+	// mapped: the tool resolves this name through its own configuration
+	// (ssh -F, an ansible inventory, a pdsh/clush group), so it may reach
+	// another host, or more hosts, than adhoc's inventory says. It
+	// changes no decision; no maintenance window covers such a target.
+	mapped bool
 }
 
 // critical reports whether write findings on t matter: t is critical, or
@@ -263,6 +302,20 @@ type guardRun struct {
 	scriptArgs string          // the arguments of the interpreter script about to be followed (scriptFrame.args)
 	via        string          // the launcher whose text is being evaluated (finding.via)
 	unattended bool            // decide's argument (reason wording)
+
+	self      *SelfContext    // CheckOptions.Self (nil = no tmux-server or socket rules)
+	tmuxCur   serverKind      // the server of the tmux invocation being evaluated (0 = none)
+	tmuxInner serverKind      // the server of the tmux commands being evaluated for if-shell/run-shell -C (0 = none)
+	tmuxMade  map[string]bool // tmux window and session names the command line creates
+
+	inFallback int // >0 while fallbackScan matches (finding.fallback)
+
+	// addCalls counts findings raised (deduplicated or not), and
+	// remoteExtra the remote commands that raised none (guardwin.Ref
+	// Bundled): a command evaluated on a remote target, a switch CLI
+	// line, an upload or a command the guard cannot see.
+	addCalls    int
+	remoteExtra int
 }
 
 func newGuardRun(hosts []Host, cfg config.Guard) *guardRun {
@@ -305,7 +358,12 @@ func newGuardRun(hosts []Host, cfg config.Guard) *guardRun {
 		}
 	}
 	for _, d := range cfg.Disable {
-		g.disabled[strings.ToLower(strings.TrimSpace(d))] = true
+		d = strings.ToLower(strings.TrimSpace(d))
+		g.disabled[d] = true
+		if d == patternSystemctlV010 {
+			g.disabled[strings.ToLower(PatternSystemctlStop)] = true
+			g.disabled[strings.ToLower(PatternSystemctlDisable)] = true
+		}
 	}
 	return g
 }
@@ -447,6 +505,11 @@ type CheckOptions struct {
 	// command that writes, moves, deletes or changes the mode of one asks
 	// (PatternGuardInput). nil checks nothing of the kind.
 	Protected *ProtectedFiles
+	// Self describes the adhoc instance whose own controls the guard
+	// protects (guard_self.go): which tmux server is adhoc's, its control
+	// socket, the caller's pane. nil turns off the tmux-server and socket
+	// rules; the adhoc-verb rules always apply.
+	Self *SelfContext
 }
 
 // Check is CheckWith without a working directory.
@@ -477,7 +540,7 @@ func Check(command string, hosts []Host, unattended bool, cfg config.Guard) Deci
 func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 	cfg, unattended := o.Config, o.Unattended
 	g := newGuardRun(hosts, cfg)
-	g.raw, g.cwd, g.flowMode, g.protected = command, o.Cwd, o.Flow, o.Protected
+	g.raw, g.cwd, g.flowMode, g.protected, g.self = command, o.Cwd, o.Flow, o.Protected, o.Self
 	if filepath.IsAbs(o.Cwd) {
 		g.hookCwd = filepath.Clean(o.Cwd)
 		g.execDirs = []string{g.hookCwd}
@@ -493,11 +556,12 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 				guardPanicHook(v)
 			}
 			g = newGuardRun(hosts, cfg)
-			g.raw, g.flowMode, g.protected = command, o.Flow, o.Protected
+			g.raw, g.flowMode, g.protected, g.self = command, o.Flow, o.Protected, o.Self
 			g.deadline = time.Now().Add(guardDeadline)
 			g.fallback(command)
 			g.protectedFallback(command)
 			g.flowFallback(command)
+			g.selfFallback(command)
 			g.budgetFinding(command)
 			d = g.decide(unattended)
 		}
@@ -512,15 +576,18 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 			g.add(finding{kind: findLocal, host: "", pattern: PatternLocal + PatternTooLong, cmd: command[:200]})
 		}
 		g.protectedFallback(command)
+		g.selfFallback(command)
 	} else if s, err := parseShell(command); err != nil {
 		g.fallback(command)
 		g.flowFallback(command)
 		g.protectedFallback(command)
+		g.selfFallback(command)
 	} else {
 		g.script(s, nil, newEnv(), 0)
 		if g.exhausted && !g.overBudget {
 			g.fallback(command)
 			g.flowFallback(command)
+			g.selfFallback(command)
 		}
 	}
 	if g.flowMode && g.overBudget {
@@ -561,18 +628,83 @@ func (g *guardRun) add(f finding) {
 	if g.quiet > 0 {
 		return
 	}
+	g.addCalls++
 	key := fmt.Sprintf("%d\x00%s\x00%s", f.kind, f.host, f.pattern)
-	if g.seen[key] {
-		return
-	}
 	if f.loc == "" {
 		f.loc = g.scriptLoc()
 	}
 	if f.via == "" {
 		f.via = g.via
 	}
+	if g.inFallback > 0 {
+		f.fallback = true
+	}
+	if g.seen[key] {
+		// The same finding again, maybe through a path that makes it
+		// uncoverable (ssh -F cfg gpu3 after ssh gpu3): keep the worst.
+		for i := range g.findings {
+			e := &g.findings[i]
+			if e.kind != f.kind || e.host != f.host || e.pattern != f.pattern {
+				continue
+			}
+			e.known = e.known && f.known
+			e.dynamic = e.dynamic || f.dynamic
+			e.critical = e.critical || f.critical
+			e.fallback = e.fallback || f.fallback
+			e.mapped = e.mapped || f.mapped
+			e.indirectDup = e.indirectDup || f.loc != "" || f.via != "" || f.indirectDup
+			if e.canon != f.canon {
+				e.canon = ""
+			}
+			break
+		}
+		return
+	}
 	g.seen[key] = true
 	g.findings = append(g.findings, f)
+}
+
+// addAt is add for a finding on target t: it records the target's
+// canonical name and whether it is known, unresolved or critical (Refs).
+func (g *guardRun) addAt(t *target, f finding) {
+	if t != nil {
+		f.known, f.dynamic, f.critical, f.mapped = t.known, t.dynamic, g.critical(t), t.mapped
+		if t.known && !t.dynamic {
+			f.canon = sanitizeText(t.host.Name)
+		}
+	}
+	g.add(f)
+}
+
+// refKinds maps finding kinds to guardwin kinds.
+var refKinds = map[findingKind]string{
+	findDanger: guardwin.KindDanger, findObfuscated: guardwin.KindObfuscated, findWrite: guardwin.KindWrite,
+	findOpaque: guardwin.KindOpaque, findProtected: guardwin.KindProtected, findLocal: guardwin.KindLocal,
+	findSelf: guardwin.KindSelf,
+}
+
+// refs are g.findings as guardwin refs.
+func (g *guardRun) refs() []guardwin.Ref {
+	out := make([]guardwin.Ref, 0, len(g.findings))
+	raw := collapse(g.raw)
+	for _, f := range g.findings {
+		// A remote command whose text is not on the command line as typed
+		// was built, decoded or read by the guard (base64 piped to a
+		// shell, a variable's value, a here-document fed by a program):
+		// indirect, so no window covers it.
+		literal := f.cmd != "" && strings.Contains(raw, collapse(f.cmd))
+		kind := refKinds[f.kind]
+		if kind == "" {
+			kind = "unknown"
+		}
+		out = append(out, guardwin.Ref{
+			Kind: kind, Pattern: f.pattern, Host: f.canon, Label: f.host,
+			Known: f.known, Dynamic: f.dynamic, Critical: f.critical,
+			Indirect: f.loc != "" || f.via != "" || f.indirectDup || g.localReads > 0 || !literal,
+			Fallback: f.fallback, Mapped: f.mapped, Bundled: g.remoteExtra > 0,
+		})
+	}
+	return out
 }
 
 func (g *guardRun) dynamicNote(f finding) string {
@@ -642,7 +774,7 @@ func (g *guardRun) decide(unattended bool) Decision {
 			reason += fmt.Sprintf(" (+%d more finding(s))", others)
 		}
 	}
-	d := Decision{Action: ActionAsk, Host: strings.Join(hosts, ","), Pattern: best.pattern}
+	d := Decision{Action: ActionAsk, Host: strings.Join(hosts, ","), Pattern: best.pattern, Refs: g.refs()}
 	// Every finding, most severe first, for the confirmations a human
 	// answers (exec, the quick-exec popup): the reason names two at most.
 	ordered := slices.Clone(g.findings)
@@ -766,10 +898,13 @@ func (g *guardRun) findingText(f finding, hostList string) string {
 	case findLocal:
 		return fmt.Sprintf("a flow worker may not run this local command (%s): %s", strings.TrimPrefix(f.pattern, PatternLocal), cmd)
 	case findProtected:
+		role := g.protected.Role(f.path)
 		if g.unattended {
-			return fmt.Sprintf("%s controls the remote guard: %s", f.path, cmd)
+			return fmt.Sprintf("%s %s: %s", f.path, role, cmd)
 		}
-		return fmt.Sprintf("%s controls the remote guard; confirm this change: %s", f.path, cmd)
+		return fmt.Sprintf("%s %s; confirm this change: %s", f.path, role, cmd)
+	case findSelf:
+		return g.selfText(f)
 	}
 	if f.pattern == PatternPaneKeys {
 		return fmt.Sprintf("%s: keys whose effect depends on the pane (history, completion, yank, Escape) are typed into what may be an SSH window, so the guard cannot tell what runs: %s",
@@ -803,7 +938,9 @@ func (g *guardRun) shortFinding(f finding) string {
 	case findLocal:
 		return f.pattern
 	case findProtected:
-		return fmt.Sprintf("changes %s, which controls the remote guard", f.path)
+		return fmt.Sprintf("changes %s, which %s", f.path, g.protected.Role(f.path))
+	case findSelf:
+		return f.pattern
 	}
 	switch f.pattern {
 	case PatternTooLong, PatternTooComplex, PatternPaneKeys:
@@ -852,7 +989,8 @@ func (g *guardRun) rulesFor(t *target) []rule {
 			for _, u := range g.cfg.CriticalServices {
 				extra = append(extra, unitRegexp(u))
 			}
-			pats = append(pats, systemctlPattern(extra), servicePattern(extra))
+			pats = append(pats, systemctlPatterns(extra)...)
+			pats = append(pats, servicePattern(extra))
 		}
 	}
 	var out []rule
@@ -915,7 +1053,7 @@ func (g *guardRun) matchRules(t *target, text string, anchored bool, suffix stri
 		if loc == nil || (anchored && loc[0] != 0) {
 			continue
 		}
-		g.add(finding{kind: findDanger, host: t.label, pattern: r.name + suffix, cmd: text})
+		g.addAt(t, finding{kind: findDanger, host: t.label, pattern: r.name + suffix, cmd: text})
 		hit = true
 	}
 	return hit
@@ -965,6 +1103,8 @@ func (g *guardRun) fallback(raw string) {
 // fallbackScan is fallback without its remote-tool precondition: the
 // hosts raw names (or an unresolved one) are matched against raw.
 func (g *guardRun) fallbackScan(raw string) {
+	g.inFallback++
+	defer func() { g.inFallback-- }()
 	g.sawRemote = true
 	text := strings.Join(strings.Fields(raw), " ")
 	lower := strings.ToLower(raw)

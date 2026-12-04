@@ -779,6 +779,9 @@ func (p painter) row(s rpc.Snapshot, v rpc.SessionView, selected, marked bool, m
 	if v.Orchestrate {
 		addChip(p.ic.Orchestrate, p.th.Accent)
 	}
+	if v.Window != nil {
+		addChip(p.windowChip(v.Window))
+	}
 	if v.Subagents > 0 {
 		addChip(p.ic.Subagent+strconv.Itoa(v.Subagents), p.th.Working)
 	}

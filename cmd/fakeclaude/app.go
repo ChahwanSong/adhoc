@@ -59,6 +59,7 @@ type toolCall struct {
 	input    map[string]any
 	started  time.Time
 	decision permDecision // of the sync PreToolUse hooks
+	agentID  string       // set when a subagent makes the call (/fake agentbash)
 }
 
 type subagent struct {
@@ -298,6 +299,33 @@ func (a *app) fake(args []string, line string) (int, bool) {
 		input := map[string]any{"command": command, "description": "run " + clipRunes(command, 60)}
 		a.startTurn(prompt, a.toolStart(short, "Bash", input),
 			a.decisionStep(short/2, a.toolEnd(3*short, false, nil), a.stopStep(2*short, "fake bash done")))
+	case "agentbash":
+		// A Bash call made by a subagent: PreToolUse carries agent_id and
+		// agent_type (fake:worker), through the same decision step.
+		agentID := arg(1, "")
+		_, rest, _ := strings.Cut(line, "agentbash")
+		command := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rest), agentID))
+		if agentID == "" || command == "" {
+			a.ui.echo("  usage: /fake agentbash <agent_id> <command>")
+			break
+		}
+		input := map[string]any{"command": command, "description": "run " + clipRunes(command, 60)}
+		a.startTurn(prompt, a.agentToolStart(short, agentID, "Bash", input),
+			a.decisionStep(short/2, a.toolEnd(3*short, false, nil), a.stopStep(2*short, "fake agentbash done")))
+	case "run":
+		// Test only: really runs the rest of the line with /bin/sh, as a
+		// child of this claude in its own session (no terminal), stdin
+		// /dev/null, output appended to $FAKECLAUDE_LOG.run: a process a
+		// session's claude started, for the maintenance window's peer
+		// checks. No hooks, no turn.
+		_, rest, _ := strings.Cut(line, "run")
+		command := strings.TrimSpace(rest)
+		if command == "" {
+			a.ui.echo("  usage: /fake run <command>")
+			break
+		}
+		a.ui.echo("  running: " + clipRunes(command, 60))
+		go runDetached(command)
 	case "write":
 		// Write tool call creating an HTML (or any) file: PreToolUse,
 		// the file, PostToolUse, with tool_input.file_path as given.
@@ -437,6 +465,16 @@ func (a *app) toolStart(after time.Duration, name string, input map[string]any) 
 	}}
 }
 
+// agentToolStart is toolStart for a tool call of subagent agentID.
+func (a *app) agentToolStart(after time.Duration, agentID, name string, input map[string]any) step {
+	return step{after, func() {
+		a.tool = toolCall{name: name, id: newToolUseID(), input: input, started: time.Now(), agentID: agentID}
+		a.ui.echo("● " + name + "(" + fmt.Sprint(input["description"]) + ") [agent " + agentID + "]")
+		a.tool.decision = a.hook(evPreToolUse, name, map[string]any{"tool_name": name, "tool_input": input,
+			"tool_use_id": a.tool.id, "agent_id": agentID, "agent_type": "fake:worker"})
+	}}
+}
+
 // decisionStep acts on the PreToolUse hooks' decision about the tool
 // call toolStart began, the way claude does: "deny" skips the tool (no
 // PostToolUse) and tells the model why, "ask" shows the permission prompt
@@ -447,7 +485,7 @@ func (a *app) decisionStep(after time.Duration, rest ...step) step {
 	return step{after, func() {
 		d := a.tool.decision
 		cmd, _ := a.tool.input["command"].(string)
-		logDecision(a.s.id, a.tool.name, cmd, d)
+		logDecision(a.s.id, a.tool.name, cmd, d, a.logMode(), a.tool.agentID)
 		switch d.Decision {
 		case decisionDeny:
 			a.ui.echo("  ⎿  Error: PreToolUse hook denied this tool call: " + clipRunes(d.Reason, 200))
@@ -614,6 +652,14 @@ func (a *app) compact(d time.Duration) {
 	a.next()
 }
 
+// logMode is the permission_mode the hooks were sent ("" when left out).
+func (a *app) logMode() string {
+	if os.Getenv("FAKECLAUDE_NO_PERMISSION_MODE") == "1" {
+		return ""
+	}
+	return a.permMode
+}
+
 // turnEvents carry permission_mode like in claude's payloads.
 var turnEvents = map[string]bool{
 	evUserPromptSubmit: true, evPreToolUse: true, evPostToolUse: true, evPostToolUseFailure: true,
@@ -634,7 +680,9 @@ func (a *app) hook(event, target string, fields map[string]any) permDecision {
 	if a.promptID != "" && event != evSessionStart {
 		p["prompt_id"] = a.promptID
 	}
-	if turnEvents[event] {
+	if turnEvents[event] && os.Getenv("FAKECLAUDE_NO_PERMISSION_MODE") != "1" {
+		// FAKECLAUDE_NO_PERMISSION_MODE=1: a claude whose payloads lack
+		// the field (the guard then treats the mode as unknown).
 		p["permission_mode"] = a.permMode
 	}
 	for k, v := range fields {

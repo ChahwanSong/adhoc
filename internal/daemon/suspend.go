@@ -249,6 +249,7 @@ func (d *Daemon) suspend(ctx context.Context, s *session, why string) error {
 	if err := d.st.SetKV(ctx, kvSuspendedPrefix+s.rec.ID, d.now().UTC().Format(time.RFC3339)); err != nil {
 		return fmt.Errorf("record the suspend of session %q: %w", s.rec.Name, err)
 	}
+	d.closeWindow(ctx, s, whySuspended)
 	before := snapshotOf(s)
 	s.suspending = true
 	s.queued, s.pendingPrompt = false, ""

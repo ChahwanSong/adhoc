@@ -36,6 +36,12 @@ const (
 	SessionEnd         = "SessionEnd"
 )
 
+// GuardAsk is not a Claude Code hook: the guard (`adhoc hook PreToolUse
+// guard`) spools one after it asks in an interactive session, and the
+// daemon records it as a guard-ask event (v0.11). Message holds
+// remote.AskSummary.
+const GuardAsk = "GuardAsk"
+
 // Notification notification_type values that drive status.
 const (
 	NotifyPermissionPrompt = "permission_prompt"
@@ -129,6 +135,9 @@ type Event struct {
 	Message          string `json:"message,omitempty"`           // message: Notification
 	AgentID          string `json:"agent_id,omitempty"`          // agent_id: SubagentStart/Stop
 	AgentType        string `json:"agent_type,omitempty"`        // agent_type; "" on SubagentStop = claude-internal agent
+	// PermissionMode is Claude Code's permission_mode ("" when the
+	// payload has none).
+	PermissionMode string `json:"permission_mode,omitempty"`
 	// FilePath is tool_input.file_path of a Write, Edit or MultiEdit call
 	// (PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest;
 	// v0.9: the daemon registers the HTML reports a session writes), ""
@@ -150,6 +159,10 @@ type Event struct {
 	// not counted. On Stop, > 0 means subagents keep running and claude
 	// will take an automatic turn when they report back.
 	BackgroundTasks int `json:"background_tasks,omitempty"`
+	// HasBackgroundTasks reports whether the payload carried
+	// background_tasks at all (a missing field says nothing about the
+	// subagents still running).
+	HasBackgroundTasks bool `json:"has_background_tasks,omitempty"`
 	// Raw is the full stdin payload, kept only when ADHOC_HOOK_DEBUG=1.
 	Raw json.RawMessage `json:"raw,omitempty"`
 }
@@ -164,7 +177,7 @@ func (e Event) Clip() Event {
 	e.Error = truncate(e.Error, MaxLastMessage)
 	e.PromptHead = truncate(e.PromptHead, MaxPromptHead)
 	for _, f := range []*string{&e.Event, &e.SID, &e.Pane, &e.SessionID, &e.TranscriptPath, &e.Cwd,
-		&e.ToolName, &e.FilePath, &e.NotificationType, &e.AgentID, &e.AgentType, &e.Reason, &e.Source, &e.Trigger} {
+		&e.ToolName, &e.FilePath, &e.NotificationType, &e.AgentID, &e.AgentType, &e.PermissionMode, &e.Reason, &e.Source, &e.Trigger} {
 		*f = truncate(*f, MaxField)
 	}
 	if len(e.Raw) > MaxSpoolLine {

@@ -73,6 +73,9 @@ type Env struct {
 	Tmux func(args ...string) error
 	// Restore opens the restore picker of killed sessions (v0.10.5).
 	Restore func() error
+	// Window opens the maintenance-window popup of session id (v0.11) on
+	// the palette's terminal; the palette's process is the popup.
+	Window func(id string) error
 
 	Themes []string // selectable theme names (theme.Names)
 	// Theme is the current theme, marked in its item; the snapshot's
@@ -86,6 +89,21 @@ type Env struct {
 	// tile). While the grid is up the session actions act on it, not on the
 	// session hidden in the slot behind the grid.
 	Focused string
+}
+
+// windowAliases find the maintenance-window items.
+var windowAliases = []string{"maintenance", "maint", "window", "guard", "점검", "정비", "창"}
+
+// windowNow is the clock of the window items (tests replace it).
+var windowNow = time.Now
+
+// windowLeft is how long w stays open: "23m left" (ceil) or "40s left".
+func windowLeft(w *rpc.WindowView) string {
+	left := w.Left(windowNow())
+	if left < time.Minute {
+		return fmt.Sprintf("%ds left", int((left+time.Second-1)/time.Second))
+	}
+	return fmt.Sprintf("%dm left", int((left+time.Minute-1)/time.Minute))
 }
 
 // DefaultEnv wires the palette to the daemon at sock and the popup forms.
@@ -103,6 +121,7 @@ func DefaultEnv(sock string) Env {
 		ConfirmDetails: form.RunConfirmDetails,
 		Events:         func(id, name string) error { return form.RunEvents(sock, id, name) },
 		Restore:        func() error { return form.RunRestore(sock) },
+		Window:         func(id string) error { return form.RunWindow(sock, id) },
 		Home:           home,
 	}
 }
@@ -235,6 +254,22 @@ func Items(s rpc.Snapshot, env Env) []Item {
 			}
 			action("Toggle orchestration", sub, key("orchestrate"),
 				rpcCall(rpc.MethodSessionOrchestrate, rpc.OrchestrateParams{ID: v.ID, On: &on}))
+		}
+		if env.Window != nil && v.Kind != rpc.KindBG {
+			// v0.11: the maintenance-window popup (it asks for a code);
+			// the palette never opens a window itself.
+			title, sub := "Maintenance window…", name+sep+"hosts, duration, code"
+			if w := v.Window; w != nil {
+				title = "Maintenance window: " + cleanLine(strings.Join(w.Hosts, ",")) + sep + windowLeft(w)
+				sub = name + sep + "close it, or change it with a new code"
+			}
+			id := v.ID
+			action(title, sub, key("window"), func() error { return env.Window(id) })
+			aliased(windowAliases)
+			if v.Window != nil && env.Call != nil {
+				action("Close maintenance window", name, "", rpcCall(rpc.MethodGuardWindowClose, rpc.GuardWindowCloseParams{SID: v.ID}))
+				aliased(windowAliases)
+			}
 		}
 		if env.Events != nil {
 			action("Session events", name, "", func() error { return env.Events(v.ID, v.Name) })

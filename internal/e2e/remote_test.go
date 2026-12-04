@@ -676,6 +676,8 @@ group = "lab"
 // decision is one line of fakeclaude's decision log.
 type decision struct {
 	AdhocSid string `json:"adhocSid"`
+	AgentID  string `json:"agentId"`
+	Mode     string `json:"permissionMode"`
 	Command  string `json:"command"`
 	Decision string `json:"decision"`
 	Reason   string `json:"reason"`

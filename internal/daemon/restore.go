@@ -788,6 +788,7 @@ func (d *Daemon) ensureRunning(ctx context.Context, s *session, prompt string) (
 		// Resumed from a suspend (suspend.go): no longer kept suspended.
 		d.deleteKV(ctx, kvSuspendedPrefix+s.rec.ID)
 	}
+	d.closeWindow(ctx, s, whyRelaunched)
 	s.rec.LaunchCount++
 	s.rec.DesiredState = store.DesiredRunning
 	s.rec.ClaudePID = 0

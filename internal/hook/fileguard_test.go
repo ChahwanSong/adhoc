@@ -68,10 +68,12 @@ func TestFileToolGuard(t *testing.T) {
 		t.Errorf("unprotected: %q", out)
 	}
 	// A flow worker may not write Claude config outside its worktree (cwd
-	// /w) or into a .git directory; inside it the commit gate decides.
+	// /w) or into a .git directory; inside it the commit gate decides,
+	// except for Claude Code's settings (v0.11: hooks and permission rules
+	// are protected everywhere).
 	for path, want := range map[string]string{
 		"/repo/.claude/settings.local.json": "deny", "/repo/.git/hooks/pre-commit": "deny",
-		"/w/.claude/settings.json": "", "/repo/main.go": "",
+		"/w/.claude/settings.json": "deny", "/w/.claude/agents/x.md": "", "/repo/main.go": "",
 	} {
 		out := runGuardHook(t, flow, filePayload("Write", "file_path", path))
 		if want == "" && out != "" || want != "" && decodeGuard(t, out).HookSpecificOutput.PermissionDecision != want {

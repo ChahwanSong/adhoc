@@ -55,6 +55,7 @@ func (d *Daemon) quit(ctx context.Context) (rpc.QuitResult, error) {
 		}
 	}
 	d.persistDying(ctx)
+	d.closeAllWindows(ctx, whyQuit, true)
 	d.quitting.Store(true)
 	// From here on nothing is recorded: locked() and the status loop
 	// check ready, ingestLoop spools what arrives.

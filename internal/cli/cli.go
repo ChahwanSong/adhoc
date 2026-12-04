@@ -276,6 +276,10 @@ func (a *app) run(args []string) error {
 		return a.cmdRestartDaemon(rest)
 	case "quit":
 		return a.cmdQuit(rest)
+	case "guard":
+		// The maintenance window's status and close (v0.11); not in
+		// helpText.
+		return a.cmdGuard(rest)
 	default:
 		return usagef("unknown command %q", cmd)
 	}

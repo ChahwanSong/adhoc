@@ -180,13 +180,13 @@ func (m *eventsModel) kindStyle(kind string) lipgloss.Style {
 	s := lipgloss.NewStyle()
 	th := m.st.th
 	switch kind {
-	case "PermissionRequest", "Notification":
+	case "PermissionRequest", "Notification", "guard-ask", "guard-window", "guard-skip":
 		return s.Foreground(th.NeedsInput)
 	case "Stop", hookSubagentStop:
 		return s.Foreground(th.Done)
 	case hookSubagentStart:
 		return s.Foreground(th.Working)
-	case "StopFailure", "PostToolUseFailure":
+	case "StopFailure", "PostToolUseFailure", "guard-window-refused":
 		return s.Foreground(th.Error)
 	case "status", "trust", "rekey":
 		return s.Foreground(th.Muted)

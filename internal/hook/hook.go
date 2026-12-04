@@ -44,6 +44,7 @@ type payload struct {
 	Message              string          `json:"message"`
 	AgentID              string          `json:"agent_id"`
 	AgentType            string          `json:"agent_type"`
+	PermissionMode       string          `json:"permission_mode"`
 	LastAssistantMessage string          `json:"last_assistant_message"`
 	Prompt               string          `json:"prompt"`
 	Reason               string          `json:"reason"`
@@ -97,6 +98,7 @@ func Parse(eventName string, stdin []byte, getenv func(string) string, ppid int,
 	ev.Message = p.Message
 	ev.AgentID = p.AgentID
 	ev.AgentType = p.AgentType
+	ev.PermissionMode = p.PermissionMode
 	ev.LastMessage = p.LastAssistantMessage
 	ev.PromptHead = p.Prompt
 	ev.Reason = p.Reason
@@ -104,6 +106,7 @@ func Parse(eventName string, stdin []byte, getenv func(string) string, ppid int,
 	ev.Trigger = p.Trigger
 	ev.Error = rawText(p.Error)
 	ev.BackgroundTasks = count(p.BackgroundTasks)
+	ev.HasBackgroundTasks = len(bytes.TrimSpace(p.BackgroundTasks)) > 0 && string(bytes.TrimSpace(p.BackgroundTasks)) != "null"
 	if getenv(EnvDebug) == "1" {
 		var buf bytes.Buffer
 		if json.Compact(&buf, data) == nil {

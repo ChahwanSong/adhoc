@@ -165,7 +165,7 @@ func TestDefaultBindings(t *testing.T) {
 		got[b.Key] = b.Command
 	}
 	pairs := map[string]string{"j": "ㅓ", "k": "ㅏ", "u": "ㅕ", "s": "ㄴ", "n": "ㅜ", "r": "ㄱ", "q": "ㅂ", "z": "ㅋ",
-		"x": "ㅌ", "w": "ㅈ", "a": "ㅁ", "g": "ㅎ", "h": "ㅗ", "e": "ㄷ"}
+		"x": "ㅌ", "w": "ㅈ", "a": "ㅁ", "g": "ㅎ", "h": "ㅗ", "e": "ㄷ", "i": "ㅑ"}
 	want := []string{"M-/", "M-?"}
 	for l, h := range pairs {
 		want = append(want, "M-"+l, "M-"+h)
@@ -191,7 +191,7 @@ func TestDefaultBindings(t *testing.T) {
 		}
 	}
 	direct := map[string]bool{"M-q": true, "M-ㅂ": true, "M-z": true, "M-ㅋ": true, "M-n": true, "M-ㅜ": true,
-		"M-x": true, "M-ㅌ": true, "M-/": true, "M-?": true, "M-g": true, "M-ㅎ": true}
+		"M-x": true, "M-ㅌ": true, "M-/": true, "M-?": true, "M-g": true, "M-ㅎ": true, "M-i": true, "M-ㅑ": true}
 	for k, cmd := range got {
 		if direct[k] {
 			continue

@@ -43,6 +43,15 @@ const (
 	popupNewTitle = "-T ' new session '"
 )
 
+// The maintenance-window popup (v0.11): popupWinW x popupWinH, else
+// popupWinSmall of the client.
+const (
+	popupWinW     = 76
+	popupWinH     = 26
+	popupWinSmall = "-w 95% -h 95%"
+	popupWinTitle = "-T ' maintenance window '"
+)
+
 func popup(geometry, sub string) func(string) string {
 	return func(bin string) string { return "display-popup -E " + geometry + " '" + bin + " " + sub + "'" }
 }
@@ -99,6 +108,14 @@ func fixed(cmd string) func(string) string { return func(string) string { return
 //     Alt+E, is end of line; the readline set is Alt+B/F/D/Y) and not a
 //     Windows Terminal default (none of its Alt bindings above uses e).
 //     The Hangul duplicate is M-ㄷ.
+//   - v0.11 M-i (maintenance window, guardwin), re-checked 2026-12-04
+//     against the same sources: Meta+I is not a Claude Code default
+//     (Ctrl+I, not Alt+I, is Tab; the readline set is Alt+B/F/D/Y), not a
+//     Windows Terminal default (none of its Alt bindings above uses i)
+//     and not in readline's emacs map. The key only opens the popup,
+//     which needs a code only the popup shows. Shift+Tab is not used: it
+//     is Claude Code's permission-mode cycle inside the pane. The Hangul
+//     duplicate is M-ㅑ.
 var actions = []Action{
 	{Name: "next", Keys: []string{"M-j"}, Desc: "next session", command: shell("nav next")},
 	{Name: "prev", Keys: []string{"M-k"}, Desc: "previous session", command: shell("nav prev")},
@@ -112,6 +129,12 @@ var actions = []Action{
 	// v0.5: like resume, it acts on the active tile's session in the grid.
 	{Name: "orchestrate", Keys: []string{"M-a"}, Desc: "orchestration on/off for the shown session (from its next prompt)",
 		command: shell(`orchestrate toggle "` + FocusedSessionFormat + `"`)},
+	// v0.11: the maintenance-window popup of the shown session (the active
+	// tile's in the grid; `form window --focused` asks tmux for
+	// FocusedSessionFormat like git --popup). The key grants nothing: the
+	// popup asks for a code only it shows.
+	{Name: "window", Keys: []string{"M-i"}, Desc: "maintenance window of the shown session (asks for a code)",
+		command: popupFit(popupWinW, popupWinH, popupWinSmall, popupWinTitle, "form window --focused")},
 	// v0.6: the git view of the shown session. tmux 3.4 does not
 	// format-expand a popup's command, so `adhoc git --popup` asks tmux for
 	// FocusedSessionFormat itself (the active tile's session in the grid).

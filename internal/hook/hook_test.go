@@ -122,8 +122,13 @@ func TestParseFieldDetails(t *testing.T) {
 		t.Errorf("Stop = %+v, %v", ev, err)
 	}
 	ev, _ = Parse("Stop", []byte(`{"background_tasks":[]}`), env, 10, now)
-	if ev.BackgroundTasks != 0 {
-		t.Errorf("empty background_tasks = %d", ev.BackgroundTasks)
+	if ev.BackgroundTasks != 0 || !ev.HasBackgroundTasks {
+		t.Errorf("empty background_tasks = %d (present %v)", ev.BackgroundTasks, ev.HasBackgroundTasks)
+	}
+	for _, payload := range []string{`{}`, `{"background_tasks":null}`} {
+		if ev, _ = Parse("Stop", []byte(payload), env, 10, now); ev.HasBackgroundTasks {
+			t.Errorf("%s: background_tasks present", payload)
+		}
 	}
 
 	// The argument wins over hook_event_name; the payload fills it in when

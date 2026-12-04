@@ -281,6 +281,15 @@ func (d *Daemon) reload(ctx context.Context) error {
 	d.cfg.Orchestration = cfg.Orchestration
 	// Where the next worktree session's worktree goes.
 	d.cfg.Worktree = cfg.Worktree
+	// The maintenance window's limits and coverable patterns (open windows
+	// close at the next tick when it is disabled). A file that does not
+	// parse keeps the previous [guard] section: its defaults would turn
+	// windows back on after enable = false.
+	if err == nil {
+		d.cfg.Guard = cfg.Guard
+	} else {
+		d.log.Printf("reload: keeping the previous [guard] settings")
+	}
 	d.loadProtocol()
 	bindings, keyErrs := tmux.Bindings(cfg.Keys, d.adhocBin)
 	d.bindings = bindings

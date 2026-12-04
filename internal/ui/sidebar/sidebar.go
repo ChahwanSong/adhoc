@@ -669,6 +669,10 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		if v, ok := m.selected(); ok {
 			return m.pop.open(popupEvents(v))
 		}
+	case "m": // also ㅡ: the maintenance-window popup (hosts, duration, code)
+		if v, ok := m.selected(); ok && v.Kind != rpc.KindBG {
+			return m.pop.open(popupWindow(v))
+		}
 	}
 	return nil
 }

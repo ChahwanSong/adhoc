@@ -893,6 +893,9 @@ type SessionView struct {
 	// when it was created, kept across restarts ("" = no --model, claude's
 	// own default). v0.10.4: the git popup's AI commit message uses it.
 	Model string `json:"model,omitempty"`
+	// Window is the session's open maintenance window (v0.11), nil when
+	// none is open.
+	Window *WindowView `json:"window,omitempty"`
 }
 
 // KindBG is SessionView.Kind of a session attached to a Claude Code
@@ -1256,6 +1259,7 @@ type server struct {
 
 func (s *server) add(nc net.Conn) *serverConn {
 	c := &serverConn{s: s, nc: nc, done: make(chan struct{})}
+	c.peer, c.havePeer = readPeer(nc)
 	s.mu.Lock()
 	s.conns[c] = struct{}{}
 	s.mu.Unlock()
@@ -1304,6 +1308,11 @@ type serverConn struct {
 
 	subMu      sync.Mutex
 	subscribed bool
+
+	// peer is the connecting process (SO_PEERCRED at accept); havePeer is
+	// false when it could not be read.
+	peer     Peer
+	havePeer bool
 }
 
 func (c *serverConn) serve() {
@@ -1358,7 +1367,11 @@ func (c *serverConn) call(req Request) (raw json.RawMessage, err error) {
 			err = fmt.Errorf("rpc: %s panicked: %v", req.Method, r)
 		}
 	}()
-	res, err := c.s.h.Handle(c.s.ctx, req.Method, req.Params)
+	ctx := c.s.ctx
+	if c.havePeer {
+		ctx = WithPeer(ctx, c.peer)
+	}
+	res, err := c.s.h.Handle(ctx, req.Method, req.Params)
 	if err != nil {
 		return nil, err
 	}
