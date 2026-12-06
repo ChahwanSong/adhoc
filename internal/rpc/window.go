@@ -46,18 +46,25 @@ type GuardWindowCheckParams struct {
 }
 
 // GuardWindowCheckResult: Covered with the window's hosts (the hook checks
-// the refs against them again); Logged when the daemon recorded the ask or
-// the skip, so the hook does not spool a GuardAsk too.
+// the refs against them again) and whether the window includes subagent
+// commands (the hook leaves a call with agent_id uncovered unless it
+// does); Logged when the daemon recorded the ask or the skip, so the hook
+// does not spool a GuardAsk too.
 type GuardWindowCheckResult struct {
-	Covered bool     `json:"covered"`
-	Hosts   []string `json:"hosts,omitempty"`
-	Logged  bool     `json:"logged"`
+	Covered   bool     `json:"covered"`
+	Hosts     []string `json:"hosts,omitempty"`
+	Subagents bool     `json:"subagents,omitempty"`
+	Logged    bool     `json:"logged"`
 }
 
 // GuardWindowPrepareParams name the session (an id, prefix or name; "" =
-// the shown session).
+// the shown session). Peek asks only for the session, its open window
+// and why a window cannot be opened: no nonce, so it does not count
+// toward the daemon's limit on open attempts (the popup peeks first, and
+// asks for a nonce only when it shows the form).
 type GuardWindowPrepareParams struct {
-	SID string `json:"sid"`
+	SID  string `json:"sid"`
+	Peek bool   `json:"peek,omitempty"`
 }
 
 // GuardWindowSession is the session a popup is about.
@@ -82,7 +89,8 @@ type GuardWindowHost struct {
 }
 
 // GuardWindowPrepare is the prepare result. Refusal, when set, is why no
-// window can be opened (the rest may be empty).
+// window can be opened (the rest may be empty; Open is still set when a
+// window is open, so the popup can close it).
 type GuardWindowPrepare struct {
 	Nonce      string             `json:"nonce,omitempty"`
 	Session    GuardWindowSession `json:"session"`
@@ -92,18 +100,27 @@ type GuardWindowPrepare struct {
 	Hosts      []GuardWindowHost  `json:"hosts,omitempty"`
 	Durations  []int64            `json:"durations_sec,omitempty"`
 	DefaultSec int64              `json:"default_sec,omitempty"`
-	Coverable  []string           `json:"coverable,omitempty"`
-	NeverShort []string           `json:"never_short,omitempty"`
-	Open       *WindowView        `json:"open,omitempty"`
-	Refusal    string             `json:"refusal,omitempty"`
+	// MaxSec is the longest window this session may get now (a custom
+	// duration is checked against it; the daemon checks again).
+	MaxSec int64 `json:"max_sec,omitempty"`
+	// CoverAll: every dangerous pattern except the never list is covered
+	// (Coverable is then empty); otherwise Coverable lists the names.
+	CoverAll   bool        `json:"cover_all,omitempty"`
+	Coverable  []string    `json:"coverable,omitempty"`
+	NeverShort []string    `json:"never_short,omitempty"`
+	Open       *WindowView `json:"open,omitempty"`
+	Refusal    string      `json:"refusal,omitempty"`
 }
 
 // GuardWindowOpenParams open a window with the nonce prepare returned.
+// Subagents: the window also covers the session's subagent commands
+// (calls that carry agent_id); off by default.
 type GuardWindowOpenParams struct {
 	Nonce       string   `json:"nonce"`
 	SID         string   `json:"sid"`
 	Hosts       []string `json:"hosts"`
 	DurationSec int64    `json:"duration_sec"`
+	Subagents   bool     `json:"subagents,omitempty"`
 }
 
 // GuardWindowCloseParams close the window of SID ("" = the shown
@@ -124,8 +141,8 @@ type GuardWindowStatus struct {
 }
 
 // WindowView is an open maintenance window. Until is the effective wall
-// deadline (the 30-minute cap applied while Claude cannot prompt), so a UI
-// can count down by itself.
+// deadline ([guard.window] no_prompt_max applied while Claude cannot
+// prompt), so a UI can count down by itself.
 type WindowView struct {
 	SID      string    `json:"sid"`
 	Name     string    `json:"name"`
@@ -134,11 +151,14 @@ type WindowView struct {
 	Until    time.Time `json:"until"`
 	NoPrompt bool      `json:"no_prompt,omitempty"`
 	// CappedMode is the mode the window was opened in when Claude could
-	// not prompt then ("unknown" included) but can now: the 30-minute cap
-	// opened with it still applies.
+	// not prompt then ("unknown" included) but can now: the no_prompt_max
+	// cap opened with it still applies (only when it is below the
+	// window's duration).
 	CappedMode string `json:"capped_mode,omitempty"`
 	Mode       string `json:"mode,omitempty"`
 	Skipped    int    `json:"skipped,omitempty"`
+	// Subagents: the window also covers the session's subagent commands.
+	Subagents bool `json:"subagents,omitempty"`
 }
 
 // Left is how long w stays open at now (0 when past Until).

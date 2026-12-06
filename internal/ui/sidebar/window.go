@@ -29,18 +29,23 @@ func windowLeftText(left time.Duration) string {
 	if left < time.Minute {
 		return "<1m"
 	}
-	return fmt.Sprintf("%dm", int((left+time.Minute-1)/time.Minute))
+	return guardwin.LeftText(left)
 }
 
-// windowChip is the chip of an open window: the icon and the time left,
-// red while Claude cannot prompt or under two minutes left.
+// windowChip is the chip of an open window: the icon and the time left
+// ("⚒23m", "⚒5h12m"), with a "+" when it includes subagent commands; red
+// while Claude cannot prompt or under two minutes left.
 func (p painter) windowChip(w *rpc.WindowView) (string, color.Color) {
 	left := w.Left(windowNow())
 	col := p.th.NeedsInput
 	if w.NoPrompt || left < windowWarnLeft {
 		col = p.th.Error
 	}
-	return p.ic.Window + windowLeftText(left), col
+	text := p.ic.Window + windowLeftText(left)
+	if w.Subagents {
+		text += "+"
+	}
+	return text, col
 }
 
 // windowCount is the header's open-window counter ("⚒1"), red when any
@@ -89,11 +94,16 @@ func hostWindows(s rpc.Snapshot, host string) []*rpc.WindowView {
 }
 
 // hostWindowNote is the Hosts tab note of a covered host:
-// "⚒ <session cut to 10> 23m".
+// "⚒ <session cut to 10> 23m", plus " +subagents" when the window
+// includes subagent commands.
 func (p painter) hostWindowNote(w *rpc.WindowView) string {
 	name := []rune(cleanLine(w.Name))
 	if len(name) > 10 {
 		name = append(name[:9], []rune(p.ic.Ellipsis)...)
 	}
-	return strings.TrimSpace(p.ic.Window + " " + string(name) + " " + windowLeftText(w.Left(windowNow())))
+	note := strings.TrimSpace(p.ic.Window + " " + string(name) + " " + windowLeftText(w.Left(windowNow())))
+	if w.Subagents {
+		note += " +subagents"
+	}
+	return note
 }

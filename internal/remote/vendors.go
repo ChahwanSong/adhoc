@@ -110,20 +110,28 @@ func LinuxDangerous() []Pattern { return slices.Clone(linuxDangerous) }
 const cliStart = `(?i)(?:^|[;\n]\s*)\s*`
 
 var (
-	patWrite      = Pattern{"write", cliStart + `wr(?:i(?:te?)?)?` + we}
-	patCopyStart  = Pattern{"copy run start", cliStart + `copy\s+\S+\s+start\S*` + we}
-	patCopy       = Pattern{"copy", cliStart + `copy` + we}
-	patReload     = Pattern{"reload", cliStart + `reload` + we}
-	patConfigure  = Pattern{"configure", cliStart + `conf(?:i(?:g(?:u(?:re?)?)?)?)?` + we}
-	patErase      = Pattern{"erase", cliStart + `erase` + we}
-	patDelete     = Pattern{"delete", cliStart + `del(?:e(?:te?)?)?` + we}
-	patCommit     = Pattern{"commit", cliStart + `comm(?:it?)?` + we}
-	patJunosSys   = Pattern{"request system reboot", cliStart + `req\w*\s+sys\w*\s+(?:reb|hal|pow|zer)[\w-]*` + we}
-	patBootSystem = Pattern{"boot system", cliStart + `boot\s+sys\w*` + we}
-	patVtysh      = Pattern{"vtysh conf|clear|write", `(?i)` + wb + `vtysh\s+` + anyArgs + `(?:-c|--command)\s+(?:conf|clear|wr|write|copy|reload|no\s)\S*` + we}
-	patConfigSave = Pattern{"config save|reload", cliStart + `config\s+(?:save|reload|load\w*)` + we}
-	patNVApply    = Pattern{"nv config apply", cliStart + `nv\s+config\s+apply` + we}
-	patNetCommit  = Pattern{"net commit", cliStart + `net\s+commit` + we}
+	patWrite = Pattern{"write", cliStart + `wr(?:i(?:te?)?)?` + we}
+	// patWriteErase wipes the saved configuration (IOS/EOS "write
+	// erase", "wr er"), like "erase startup-config": irreversible.
+	patWriteErase = Pattern{"write erase", cliStart + `wr(?:i(?:te?)?)?\s+er(?:a(?:se?)?)?` + we}
+	// patFormat formats a switch file system (format flash:, format
+	// bootflash:).
+	patFormat    = Pattern{"format <file system>:", cliStart + `format\s+(?:\S+\s+)*?[\w-]*:\S*` + we}
+	patCopyStart = Pattern{"copy run start", cliStart + `copy\s+\S+\s+start\S*` + we}
+	patCopy      = Pattern{"copy", cliStart + `copy` + we}
+	patReload    = Pattern{"reload", cliStart + `reload` + we}
+	patConfigure = Pattern{"configure", cliStart + `conf(?:i(?:g(?:u(?:re?)?)?)?)?` + we}
+	patErase     = Pattern{"erase", cliStart + `erase` + we}
+	patDelete    = Pattern{"delete", cliStart + `del(?:e(?:te?)?)?` + we}
+	patCommit    = Pattern{"commit", cliStart + `comm(?:it?)?` + we}
+	patJunosSys  = Pattern{"request system reboot", cliStart + `req\w*\s+sys\w*\s+(?:reb|hal|pow)[\w-]*` + we}
+	// patJunosZeroize erases a Junos device's configuration and data.
+	patJunosZeroize = Pattern{"request system zeroize", cliStart + `req\w*\s+sys\w*\s+zer[\w-]*` + we}
+	patBootSystem   = Pattern{"boot system", cliStart + `boot\s+sys\w*` + we}
+	patVtysh        = Pattern{"vtysh conf|clear|write", `(?i)` + wb + `vtysh\s+` + anyArgs + `(?:-c|--command)\s+(?:conf|clear|wr|write|copy|reload|no\s)\S*` + we}
+	patConfigSave   = Pattern{"config save|reload", cliStart + `config\s+(?:save|reload|load\w*)` + we}
+	patNVApply      = Pattern{"nv config apply", cliStart + `nv\s+config\s+apply` + we}
+	patNetCommit    = Pattern{"net commit", cliStart + `net\s+commit` + we}
 )
 
 // iosErrors are the error lines of IOS-style CLIs (Arista EOS, Cisco).
@@ -135,21 +143,21 @@ var builtinVendors = map[string]Vendor{
 		ErrorMarkers: iosErrors,
 		NoPaging:     "terminal length 0",
 		ReadOnly:     []string{"show", "sh", "ping", "traceroute", "terminal length 0"},
-		Dangerous:    []Pattern{patWrite, patCopyStart, patReload, patConfigure, patErase, patDelete, patBootSystem},
+		Dangerous:    []Pattern{patWrite, patWriteErase, patCopyStart, patReload, patConfigure, patErase, patDelete, patBootSystem, patFormat},
 	},
 	"cisco": {
 		Name:         "cisco",
 		ErrorMarkers: iosErrors,
 		NoPaging:     "terminal length 0",
 		ReadOnly:     []string{"show", "sh", "ping", "traceroute", "terminal length 0"},
-		Dangerous:    []Pattern{patWrite, patCopy, patReload, patConfigure, patErase, patDelete, patBootSystem},
+		Dangerous:    []Pattern{patWrite, patWriteErase, patCopy, patReload, patConfigure, patErase, patDelete, patBootSystem, patFormat},
 	},
 	"juniper": {
 		Name:         "juniper",
 		ErrorMarkers: []string{"syntax error", "unknown command", "error: "},
 		NoPaging:     "set cli screen-length 0",
 		ReadOnly:     []string{"show", "ping", "traceroute", "set cli screen-length 0"},
-		Dangerous:    []Pattern{patCommit, patJunosSys, patDelete, patConfigure},
+		Dangerous:    []Pattern{patCommit, patJunosSys, patJunosZeroize, patDelete, patConfigure},
 	},
 	"sonic": {
 		Name:       "sonic",

@@ -3,9 +3,11 @@ package daemon
 // This file holds the maintenance window (v0.11, "점검 창", guardwin): a
 // human opens it for one session from the popup (adhoc form window, M-i)
 // with a code only the popup shows, naming a few non-critical inventory
-// hosts and a duration. While it is open, the guard hook of that session's
-// own main agent asks guard.window.check before it asks; a covered ask
-// becomes no output (the guard never prints "allow").
+// hosts, a duration (1m to 24h) and whether subagent commands are
+// included. While it is open, the guard hook of that session's claude
+// asks guard.window.check before it asks; a covered ask (every finding a
+// dangerous pattern outside guardwin.Never) becomes no output (the guard
+// never prints "allow").
 //
 // The window lives only in daemon memory (d.windows, under d.mu): nothing
 // is written to the store, a file or a tmux option, so a crash, a reboot
@@ -16,9 +18,15 @@ package daemon
 // Coverage is the AND of the hook's guardwin.Covers, the daemon's
 // guardwin.Covers against the window's frozen hosts, and strict identity:
 // the hook's parent is the session's claude (same pid, same start time,
-// same launch), no subagent, neither clock past the deadline, not idle.
+// same launch), no subagent unless the window includes them, neither
+// clock past the deadline, not idle (when idle_close is set).
+//
+// prepare hands out the nonce open needs; the daemon counts the nonces no
+// successful open used (attemptLimit) and refuses prepare for a while past
+// the limit, since each nonce lets the popup take three codes.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -66,6 +74,15 @@ const (
 	// windowSkipEventsMax caps the guard-skip events of one window (every
 	// skip is recorded up to it; the close event counts the rest).
 	windowSkipEventsMax = 500
+	// windowAttemptsMax is how many nonces prepare hands out for one
+	// session without a successful open within windowAttemptsWithin
+	// before it refuses prepare for windowLockout (each nonce lets the
+	// popup take three codes); windowAttemptsAll is the same limit across
+	// every session, so switching sessions does not reset it.
+	windowAttemptsMax    = 6
+	windowAttemptsAll    = 12
+	windowAttemptsWithin = 10 * time.Minute
+	windowLockout        = 10 * time.Minute
 )
 
 // Reasons a window ends (guard-window event details).
@@ -99,7 +116,7 @@ const (
 	refuseNested       = "another terminal multiplexer is attached (allow_nested is off; set [guard.window] allow_nested = true if that is yours)"
 	refuseClaudeClient = "a terminal attached to adhoc runs inside a session"
 	refuseClients      = "cannot list the attached terminals"
-	refuseNoDuration   = "that duration is not offered"
+	refuseNoDuration   = "that duration is not allowed"
 )
 
 // guardWindow is one open window. It is never modified after it is
@@ -117,6 +134,9 @@ type guardWindow struct {
 	modeAtOpen     string
 	noPromptAtOpen bool
 	openedBy       string
+	// subagents: the window also covers calls of the session's subagents
+	// (the popup's checkbox, off by default).
+	subagents bool
 }
 
 // winStat are a window's live counters, written by the lock-free check
@@ -146,7 +166,7 @@ func defaultWinClock() winClock {
 // winCfg is the [guard.window] section as the check uses it.
 type winCfg struct {
 	enable      bool
-	coverable   map[string]bool
+	coverable   guardwin.Patterns
 	max         time.Duration
 	noPromptMax time.Duration
 	def         time.Duration
@@ -205,6 +225,7 @@ type windowState struct {
 	statMu  sync.Mutex
 	stats   map[string]*winStat // window id -> counters (statMu)
 	asks    guardAskLimit       // events the check records (statMu)
+	tries   attemptLimit        // open attempts per session (d.mu)
 	clock   winClock
 	proc    winProc
 	// cfgAt is when windowTick last re-read [guard.window] (d.mu).
@@ -337,12 +358,16 @@ func (d *Daemon) windowCheck(ctx context.Context, p rpc.GuardWindowCheckParams) 
 			stat.unrecorded++
 		}
 		ws.statMu.Unlock()
-		if record {
-			d.addEventID(ctx, p.SID, now, eventKindGuardSkip, "skipped (maintenance window): "+summary)
+		detail := "skipped (maintenance window): " + summary
+		if p.AgentID != "" {
+			detail += " (subagent " + oneLine(cmp.Or(p.AgentType, p.AgentID)) + ")"
 		}
-		d.log.Printf("guard window %s: skipped %s", short(p.SID), summary)
+		if record {
+			d.addEventID(ctx, p.SID, now, eventKindGuardSkip, detail)
+		}
+		d.log.Printf("guard window %s: %s", short(p.SID), detail)
 		d.kickPublish()
-		return rpc.GuardWindowCheckResult{Covered: true, Hosts: hosts, Logged: true}
+		return rpc.GuardWindowCheckResult{Covered: true, Hosts: hosts, Subagents: w.subagents, Logged: true}
 	}
 	if e, ok := ix.bySID[p.SID]; ok {
 		ws.touch(e.w.id)
@@ -380,9 +405,10 @@ func (d *Daemon) windowCovers(ix *winIndex, p rpc.GuardWindowCheckParams) (bool,
 	if st, ok := ws.proc.stat(p.ClaudePID); !ok || st.start != w.claudeStart {
 		return false, nil, w
 	}
-	// Main agent only: no agent_id, and no subagent running (a subagent's
-	// call that came without agent_id would look like the main agent's).
-	if p.AgentID != "" || e.liveAgents > 0 {
+	// Main agent only unless the window includes subagent commands: no
+	// agent_id, and no subagent running (a subagent's call that came
+	// without agent_id would look like the main agent's).
+	if !w.subagents && (p.AgentID != "" || e.liveAgents > 0) {
 		return false, nil, w
 	}
 	// The stricter of the payload's mode and the session's last seen one:
@@ -468,11 +494,12 @@ func (d *Daemon) windowView(s *session, w *guardWindow) rpc.WindowView {
 		mode = ""
 	}
 	capped := ""
-	if w.noPromptAtOpen && !np {
+	if w.noPromptAtOpen && !np && cfg.noPromptMax < w.dur {
 		capped = w.modeAtOpen
 	}
 	return rpc.WindowView{SID: s.rec.ID, Name: s.rec.Name, Hosts: slices.Clone(w.hosts), OpenedAt: w.openedWall,
-		Until: w.openedWall.Add(w.deadline(np, cfg)), NoPrompt: np, CappedMode: capped, Mode: mode, Skipped: d.wins.stat(w.id).skipped}
+		Until: w.openedWall.Add(w.deadline(np, cfg)), NoPrompt: np, CappedMode: capped, Mode: mode, Skipped: d.wins.stat(w.id).skipped,
+		Subagents: w.subagents}
 }
 
 // windowViewOf is s's window view, nil when none is open. Callers hold
@@ -506,7 +533,7 @@ func leftText(left time.Duration) string {
 	if left < time.Minute {
 		return "<1m"
 	}
-	return fmt.Sprintf("%dm", int((left+time.Minute-1)/time.Minute))
+	return guardwin.LeftText(left)
 }
 
 // openWindows counts the open windows. Callers hold d.mu.
@@ -713,6 +740,13 @@ func (d *Daemon) addEventID(ctx context.Context, sid string, ts time.Time, kind,
 // refuseWindow records a refused open request: an event on the target
 // session (if known), the log, a flash and a note. Callers hold d.mu.
 func (d *Daemon) refuseWindow(ctx context.Context, s *session, reason string) error {
+	d.noteRefusal(ctx, s, reason)
+	return errors.New(reason)
+}
+
+// noteRefusal records a refused open request without failing the call:
+// the event, the log, the flash and the note. Callers hold d.mu.
+func (d *Daemon) noteRefusal(ctx context.Context, s *session, reason string) {
 	name, sid := "?", ""
 	if s != nil {
 		name, sid = s.rec.Name, s.rec.ID
@@ -727,7 +761,6 @@ func (d *Daemon) refuseWindow(ctx context.Context, s *session, reason string) er
 		body: fmt.Sprintf("%s maintenance window refused: %s", d.icons.Window, reason)}:
 	default:
 	}
-	return errors.New(reason)
 }
 
 // windowTarget resolves the session a popup names ("" = the shown one).
@@ -759,12 +792,14 @@ func (d *Daemon) windowPrepare(ctx context.Context, p rpc.GuardWindowPreparePara
 	ws := d.win()
 	d.windowEnableReread(true)
 	cfg := makeWinCfg(d.cfg.Guard)
+	now := ws.clock.wall()
 	res := rpc.GuardWindowPrepare{
 		Session: rpc.GuardWindowSession{ID: s.rec.ID, Short: short(s.rec.ID), Name: s.rec.Name, Cwd: s.rec.Cwd, Kind: s.rec.Kind,
 			ClaudeRunning: d.claudeAlive(s)},
 		Mode: s.lastMode, ModeSeen: s.lastModeSeen, NoPrompt: sessionNoPrompt(s),
-		Coverable: coverableList(cfg.coverable), NeverShort: slices.Clone(guardwin.NeverShort),
-		Open: d.windowViewOf(s),
+		CoverAll: cfg.coverable.All, Coverable: coverableList(cfg.coverable),
+		NeverShort: append(slices.Clone(guardwin.NeverShort), d.cfg.Guard.NeverPatterns()...),
+		Open:       d.windowViewOf(s),
 	}
 	if !res.ModeSeen {
 		res.Mode = ""
@@ -776,14 +811,20 @@ func (d *Daemon) windowPrepare(ctx context.Context, p rpc.GuardWindowPreparePara
 		res.Refusal = refuseBG
 	case !res.Session.ClaudeRunning:
 		res.Refusal = refuseNoClaude
+	default:
+		if left := ws.tries.locked(s.rec.ID, now); left > 0 {
+			res.Refusal = refuseAttempts(left)
+		}
 	}
 	if res.Refusal != "" {
 		return res, nil
 	}
+	capd := guardwin.Cap(cfg.max, cfg.noPromptMax, res.NoPrompt)
+	res.MaxSec = int64(capd / time.Second)
 	for _, dur := range guardwin.Durations(cfg.max, cfg.noPromptMax, res.NoPrompt) {
 		res.Durations = append(res.Durations, int64(dur/time.Second))
 	}
-	def := min(cfg.def, guardwin.Cap(cfg.max, cfg.noPromptMax, res.NoPrompt))
+	def := min(cfg.def, capd)
 	for _, sec := range res.Durations {
 		if time.Duration(sec)*time.Second <= def {
 			res.DefaultSec = sec
@@ -793,9 +834,27 @@ func (d *Daemon) windowPrepare(ctx context.Context, p rpc.GuardWindowPreparePara
 		res.DefaultSec = res.Durations[0]
 	}
 	res.Hosts = d.windowHosts()
+	if p.Peek {
+		// No nonce: it does not count toward the attempt limit.
+		return res, nil
+	}
+	// Each nonce lets the popup take three codes: past the limit of
+	// nonces without a successful open, prepare is refused for a while
+	// and the live nonces of the session (all of them past the limit
+	// across sessions) are dropped.
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
+	}
+	if why, all := ws.tries.add(s.rec.ID, hex.EncodeToString(nonce), now); why != "" {
+		for k, r := range ws.nonces {
+			if all || r.sid == s.rec.ID {
+				delete(ws.nonces, k)
+			}
+		}
+		d.noteRefusal(ctx, s, why)
+		res.Refusal = refuseAttempts(windowLockout)
+		return res, nil
 	}
 	res.Nonce = hex.EncodeToString(nonce)
 	if len(ws.nonces) >= maxNonces {
@@ -808,27 +867,138 @@ func (d *Daemon) windowPrepare(ctx context.Context, p rpc.GuardWindowPreparePara
 		delete(ws.nonces, oldest)
 	}
 	ws.nonces[res.Nonce] = nonceRec{peerPID: pi.pid, peerStart: pi.start, sid: s.rec.ID, launch: s.rec.LaunchCount,
-		claudePID: s.rec.ClaudePID, at: ws.clock.wall()}
+		claudePID: s.rec.ClaudePID, at: now}
 	return res, nil
 }
 
-// coverableList is the coverable set in DefaultCoverable order, then the
-// rest sorted.
-func coverableList(set map[string]bool) []string {
-	var out []string
-	for _, n := range guardwin.DefaultCoverable {
-		if set[n] {
+// refuseAttempts is prepare's refusal while the attempt limit holds,
+// with the time left.
+func refuseAttempts(left time.Duration) string {
+	return fmt.Sprintf("too many attempts to open a maintenance window; try again in %s", leftText(left))
+}
+
+// attemptLimit is the daemon's limit on guessing the popup's code
+// (pre-release review of v0.11.0). The popup allows three codes per
+// nonce, and only the popup knows the code, so the daemon counts what it
+// controls: the nonces prepare hands out that no successful open used,
+// per session and, separately, across all sessions. Past
+// windowAttemptsMax for one session, or windowAttemptsAll across them,
+// within windowAttemptsWithin, prepare is refused for windowLockout. The
+// list across sessions is pruned only by age and by a successful open of
+// the nonce itself, so a per-session lock (or switching sessions) does
+// not lower it. Nothing the popup reports is trusted: only a successful
+// open (a correct code, the peer checks and a fresh nonce) clears a
+// session's count. Peer-check failures do not count, so a process that is
+// not the popup cannot lock the user out. Memory only (d.mu): a daemon
+// restart resets the counts and any lock.
+type attemptLimit struct {
+	at    map[string][]time.Time // session id -> nonces handed out
+	all   []attemptRec           // every nonce handed out, across sessions
+	until map[string]time.Time   // session id ("" = every session) -> refused until
+}
+
+// attemptRec is one nonce handed out, in the list across sessions.
+type attemptRec struct {
+	nonce string
+	at    time.Time
+}
+
+// recent reports whether an attempt at t still counts at now.
+func recent(t, now time.Time) bool {
+	return now.Sub(t) < windowAttemptsWithin && !t.After(now.Add(time.Second))
+}
+
+// prune drops attempts older than windowAttemptsWithin and ended locks.
+func (a *attemptLimit) prune(now time.Time) {
+	for sid, ts := range a.at {
+		keep := ts[:0]
+		for _, t := range ts {
+			if recent(t, now) {
+				keep = append(keep, t)
+			}
+		}
+		if len(keep) == 0 {
+			delete(a.at, sid)
+		} else {
+			a.at[sid] = keep
+		}
+	}
+	keep := a.all[:0]
+	for _, r := range a.all {
+		if recent(r.at, now) {
+			keep = append(keep, r)
+		}
+	}
+	a.all = keep
+	for k, u := range a.until {
+		if !now.Before(u) || u.Sub(now) > windowLockout {
+			delete(a.until, k)
+		}
+	}
+}
+
+// locked is how long prepare stays refused for sid (0 = it is not).
+func (a *attemptLimit) locked(sid string, now time.Time) time.Duration {
+	a.prune(now)
+	left := time.Duration(0)
+	for _, k := range []string{sid, ""} {
+		if u, ok := a.until[k]; ok {
+			left = max(left, u.Sub(now))
+		}
+	}
+	return left
+}
+
+// add counts nonce, handed out for sid. Past a limit it locks instead and
+// says why (all: the limit across sessions).
+func (a *attemptLimit) add(sid, nonce string, now time.Time) (why string, all bool) {
+	if a.at == nil {
+		a.at, a.until = map[string][]time.Time{}, map[string]time.Time{}
+	}
+	a.prune(now)
+	switch {
+	case len(a.at[sid]) >= windowAttemptsMax:
+		a.until[sid] = now.Add(windowLockout)
+		delete(a.at, sid) // the list across sessions keeps them
+		return fmt.Sprintf("too many attempts (%d popups without an open in %s); refused for %s", windowAttemptsMax,
+			guardwin.FormatDur(windowAttemptsWithin), guardwin.FormatDur(windowLockout)), false
+	case len(a.all) >= windowAttemptsAll:
+		a.until[""] = now.Add(windowLockout)
+		a.at, a.all = map[string][]time.Time{}, nil
+		return fmt.Sprintf("too many attempts across sessions (%d popups without an open in %s); refused for %s", windowAttemptsAll,
+			guardwin.FormatDur(windowAttemptsWithin), guardwin.FormatDur(windowLockout)), true
+	}
+	a.at[sid] = append(a.at[sid], now)
+	a.all = append(a.all, attemptRec{nonce: nonce, at: now})
+	return "", false
+}
+
+// used records a successful open with nonce: sid's count is cleared, and
+// that nonce leaves the list across sessions.
+func (a *attemptLimit) used(sid, nonce string) {
+	delete(a.at, sid)
+	for i, r := range a.all {
+		if r.nonce == nonce {
+			a.all = append(a.all[:i], a.all[i+1:]...)
+			break
+		}
+	}
+}
+
+// coverableList is a narrowed coverable set, sorted (nil when every
+// dangerous pattern except the never list is covered).
+func coverableList(p guardwin.Patterns) []string {
+	if p.All {
+		return nil
+	}
+	out := make([]string, 0, len(p.Names))
+	for n := range p.Names {
+		if p.Has(n) {
 			out = append(out, n)
 		}
 	}
-	var rest []string
-	for n := range set {
-		if !slices.Contains(guardwin.DefaultCoverable, n) {
-			rest = append(rest, n)
-		}
-	}
-	sort.Strings(rest)
-	return append(out, rest...)
+	sort.Strings(out)
+	return out
 }
 
 // windowHosts are the inventory hosts as the popup lists them.
@@ -936,12 +1106,13 @@ func (d *Daemon) windowOpen(ctx context.Context, p rpc.GuardWindowOpenParams, pi
 	sort.Strings(hosts)
 	noPrompt := sessionNoPrompt(s)
 	dur := time.Duration(p.DurationSec) * time.Second
-	if !slices.Contains(guardwin.Durations(cfg.max, cfg.noPromptMax, noPrompt), dur) {
-		msg := refuseNoDuration
-		if noPrompt {
-			msg += fmt.Sprintf(" (at most %s while Claude cannot prompt)", guardwin.FormatDur(guardwin.Cap(cfg.max, cfg.noPromptMax, true)))
+	capd := guardwin.Cap(cfg.max, cfg.noPromptMax, noPrompt)
+	if err := guardwin.CheckDur(dur, capd); err != nil {
+		msg := refuseNoDuration + " (" + err.Error()
+		if noPrompt && capd < guardwin.Cap(cfg.max, cfg.noPromptMax, false) {
+			msg += " while Claude cannot prompt"
 		}
-		return nil, errors.New(msg)
+		return nil, errors.New(msg + ")")
 	}
 	st, ok := ws.proc.stat(s.rec.ClaudePID)
 	if !ok || st.start == "" {
@@ -967,19 +1138,27 @@ func (d *Daemon) windowOpen(ctx context.Context, p rpc.GuardWindowOpenParams, pi
 	w := &guardWindow{
 		id: hex.EncodeToString(id), sid: s.rec.ID, launch: s.rec.LaunchCount, claudePID: s.rec.ClaudePID, claudeStart: st.start,
 		hosts: hosts, openedWall: ws.clock.wall(), openedMono: ws.clock.mono(), dur: dur, modeAtOpen: mode,
-		noPromptAtOpen: noPrompt, openedBy: fmt.Sprintf("popup pid %d %s", pi.pid, pi.tty),
+		noPromptAtOpen: noPrompt, openedBy: fmt.Sprintf("popup pid %d %s", pi.pid, pi.tty), subagents: p.Subagents,
 	}
 	ws.windows[s.rec.ID] = w
+	ws.tries.used(s.rec.ID, p.Nonce)
 	ws.statMu.Lock()
 	ws.stats[w.id] = &winStat{lastActive: w.openedMono}
 	ws.statMu.Unlock()
 	d.publishWinIndex()
+	sub := ""
+	if w.subagents {
+		sub = " [subagents included]"
+	}
 	d.addEventID(ctx, s.rec.ID, w.openedWall, eventKindGuardWindow,
-		fmt.Sprintf("opened: %s for %s [mode %s] by %s", strings.Join(hosts, ","), guardwin.FormatDur(dur), mode, w.openedBy))
-	d.log.Printf("guard window %s %q: opened on %s for %s [mode %s] by %s", short(s.rec.ID), s.rec.Name,
-		strings.Join(hosts, ","), guardwin.FormatDur(dur), mode, w.openedBy)
+		fmt.Sprintf("opened: %s for %s [mode %s]%s by %s", strings.Join(hosts, ","), guardwin.FormatDur(dur), mode, sub, w.openedBy))
+	d.log.Printf("guard window %s %q: opened on %s for %s [mode %s]%s by %s", short(s.rec.ID), s.rec.Name,
+		strings.Join(hosts, ","), guardwin.FormatDur(dur), mode, sub, w.openedBy)
 	msg := fmt.Sprintf("%s maintenance window on %s: %s for %s", d.icons.Window, clipCells(s.rec.Name, 24),
 		strings.Join(hosts, ","), guardwin.FormatDur(w.deadline(noPrompt, cfg)))
+	if w.subagents {
+		msg += " · subagent commands too"
+	}
 	switch {
 	case !s.lastModeSeen:
 		msg += " · Claude's mode is unknown (treated as unable to prompt)"

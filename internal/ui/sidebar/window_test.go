@@ -87,6 +87,11 @@ func TestWindowChip(t *testing.T) {
 		{rpc.WindowView{Until: now.Add(90 * time.Second)}, "⚒2m", true},
 		{rpc.WindowView{Until: now.Add(40 * time.Second)}, "⚒<1m", true},
 		{rpc.WindowView{Until: now.Add(20 * time.Minute), NoPrompt: true}, "⚒20m", true},
+		// v0.11.0: windows up to 24h count down in hours; "+" marks one
+		// that includes subagent commands; no-prompt stays red all along.
+		{rpc.WindowView{Until: now.Add(5*time.Hour + 11*time.Minute + time.Second)}, "⚒5h12m", false},
+		{rpc.WindowView{Until: now.Add(24 * time.Hour), NoPrompt: true}, "⚒24h", true},
+		{rpc.WindowView{Until: now.Add(30 * time.Minute), Subagents: true}, "⚒30m+", false},
 	} {
 		text, col := p.windowChip(&c.w)
 		if text != c.text || (col == th.Error) != c.red {
@@ -149,6 +154,9 @@ func TestHostsWindowNote(t *testing.T) {
 	}
 	if note := p.hostWindowNote(w); note != "⚒ storage-f… 23m" {
 		t.Errorf("note %q", note)
+	}
+	if note := p.hostWindowNote(&rpc.WindowView{Name: "fix", Until: now.Add(3 * time.Hour), Subagents: true}); note != "⚒ fix 3h +subagents" {
+		t.Errorf("subagents note %q", note)
 	}
 	if _, ok := hostWindow(s, "gpu4"); ok {
 		t.Error("gpu4 covered")

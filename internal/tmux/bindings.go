@@ -47,7 +47,7 @@ const (
 // popupWinSmall of the client.
 const (
 	popupWinW     = 76
-	popupWinH     = 26
+	popupWinH     = 28
 	popupWinSmall = "-w 95% -h 95%"
 	popupWinTitle = "-T ' maintenance window '"
 )

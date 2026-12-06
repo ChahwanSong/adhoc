@@ -52,6 +52,9 @@ func TestPaletteWindowItems(t *testing.T) {
 			t.Errorf("palette called %s", c)
 		}
 	}
+	// A 24h window that includes subagent commands.
+	s.Sessions[0].Window = &rpc.WindowView{SID: "aaaaaaaa-1", Hosts: []string{"gpu3"}, Until: now.Add(23*time.Hour + 30*time.Minute), Subagents: true}
+	find(t, Items(s, env), KindAction, "Maintenance window: gpu3 · 23h30m left · subagents too")
 	// No Window env (e.g. tests, old wiring): no item.
 	for _, it := range Items(sampleSnapshot(), rec.env()) {
 		if strings.HasPrefix(it.Title, "Maintenance window") {

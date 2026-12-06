@@ -53,27 +53,35 @@ type Guard struct {
 //	[guard.window]
 //	enable = true            # false: the popup refuses and open windows close
 //	default = "30m"          # preselected duration
-//	max = "2h"               # cap (at most 2h)
-//	no_prompt_max = "30m"    # cap while Claude cannot prompt (at most 30m)
-//	idle_close = "45m"       # "0" = never close on idle
-//	coverable = [...]        # a subset of the default node-maintenance patterns
-//	extra = []               # switch config patterns or your [[guard.patterns]] names
+//	max = "24h"              # cap (at most 24h)
+//	no_prompt_max = "24h"    # cap while Claude cannot prompt (at most 24h)
+//	idle_close = "0"         # close after this long without a tool call; "0" = never (default)
+//	coverable = [...]        # optional: only these dangerous patterns (default: all but the never list)
+//	never = [...]            # more pattern names no window covers (adds to the built-in never list)
 //	allow_nested = false     # open while a client runs inside another tmux/screen
 type GuardWindow struct {
-	Enable      *bool    `toml:"enable"`
-	Default     string   `toml:"default"`
-	Max         string   `toml:"max"`
-	NoPromptMax string   `toml:"no_prompt_max"`
-	IdleClose   string   `toml:"idle_close"`
-	Coverable   []string `toml:"coverable"`
-	Extra       []string `toml:"extra"`
+	Enable      *bool  `toml:"enable"`
+	Default     string `toml:"default"`
+	Max         string `toml:"max"`
+	NoPromptMax string `toml:"no_prompt_max"`
+	IdleClose   string `toml:"idle_close"`
+	// Coverable, when set, narrows the covered patterns to these names
+	// (nil = every dangerous pattern except guardwin.Never).
+	Coverable []string `toml:"coverable"`
+	// Extra adds names to Coverable (earlier v0.11 builds used it to add
+	// switch patterns to a node-maintenance default).
+	Extra []string `toml:"extra"`
+	// Never names more patterns no window covers (built-in, vendor or
+	// [[guard.patterns]] names): it adds to guardwin.Never, never removes.
+	Never       []string `toml:"never"`
 	AllowNested bool     `toml:"allow_nested"`
 }
 
-// GuardWindow defaults.
+// GuardWindow defaults. Idle close is off by default: a window may last
+// up to 24 hours, and long maintenance has quiet stretches.
 const (
 	DefaultWindowDur  = 30 * time.Minute
-	DefaultWindowIdle = 45 * time.Minute
+	DefaultWindowIdle = 0
 )
 
 // Enabled reports whether maintenance windows may be opened (default on).
@@ -122,36 +130,41 @@ func (w GuardWindow) DefaultDur() time.Duration {
 }
 
 // IdleDur closes a window after this long without a tool call of its
-// session's claude (0 = never).
+// session's claude (0 = never, the default).
 func (w GuardWindow) IdleDur() time.Duration {
 	d, _ := windowDur(w.IdleClose, DefaultWindowIdle)
 	return d
 }
 
-// CoverableSet is the effective set of coverable pattern names
-// (guardwin.Effective); userPatternNames are the [[guard.patterns]] names.
-func (w GuardWindow) CoverableSet(userPatternNames []string) map[string]bool {
-	set, _ := guardwin.Effective(w.Coverable, w.Extra, userPatternNames)
-	return set
+// CoverableSet is the covered patterns (guardwin.Effective): every
+// dangerous pattern except the never list, or the coverable names, with
+// [guard.window] never added to the never list.
+func (w GuardWindow) CoverableSet() guardwin.Patterns {
+	p, _ := guardwin.Effective(w.Coverable, w.Extra)
+	return p.WithNever(w.Never...)
 }
 
-// CoverableSet is Window.CoverableSet with this section's pattern names.
-func (g Guard) CoverableSet() map[string]bool {
-	return g.Window.CoverableSet(g.PatternNames())
+// CoverableSet is Window.CoverableSet with the [[guard.patterns]] marked
+// never = true added to the never list.
+func (g Guard) CoverableSet() guardwin.Patterns {
+	return g.Window.CoverableSet().WithNever(g.NeverPatterns()...)
 }
 
-// PatternNames are the names of the [[guard.patterns]] entries.
-func (g Guard) PatternNames() []string {
+// NeverPatterns are the names no window covers beyond the built-in never
+// list: [[guard.patterns]] with never = true, then [guard.window] never.
+func (g Guard) NeverPatterns() []string {
 	var out []string
 	for _, p := range g.Patterns {
-		out = append(out, p.Name)
+		if p.Never && p.Name != "" {
+			out = append(out, p.Name)
+		}
 	}
-	return out
+	return append(out, g.Window.Never...)
 }
 
 // normalize reports durations that fail to parse, clamps and the coverable
 // names guardwin.Effective drops.
-func (w *GuardWindow) normalize(userPatternNames []string) []string {
+func (w *GuardWindow) normalize() []string {
 	var warnings []string
 	for _, f := range []struct {
 		key, val string
@@ -165,7 +178,11 @@ func (w *GuardWindow) normalize(userPatternNames []string) []string {
 	} {
 		d, ok := windowDur(f.val, f.def)
 		if !ok {
-			warnings = append(warnings, fmt.Sprintf("[guard.window] %s %q is not a duration; using %s", f.key, f.val, guardwin.FormatDur(f.def)))
+			def := guardwin.FormatDur(f.def)
+			if f.def == 0 {
+				def = "0 (off)"
+			}
+			warnings = append(warnings, fmt.Sprintf("[guard.window] %s %q is not a duration; using %s", f.key, f.val, def))
 			continue
 		}
 		if f.hard > 0 && d > f.hard {
@@ -178,7 +195,8 @@ func (w *GuardWindow) normalize(userPatternNames []string) []string {
 	}
 	w.Coverable = trimList(w.Coverable)
 	w.Extra = trimList(w.Extra)
-	_, warn := guardwin.Effective(w.Coverable, w.Extra, userPatternNames)
+	w.Never = trimList(w.Never)
+	_, warn := guardwin.Effective(w.Coverable, w.Extra)
 	return append(warnings, warn...)
 }
 
@@ -208,6 +226,9 @@ type GuardPattern struct {
 	// host), "linux" (Linux hosts and Linux-shell switches), "switch"
 	// (every switch) or a switch vendor name such as "arista".
 	Target string `toml:"target"`
+	// Never: no maintenance window covers this pattern (an irreversible
+	// command of your own); it is added to the built-in never list.
+	Never bool `toml:"never"`
 }
 
 // Guard targets (GuardPattern.Target).
@@ -267,7 +288,7 @@ func (g *Guard) normalize() []string {
 	}
 	g.ReadOnly = ro
 	g.CriticalServices = cleanList(g.CriticalServices, false)
-	warnings = append(warnings, g.Window.normalize(g.PatternNames())...)
+	warnings = append(warnings, g.Window.normalize()...)
 	return warnings
 }
 

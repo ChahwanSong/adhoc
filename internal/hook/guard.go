@@ -135,8 +135,9 @@ func Unattended(getenv func(string) string) bool {
 // prompt or a denial, never approve. It reads the hosts cache and the
 // [guard] config (loadGuardInputs).
 //
-// The daemon is contacted only for an attended ask of a session's main
-// agent whose every finding a maintenance window could cover
+// The daemon is contacted only for an attended ask in a session (its main
+// agent, or a subagent, which only a window that includes subagent
+// commands covers) whose every finding a maintenance window could cover
 // (windowCovered): the ask is then left out when the daemon confirms an
 // open window covers it. Allow and deny never contact the daemon.
 func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now time.Time) {
@@ -253,14 +254,16 @@ type guardResult struct {
 }
 
 // windowCovered asks the daemon whether an open maintenance window covers
-// the attended ask d of command cmd: only for a session's main agent
-// (ADHOC_SID set, a live parent, no agent_id), with windows enabled, when
-// every finding could be covered by a window naming its hosts. covered
-// needs the daemon's yes AND guardwin.Covers against the hosts it
-// returns. Any failure (no daemon, timeout, an old daemon, garbage)
-// leaves it uncovered. logged: the daemon recorded the ask.
+// the attended ask d of command cmd: only in a session (ADHOC_SID set, a
+// live parent), with windows enabled, when every finding could be covered
+// by a window naming its hosts. covered needs the daemon's yes AND
+// guardwin.Covers against the hosts it returns; a subagent's call
+// (agent_id set) also needs the daemon to say the window includes
+// subagent commands (the popup's checkbox, off by default). Any failure
+// (no daemon, timeout, an old daemon, garbage) leaves it uncovered.
+// logged: the daemon recorded the ask.
 func windowCovered(pl guardPayload, d remote.Decision, cmd string, g config.Guard, getenv func(string) string) (covered, logged bool) {
-	if getenv(EnvSID) == "" || os.Getppid() <= 1 || pl.AgentID != "" || !g.Window.Enabled() {
+	if getenv(EnvSID) == "" || os.Getppid() <= 1 || !g.Window.Enabled() {
 		return false, false
 	}
 	set := g.CoverableSet()
@@ -283,7 +286,7 @@ func windowCovered(pl guardPayload, d remote.Decision, cmd string, g config.Guar
 	if err != nil {
 		return false, false
 	}
-	if !res.Covered {
+	if !res.Covered || (pl.AgentID != "" && !res.Subagents) {
 		return false, res.Logged
 	}
 	ok, _ := guardwin.Covers(d.Refs, guardwin.Scope{Hosts: res.Hosts, Coverable: set, NoPrompt: noPrompt})

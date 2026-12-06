@@ -197,14 +197,6 @@ func TestWindowSkipsWhen(t *testing.T) {
 		vars    map[string]string
 		payload string
 	}{}
-	agent := map[string]any{}
-	_ = json.Unmarshal([]byte(bashPayload("Bash", "ssh gpu1 sudo reboot")), &agent)
-	agent["agent_id"] = "a1"
-	b, _ := json.Marshal(agent)
-	cases["subagent"] = struct {
-		vars    map[string]string
-		payload string
-	}{ge.vars, string(b)}
 	noSID := maps(ge.vars)
 	delete(noSID, EnvSID)
 	cases["no ADHOC_SID"] = struct {

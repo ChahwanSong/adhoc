@@ -37,6 +37,20 @@ func TestGuardWindowStatus(t *testing.T) {
 	if code := ta.exec("guard", "window", "status", "--json"); code != 0 || !strings.Contains(ta.out.String(), `"hosts": [`) {
 		t.Errorf("json: %d %s", code, ta.out.String())
 	}
+	// The subagent checkbox and a no_prompt_max cap show in the line.
+	ta.d.results[rpc.MethodGuardWindowStatus] = rpc.GuardWindowStatus{Windows: []rpc.WindowView{
+		{SID: "a", Name: "fix", Hosts: []string{"gpu3"}, OpenedAt: now.Add(-time.Hour), Until: now.Add(23 * time.Hour), Subagents: true, NoPrompt: true},
+		{SID: "b", Name: "web", Hosts: []string{"gpu5"}, OpenedAt: now.Add(-10 * time.Minute), Until: now.Add(50 * time.Minute), CappedMode: "unknown"},
+	}}
+	ta.exec("guard", "window", "status")
+	want = "window fix: gpu3 until 09:00 (23h left), subagent commands included, Claude cannot prompt\n" +
+		"window web: gpu5 until 10:50 (50m left), capped at 1h (opened while Claude's mode was unknown)\n"
+	if got := ta.out.String(); got != want {
+		t.Errorf("subagents and cap:\n%q\nwant\n%q", got, want)
+	}
+	if code := ta.exec("guard", "window", "status", "--json"); code != 0 || !strings.Contains(ta.out.String(), `"subagents": true`) {
+		t.Errorf("json subagents: %d %s", code, ta.out.String())
+	}
 }
 
 func TestGuardWindowClose(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ChahwanSong/adhoc/internal/paths"
@@ -50,6 +51,9 @@ type SelfContext struct {
 	// InheritedTMUX is the hook's $TMUX (the value a command sees unless
 	// it sets or unsets TMUX itself).
 	InheritedTMUX string
+	// TmuxTmpDir is the hook's $TMUX_TMPDIR: where `tmux -L <label>` looks
+	// for its socket unless the command line sets it.
+	TmuxTmpDir string
 	// OwnPane is $TMUX_PANE, the caller's own pane.
 	OwnPane string
 	// CtlSocket and RuntimeDir are paths.Paths' daemon socket and its
@@ -61,6 +65,9 @@ type SelfContext struct {
 	// value talks to another instance.
 	AdhocHome  string
 	XDGRuntime string
+	// Home is the hook's $HOME, for a "~/" the shell expands in a socket
+	// path ("" = os.UserHomeDir).
+	Home string
 }
 
 // NewSelfContext builds the SelfContext of the hook's environment. It runs
@@ -69,11 +76,13 @@ func NewSelfContext(p paths.Paths, getenv func(string) string) *SelfContext {
 	s := &SelfContext{
 		SocketName:    p.Socket,
 		InheritedTMUX: getenv("TMUX"),
+		TmuxTmpDir:    getenv("TMUX_TMPDIR"),
 		OwnPane:       getenv("TMUX_PANE"),
 		CtlSocket:     p.CtlSocket,
 		RuntimeDir:    p.RuntimeDir,
 		AdhocHome:     getenv("ADHOC_HOME"),
 		XDGRuntime:    getenv("XDG_RUNTIME_DIR"),
+		Home:          getenv("HOME"),
 	}
 	if s.SocketName == "" {
 		s.SocketName = paths.DefaultSocket
@@ -112,6 +121,189 @@ func (s *SelfContext) isSocketName(n string) bool {
 		}
 	}
 	return false
+}
+
+// joinRaw joins a relative path to dir without cleaning it, so canonPath
+// still sees each ".." (filepath.Join would drop them lexically).
+func joinRaw(dir, rel string) string { return strings.TrimRight(dir, "/") + "/" + rel }
+
+// expandHome expands the "~" or "~/" the shell expands in a word (and
+// after "=" in an assignment) with the hook's home; ok is false for a
+// "~" it cannot expand (~user, ~-, no home).
+func (s *SelfContext) expandHome(p string) (string, bool) {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		if strings.HasPrefix(p, "~") {
+			return p, false
+		}
+		return p, true
+	}
+	home := s.Home
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if home == "" || !filepath.IsAbs(home) {
+		return p, false
+	}
+	return joinRaw(home, strings.TrimPrefix(p[1:], "/")), true
+}
+
+// absSocketPath makes a socket path from the command line absolute, as
+// tmux would open it: "~/" expanded, a relative path joined to the
+// working directory without cleaning. ok is false when that cannot be
+// known (a "~" it cannot expand, or a relative path after a cd the
+// guard cannot follow).
+func (g *guardRun) absSocketPath(p string) (string, bool) {
+	p, ok := g.self.expandHome(p)
+	if !ok {
+		return "", false
+	}
+	if filepath.IsAbs(p) {
+		return p, true
+	}
+	if g.cwd == "" || !filepath.IsAbs(g.cwd) {
+		return "", false
+	}
+	return joinRaw(g.cwd, p), true
+}
+
+// linkMakers are the local programs that can make or replace a file
+// system entry (a symlink, hard link, fifo, a renamed or copied file):
+// one may point a socket path or tmux label at adhoc's socket before the
+// line's tmux runs. Code runners (python3 -c, perl -e, ...) can too.
+var linkMakers = setOf("ln", "cp", "mv", "install", "link", "mkfifo", "mknod", "rsync", "tar", "cpio", "unzip", "rename",
+	"busybox", "socat", "gio")
+
+// linkRiskRE finds a link maker or a code runner in a command position
+// anywhere in the command line as typed (after a separator, "(", "$(",
+// "{", a reserved word or a wrapper such as sudo), so a link made after
+// the tmux command in the text (a background job that sleeps first)
+// still counts; data words such as 'npm install' do not. Text run by
+// bash -c and the like is evaluated in order (noteLinkRisk).
+var linkRiskRE = regexp.MustCompile(`(?:^|[;&|({]|` + "`" + `|\$\(|\b(?:then|do|else|sudo|doas|env|nohup|exec|command|xargs|nice|ionice|setsid|stdbuf|time))\s*(?:\S*/)?(?:ln|cp|mv|install|link|mkfifo|mknod|rsync|tar|cpio|unzip|rename|busybox|socat|gio|python[0-9.]*|perl[0-9.]*|ruby[0-9.]*|node|nodejs|php[0-9.]*|lua[0-9.]*|tclsh[0-9.]*|deno|bun|osascript)(?:$|[\s;&|)]|` + "`" + `)`)
+
+// noteLinkRisk records that a program evaluated on the line may make a
+// link (linkMakers, a code runner, or a program the guard cannot name).
+func (g *guardRun) noteLinkRisk(name string) {
+	if linkMakers[name] || isCodeRunner(name) {
+		g.linkRisk = true
+	}
+}
+
+// fsRisk reports whether the command line may make or replace a file
+// system entry before a tmux command runs: then no socket path or label
+// can be proven to be another server's than adhoc's.
+func (g *guardRun) fsRisk() bool {
+	if g.linkRisk {
+		return true
+	}
+	if !g.linkRiskScanned {
+		g.linkRiskScanned = true
+		g.linkRiskRaw = linkRiskRE.MatchString(g.raw)
+	}
+	return g.linkRiskRaw
+}
+
+// canonPath is the path the kernel reaches for the absolute path p: the
+// longest prefix that exists is resolved with filepath.EvalSymlinks (so a
+// ".." after a symlink steps back from the link's target, as the kernel
+// does, where a lexical filepath.Clean would not), and the rest, which
+// does not exist yet, is joined and cleaned. ok is false when that rest
+// holds a ".." (the command line may create its first part as a symlink
+// before tmux runs, so nothing can be proven about it) or p is relative.
+func canonPath(p string) (c string, ok bool) {
+	if !filepath.IsAbs(p) {
+		return filepath.Clean(p), false
+	}
+	var rest []string
+	cur := p
+	for {
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			for _, e := range rest {
+				if e == ".." {
+					return filepath.Clean(p), false
+				}
+			}
+			return filepath.Join(append([]string{r}, rest...)...), true
+		}
+		dir, base := filepath.Split(cur)
+		if len(dir) > 1 {
+			dir = strings.TrimRight(dir, "/")
+			if dir == "" {
+				dir = "/"
+			}
+		}
+		if base != "" {
+			rest = append([]string{base}, rest...)
+		}
+		if dir == "" || dir == cur {
+			return filepath.Clean(p), false
+		}
+		cur = dir
+	}
+}
+
+// isAdhocSocket reports whether the absolute path p may reach adhoc's
+// tmux server socket: it is the socket (as written, cleaned, after
+// resolving symlinks on either side, or the same file), or nothing can be
+// proven about it (canonPath).
+func (s *SelfContext) isAdhocSocket(p string) bool {
+	c, ok := canonPath(p)
+	if !ok {
+		return true
+	}
+	own := s.TmuxSocket
+	ownC, _ := canonPath(own)
+	return filepath.Clean(p) == own || c == own || c == ownC || sameSocket(p, own)
+}
+
+// unsafeLabel reports whether a `tmux -L` label is a path rather than a
+// name: tmux joins it to its socket directory as given, so "./adhoc",
+// "../tmux-1000/adhoc" or "a/../adhoc" reach other sockets (adhoc's
+// among them). Such labels, and "", "." and "..", count as adhoc's server.
+func unsafeLabel(l string) bool {
+	return l == "" || l == "." || l == ".." || strings.Contains(l, "/")
+}
+
+// labelDirs are the directories `tmux -L <label>` may join the label to
+// for the command ci runs: tmux uses $TMUX_TMPDIR (the command line's
+// value, else the hook's) or /tmp, then tmux-<uid>; /tmp/tmux-<uid> is its
+// fallback, and adhoc's own socket directory is added in case adhoc runs
+// with another $TMUX_TMPDIR than the hook sees. known is false when the
+// command line's $TMUX_TMPDIR cannot be known (dynamic, or relative after
+// a cd the guard cannot follow).
+func (g *guardRun) labelDirs(ci *cmdInfo, env *evalEnv) (dirs []string, known bool) {
+	s := g.self
+	tmp := s.TmuxTmpDir
+	if v, set := envValue("TMUX_TMPDIR", ci, env); set {
+		if v.dynamic || strings.ContainsAny(v.text, "$`") {
+			return nil, false
+		}
+		tmp = v.text
+	}
+	tmp, ok := s.expandHome(tmp)
+	if !ok {
+		return nil, false
+	}
+	if tmp != "" && !filepath.IsAbs(tmp) {
+		if g.cwd == "" || !filepath.IsAbs(g.cwd) {
+			return nil, false
+		}
+		tmp = joinRaw(g.cwd, tmp)
+	}
+	uid := fmt.Sprintf("tmux-%d", os.Getuid())
+	add := func(d string) {
+		if d != "" && !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	if tmp != "" {
+		add(joinRaw(tmp, uid))
+	}
+	add(filepath.Join("/tmp", uid))
+	if s.TmuxSocket != "" {
+		add(filepath.Dir(s.TmuxSocket))
+	}
+	return dirs, true
 }
 
 // sameSocket reports whether a and b both exist and are the same file
@@ -183,36 +375,23 @@ func (g *guardRun) tmuxServer(opts map[byte]eword, ci *cmdInfo, env *evalEnv) se
 		if w.dynamic {
 			return srvAdhoc
 		}
-		p := w.text
-		if !filepath.IsAbs(p) {
-			if g.cwd == "" || !filepath.IsAbs(g.cwd) {
-				// After a cd the guard cannot follow (or with no known
-				// working directory) a relative path may name any socket.
-				return srvAdhoc
-			}
-			p = filepath.Join(g.cwd, p)
-		}
-		p = filepath.Clean(p)
-		if p == s.TmuxSocket || resolvePath(p) == s.TmuxSocket || sameSocket(p, s.TmuxSocket) {
+		// A relative path after a cd the guard cannot follow, or a "~"
+		// it cannot expand, may name any socket.
+		p, ok := g.absSocketPath(w.text)
+		if !ok || g.fsRisk() {
+			// The line may make the path a link to adhoc's socket first.
 			return srvAdhoc
 		}
-		if s.isSocketName(filepath.Base(p)) && !otherDir(filepath.Dir(p), filepath.Dir(s.TmuxSocket)) {
-			// adhoc's socket name in a directory the command line may
-			// point at adhoc's (a symlink it creates first).
-			return srvAdhoc
-		}
-		return srvOther
+		return s.pathServer(p)
 	}
 	if w, ok := opts['L']; ok {
-		if w.dynamic {
+		// tmux joins the label to its socket directory as given (no
+		// check for "/" or ".."), so a label that is a path, or one that
+		// resolves to adhoc's socket there (a symlink), is adhoc's.
+		if w.dynamic || s.isSocketName(w.text) || unsafeLabel(w.text) || g.fsRisk() {
 			return srvAdhoc
 		}
-		for _, n := range s.socketNames() {
-			if w.text == n {
-				return srvAdhoc
-			}
-		}
-		return srvOther
+		return g.labelServer(w.text, ci, env)
 	}
 	v, set := envValue("TMUX", ci, env)
 	if !set {
@@ -224,14 +403,60 @@ func (g *guardRun) tmuxServer(opts map[byte]eword, ci *cmdInfo, env *evalEnv) se
 	if v.dynamic {
 		return srvAdhoc
 	}
-	if v.text == "" {
-		if s.SocketName == "default" {
+	f, _, _ := strings.Cut(v.text, ",")
+	if f == "" {
+		// An empty $TMUX (or one whose path field is empty, "," ...):
+		// tmux uses the label "default" in its socket directory.
+		if s.SocketName == "default" || g.fsRisk() {
 			return srvAdhoc
 		}
-		return srvOther
+		return g.labelServer("default", ci, env)
 	}
-	f, _, _ := strings.Cut(v.text, ",")
-	if filepath.Clean(f) == s.TmuxSocket {
+	if !set && f == s.TmuxSocket {
+		return srvAdhoc // the adhoc pane's own $TMUX
+	}
+	// tmux connects to $TMUX's path as given: relative to the working
+	// directory.
+	p, ok := g.absSocketPath(f)
+	if !ok || g.fsRisk() {
+		return srvAdhoc
+	}
+	return s.pathServer(p)
+}
+
+// labelServer is the server `tmux -L label` reaches (label is a plain
+// name): adhoc's when it resolves to adhoc's socket in any directory tmux
+// may look in, or when that directory cannot be known.
+func (g *guardRun) labelServer(label string, ci *cmdInfo, env *evalEnv) serverKind {
+	dirs, known := g.labelDirs(ci, env)
+	if !known {
+		return srvAdhoc
+	}
+	for _, d := range dirs {
+		if g.self.isAdhocSocket(joinRaw(d, label)) {
+			return srvAdhoc
+		}
+	}
+	return srvOther
+}
+
+// pathServer is the server of a socket path (tmux -S, or $TMUX's first
+// field), absolute: adhoc's unless it is provably another socket. It is
+// adhoc's when it may be adhoc's socket (isAdhocSocket: as written,
+// cleaned, resolved, the same file, or a part the command line may still
+// create holds ".."), or when it names adhoc's socket name in a directory
+// that is not provably another one (a symlink the command line creates
+// first could point it at adhoc's).
+func (s *SelfContext) pathServer(p string) serverKind {
+	if s.isAdhocSocket(p) {
+		return srvAdhoc
+	}
+	c, _ := canonPath(p)
+	ownDir := filepath.Dir(s.TmuxSocket)
+	if oc, ok := canonPath(s.TmuxSocket); ok {
+		ownDir = filepath.Dir(oc)
+	}
+	if s.isSocketName(filepath.Base(c)) && !otherDir(filepath.Dir(c), ownDir) {
 		return srvAdhoc
 	}
 	return srvOther
@@ -584,12 +809,20 @@ func (g *guardRun) adhocSelf(args []eword, ci *cmdInfo, env *evalEnv, cmd string
 // selfInspectors only inspect the paths they name (or print them): a
 // socket path among their arguments connects to nothing.
 var selfInspectors = setOf("ls", "stat", "file", "test", "[", "[[", "realpath", "readlink", "lsof", "ss", "fuser",
-	"echo", "printf", "basename", "dirname", "namei", "du", "grep", "egrep", "fgrep", "rg", "ag", "git", "adhoc")
+	"echo", "printf", "basename", "dirname", "namei", "du", "grep", "egrep", "fgrep", "rg", "ag", "git", "adhoc",
+	// shell builtins that only set variables (the tmux rule reads $TMUX)
+	"export", "local", "declare", "typeset", "readonly", "unset")
 
 // selfMention applies R4's mention rule to a local command: a program
 // other than adhoc (and tmux, for the tmux socket) that names adhoc's
 // control socket or tmux server socket, as a word or (for program text a
-// code runner or launcher runs) anywhere in its text.
+// code runner or launcher runs) anywhere in its text. Paths are compared
+// after "~" expansion, cleaning, resolving symlinks and by inode, also
+// inside an argument (socat's UNIX-CONNECT:<path>,retry=1, --opt=<path>).
+// A program that makes links (ln, cp -s, mv, install, ...) is also caught
+// when it points anything at the tmux socket or its directory, or puts an
+// entry into that directory, with relative link targets read the way the
+// link will (from the link's directory).
 func (g *guardRun) selfMention(name string, args []eword, ci *cmdInfo) {
 	s := g.self
 	if s == nil || selfInspectors[name] || wrapperNames[name] || len(args) == 0 {
@@ -600,21 +833,13 @@ func (g *guardRun) selfMention(name string, args []eword, ci *cmdInfo) {
 	if d, b := filepath.Base(filepath.Dir(s.TmuxSocket)), filepath.Base(s.TmuxSocket); strings.HasPrefix(d, "tmux-") {
 		tmuxTail = d + "/" + b
 	}
-	which := func(w string) string {
-		switch {
-		case s.CtlSocket != "" && strings.HasSuffix(w, s.CtlSocket), strings.HasSuffix(w, ctlTail):
-			return "control socket"
-		case name != "tmux" && ((s.TmuxSocket != "" && strings.HasSuffix(w, s.TmuxSocket)) || (tmuxTail != "" && strings.HasSuffix(w, "/"+tmuxTail))):
-			return "tmux server socket"
-		}
-		return ""
-	}
 	cmd := strings.TrimSpace(name + " " + joinText(args))
 	if isCodeRunner(name) || launchers[name] {
 		text := joinText(args)
 		if in := ci.stdin(); in.has && in.kind == stStatic {
 			text += "\n" + in.text
 		}
+		text = normSlashes(text)
 		for _, needle := range []string{s.CtlSocket, ctlTail, s.TmuxSocket, tmuxTail} {
 			if needle == "" || (name == "tmux" && (needle == s.TmuxSocket || needle == tmuxTail)) {
 				continue
@@ -630,13 +855,152 @@ func (g *guardRun) selfMention(name string, args []eword, ci *cmdInfo) {
 		}
 		return
 	}
+	if linkMakers[name] && g.selfLinkMention(args) {
+		g.selfFind(PatternSelfSocket, "tmux socket link", cmd)
+		return
+	}
 	for _, a := range args {
-		t := strings.TrimRight(a.text, "/")
-		if w := which(t); w != "" {
-			g.selfFind(PatternSelfSocket, w, cmd)
-			return
+		for _, c := range mentionCandidates(a.text) {
+			if w := g.socketMention(name, c, ctlTail, tmuxTail); w != "" {
+				g.selfFind(PatternSelfSocket, w, cmd)
+				return
+			}
 		}
 	}
+}
+
+// normSlashes collapses "//" and "/./" in program text, so a socket path
+// spelled with them is still found.
+func normSlashes(t string) string {
+	for strings.Contains(t, "//") {
+		t = strings.ReplaceAll(t, "//", "/")
+	}
+	for strings.Contains(t, "/./") {
+		t = strings.ReplaceAll(t, "/./", "/")
+	}
+	return t
+}
+
+// mentionCandidates are the paths an argument may name: the argument
+// itself, and each part of it split at ":", "," and "=" (socat addresses,
+// --opt=value).
+func mentionCandidates(a string) []string {
+	out := []string{a}
+	if strings.ContainsAny(a, ":,=") {
+		for _, f := range strings.FieldsFunc(a, func(r rune) bool { return r == ':' || r == ',' || r == '=' }) {
+			if f != a {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}
+
+// sameFilePath reports whether the absolute paths a and b reach the same
+// file: equal once cleaned or resolved (canonPath), or the same inode.
+func sameFilePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ca, okA := canonPath(a)
+	cb, okB := canonPath(b)
+	return okA && okB && ca == cb || sameSocket(a, b)
+}
+
+// socketMention says which of adhoc's sockets the path word c names ("" =
+// none): by suffix as written, or after making it absolute ("~", the
+// working directory) and comparing cleaned, resolved and by inode.
+func (g *guardRun) socketMention(name, c, ctlTail, tmuxTail string) string {
+	s := g.self
+	t := strings.TrimRight(c, "/")
+	ctl := func(p string) bool {
+		return (s.CtlSocket != "" && strings.HasSuffix(p, s.CtlSocket)) || strings.HasSuffix(p, ctlTail)
+	}
+	tm := func(p string) bool {
+		return name != "tmux" && ((s.TmuxSocket != "" && strings.HasSuffix(p, s.TmuxSocket)) ||
+			(tmuxTail != "" && strings.HasSuffix(p, "/"+tmuxTail)))
+	}
+	switch {
+	case ctl(t):
+		return "control socket"
+	case tm(t):
+		return "tmux server socket"
+	}
+	p, ok := g.absSocketPath(t)
+	if !ok || p == "" {
+		return ""
+	}
+	cl := filepath.Clean(p)
+	switch {
+	case ctl(cl) || sameFilePath(p, s.CtlSocket):
+		return "control socket"
+	case name != "tmux" && (tm(cl) || sameFilePath(p, s.TmuxSocket)):
+		return "tmux server socket"
+	}
+	return ""
+}
+
+// selfLinkMention reports whether a link maker's arguments point anything
+// at adhoc's tmux socket or its directory, or put an entry into that
+// directory: each argument (and an option's value) is made absolute from
+// the working directory and, for a link target, from the directory of
+// every other argument (where a symlink reads it).
+func (g *guardRun) selfLinkMention(args []eword) bool {
+	s := g.self
+	if s.TmuxSocket == "" {
+		return false
+	}
+	sock := s.TmuxSocket
+	dir := filepath.Dir(sock)
+	if dir == "/" || dir == "." {
+		return false
+	}
+	var words []string
+	for _, a := range args {
+		if a.dynamic {
+			continue
+		}
+		t := a.text
+		if strings.HasPrefix(t, "-") {
+			if _, v, ok := strings.Cut(t, "="); ok {
+				t = v
+			} else {
+				continue
+			}
+		}
+		if t != "" {
+			words = append(words, t)
+		}
+	}
+	var abs []string
+	for _, w := range words {
+		if p, ok := g.absSocketPath(w); ok {
+			abs = append(abs, p)
+		}
+	}
+	hit := func(p string) bool {
+		cl := filepath.Clean(p)
+		return sameFilePath(p, sock) || sameFilePath(p, dir) || sameFilePath(filepath.Dir(cl), dir)
+	}
+	for _, p := range abs {
+		if hit(p) {
+			return true
+		}
+	}
+	for _, w := range words {
+		if filepath.IsAbs(w) || strings.HasPrefix(w, "~") {
+			continue
+		}
+		for _, o := range abs {
+			if hit(joinRaw(filepath.Dir(o), w)) || hit(joinRaw(o, w)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // selfFallbackRE finds, in a command line the parser cannot read, an
@@ -681,6 +1045,9 @@ func (g *guardRun) selfText(f finding) string {
 		return fmt.Sprintf("adhoc's tmux server runs your sessions and its keys open adhoc's own controls; this command (%s) would act on it from inside a session: %s%s",
 			f.why, cmd, confirm)
 	case PatternSelfSocket:
+		if f.why == "tmux socket link" {
+			return fmt.Sprintf("this makes a link to adhoc's tmux server socket, or an entry in its directory, from inside a session (a later tmux command could reach adhoc's server through it): %s%s", cmd, confirm)
+		}
 		if f.why == "tmux server socket" {
 			return fmt.Sprintf("this connects to adhoc's tmux server socket from inside a session (only tmux should talk to it): %s%s", cmd, confirm)
 		}

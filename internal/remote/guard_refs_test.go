@@ -29,7 +29,7 @@ func TestDefaultNamesExist(t *testing.T) {
 	for _, n := range []string{PatternDiskRedirect, PatternSysrq, "rsync --delete", "rsync --remove-source-files", "file state=absent"} {
 		names[n] = true
 	}
-	lists := map[string][]string{"DefaultCoverable": guardwin.DefaultCoverable, "SwitchOptIn": guardwin.SwitchOptIn}
+	lists := map[string][]string{}
 	for n := range guardwin.Never {
 		lists["Never"] = append(lists["Never"], n)
 	}
@@ -92,7 +92,7 @@ func TestRefsNeverCoverable(t *testing.T) {
 		{"ssh stor1 reboot", "critical"},
 		{"ssh gpu1 'reboot; rm -rf /x'", "never"},
 		{"ssh gpu1 'rm -rf /x'", "never"},
-		{"ssh sw1 configure", "not coverable"},
+		{"ssh sw1 configure", "does not name"}, // sw1 is not in this window
 	} {
 		refs := refsOf(t, c.cmd, CheckOptions{Cwd: dir})
 		if ok, why := guardwin.Covers(refs, all); ok {
@@ -106,6 +106,17 @@ func TestRefsNeverCoverable(t *testing.T) {
 		refs := refsOf(t, cmd, CheckOptions{Cwd: dir})
 		if ok, why := guardwin.Covers(refs, all); !ok {
 			t.Errorf("%q not covered: %s %+v", cmd, why, refs)
+		}
+	}
+	// With sw1 in the window, a switch configuration command is covered
+	// (every dangerous pattern but the never list); a config wipe is not.
+	withSw := guardwin.Scope{Hosts: []string{"gpu1", "sw1"}, Coverable: set}
+	if ok, why := guardwin.Covers(refsOf(t, "ssh sw1 configure", CheckOptions{}), withSw); !ok {
+		t.Errorf("ssh sw1 configure with sw1 ticked: not covered: %s", why)
+	}
+	for _, cmd := range []string{"ssh sw1 'write erase'", "ssh sw1 'wr er'", "ssh sw1 erase startup-config"} {
+		if ok, _ := guardwin.Covers(refsOf(t, cmd, CheckOptions{}), withSw); ok {
+			t.Errorf("%q with sw1 ticked: covered", cmd)
 		}
 	}
 }

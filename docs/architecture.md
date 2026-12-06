@@ -277,14 +277,23 @@ BG:      30초마다(그리고 요청 시) claude agents --json (BGCache, 실패
 
 ```
 M-i / 사이드바 m / 팔레트 ─▶ display-popup ─▶ adhoc form window <sid>
-   ─▶ guard.window.prepare (peer 검사 → nonce, 세션·모드·호스트·기간)   ─▶ 팝업이 crypto/rand 4자리 코드를 그림
-   ─▶ 사용자가 코드 입력 ─▶ guard.window.open (peer 검사 + nonce 소비 + 호스트·기간 재검증) ─▶ d.wins.windows[sid]
-가드 hook (대화형, 메인 에이전트, 모든 발견이 덮일 수 있는 ask일 때만)
+   ─▶ guard.window.prepare peek (peer 검사 → 세션·모드·열린 창, nonce 없음, 시도 수에 안 셈)
+   ─▶ guard.window.prepare (peer 검사 + 시도 제한 → nonce, 호스트·기간·상한)   ─▶ 팝업이 crypto/rand 4자리 코드를 그림
+   ─▶ 사용자가 코드 입력 ─▶ guard.window.open (peer 검사 + nonce 소비 + 호스트·기간·서브에이전트 재검증) ─▶ d.wins.windows[sid]
+가드 hook (대화형, 모든 발견이 덮일 수 있는 ask일 때만; subagent 호출도 묻고, 덮임은 창이 subagent를 포함할 때만)
    ─▶ guard.window.check (150 ms, d.mu 없이 winIndex만 읽음) ─▶ Covered면 출력 없음, 아니면 같은 ask
 ```
 
-- **RPC**: `guard.window.check`(hook; peer의 부모 pid가 params의 claude pid이고 그것이 세션의 claude여야 함),
-  `.prepare`·`.open`(팝업만), `.close`(누구나; 닫기는 권한을 줄이기만 함), `.status`(누구나, 읽기). 창을 여는 CLI는 없음.
+- **RPC**: `guard.window.check`(hook; peer의 부모 pid가 params의 claude pid이고 그것이 세션의 claude여야 함; 결과의
+  `Subagents`로 hook도 subagent 호출을 다시 확인), `.prepare`·`.open`(팝업만; `prepare`의 `Peek`은 nonce 없이 세션과 열린 창만),
+  `.close`(누구나; 닫기는 권한을 줄이기만 함), `.status`(누구나, 읽기). 창을 여는 CLI는 없음.
+- **시도 제한** (`attemptLimit`, v0.11.0 출시 전 보안 검토): 팝업은 nonce 하나에 코드를 세 번까지 받으므로, daemon이
+  내준 nonce 중 성공한 open에 쓰이지 않은 것을 세션마다, 그리고 따로 모든 세션 합쳐(`all`, 나이로만 지우고 성공한 open은
+  자기 nonce 하나만 지움; 세션별 잠금이 이 목록을 줄이지 않으므로 세션을 바꿔 가며 우회할 수 없음) 셈. 10분 안에 6개(모든
+  세션 합쳐 12개)가 되면 다음 prepare를 10분 동안 거부하고 그 세션(전체 제한이면 모든 세션)의 살아 있는 nonce를 버림.
+  성공한 open만 그 세션의 수를 지움. peer 검사에
+  실패한 호출과 peek은 세지 않으므로 팝업이 아닌 프로세스가 사용자를 잠글 수 없고, 팝업이 보내는 값은 쓰지 않으므로 위조한
+  보고로 풀 수도 없음. daemon 메모리에만(daemon 재시작 때 수와 잠금이 없어짐).
 - **peer 검사** (`checkOpenPeer`, `/proc`과 tmux를 `winProc` 인터페이스로 읽음): uid 같음 → exe가 adhoc 바이너리
   (`os.SameFile`) → 부모가 adhoc tmux 서버이거나 `<shell> -c` 한 단계 뒤가 서버 → 조상 64단계 안에 어느 세션의
   ClaudePID도 없음 → `ADHOC_SID`·`ADHOC_FLOW`·`CLAUDECODE`·`CLAUDE_CODE_ENTRYPOINT` 없음 → 제어 터미널이 있고 fd 0·1·2가
@@ -296,16 +305,21 @@ M-i / 사이드바 m / 팔레트 ─▶ display-popup ─▶ adhoc form window <
   tmux/screen 안에 있지 않음. 실패하면 `guard-window-refused` 이벤트, daemon.log, flash, 알림.
 - **winIndex**: `publishLocked`가 `ctxIndex`처럼 불변 색인(`atomic.Pointer`)을 게시. 창 + 세션의 현재 ClaudePID·시작
   시각·LaunchCount·Kind·`liveAgents`·마지막 권한 모드, `[guard.window]` 설정, 인벤토리(`ShareCriticalRisk` 적용).
-- **덮임 규칙** (`guardwin.Covers`, hook과 daemon이 같은 함수): 모든 ref가 직접 읽은 위험 패턴이고 덮을 수 있는 이름이며
-  never가 아니고, 대상이 창이 고른 비-critical 인벤토리 호스트이며 도구가 자기 설정으로 정한 대상이 아님
+- **덮임 규칙** (`guardwin.Covers`, hook과 daemon이 같은 함수): 모든 ref가 직접 읽은 위험 패턴(`findDanger`; base64로
+  푼 텍스트의 ` (base64)` 패턴은 제외)이고, 덮는 패턴(`guardwin.Patterns`: 기본은 never를 뺀 모든 위험 패턴,
+  `[guard.window] coverable`이 있으면 그 이름만)이며 never가 아니고(`guardwin.Never`에 `[[guard.patterns]]`의
+  `never = true`와 `[guard.window] never`를 더한 것; 설정은 더하기만 함), 대상이 창이 고른 비-critical 인벤토리 호스트이며 도구가 자기 설정으로 정한 대상이 아님
   (`Ref.Mapped`: `ssh -F`/`-o Include`, 명령을 다른 곳으로 보낼 수 있는 `ssh -S`·`-o ControlPath`·`ProxyCommand`·
   `HostKeyAlias`·`ProxyUseFdpass`·`CanonicalizeHostname`(`none`이 아니면), `clush -o`, `PDSH_SSH_ARGS[_APPEND]`·
   `pdsh -R`(ssh가 아니면), ansible의 모든 대상, `pdsh -g`·`clush -g`·`@그룹`). Claude가 확인을 못 띄우면
   (`Scope.NoPrompt`) 같은 호출에 아무 발견도 내지 않은 원격 명령·업로드가 하나라도 있으면(`Ref.Bundled`, 가드의
-  `remoteExtra`) 덮지 않음. subagent가 하나라도 돌면(`liveAgents > 0`) 메인 에이전트 호출도 덮지 않음(`background_tasks`가
-  없는 Stop은 수를 줄이지 않음). PreToolUse에 `permission_mode`가 없으면 hook도 daemon도 확인을 못 띄우는 것으로 보고,
-  있으면 그것과 세션의 마지막 모드 중 엄격한 쪽을 씀(마지막 모드만으로는 30분 상한을 풀지 않음).
-- **수명**: monotonic과 wall clock 중 먼저 지나는 쪽, 모드가 확인을 못 띄우면 30분 상한, idle 45분, claude 재시작,
+  `remoteExtra`) 덮지 않음. 창이 subagent를 포함하지 않으면(`guardWindow.subagents`, 팝업 체크박스, 기본 꺼짐)
+  `agent_id`가 있는 호출은 덮지 않고, subagent가 하나라도 돌면(`liveAgents > 0`) 메인 에이전트 호출도 덮지 않음
+  (`background_tasks`가 없는 Stop은 수를 줄이지 않음). 포함하면 둘 다 같은 규칙으로 덮음. PreToolUse에 `permission_mode`가
+  없으면 hook도 daemon도 확인을 못 띄우는 것으로 보고, 있으면 그것과 세션의 마지막 모드 중 엄격한 쪽을 씀(`no_prompt_max`를
+  `max`보다 짧게 정했을 때 마지막 모드만으로 그 상한을 풀지 않음).
+- **수명**: monotonic과 wall clock 중 먼저 지나는 쪽(1분~24시간, 모든 모드 같음; `no_prompt_max`가 더 짧으면 확인을 못
+  띄우는 모드에 그 상한), `idle_close`(기본 꺼짐), claude 재시작,
   `/clear`, Claude 안의 `/resume`, relaunch, suspend, kill, quit, daemon 정지, `enable = false`(`windowTick`이 상태
   틱마다 5초 간격으로, prepare·open이 즉시 config.toml을 다시 읽음; 파싱 오류는 무시. `allow_nested`도 같이 읽고, 바뀌면
   peer 검사가 읽는 winIndex를 다시 publish). compact는 유지.
@@ -368,7 +382,7 @@ Claude의 파일은 읽기만 하며, 읽을 때 NUL·쓰다 만 줄·잘린 파
 | self-update | https만, 크기 제한, 하나의 마감 시간; `checksums.txt`의 sha256 검증 뒤에만 압축 해제; `adhoc` 일반 파일만(ELF 확인); 같은 디렉터리의 임시 파일 → rename(원자적); 실패하면 임시 파일 삭제, 대상은 그대로; 사용자가 쓸 수 없는 대상은 받기 전에 거절 |
 | doctor | 아무것도 고치지 않음(가드 입력용 `permissions.deny`도 출력만). 비밀 값(토큰·키)은 출력하지 않음(gateway.env는 변수 이름만). 모델 id는 비밀이 아니어서 probe가 `glm-5.3 ($ANTHROPIC_MODEL)`처럼 그 값과 같은 변수와 함께 보여 줌. probe 오류의 토큰은 `***` |
 | 제어 소켓 | 사용자 런타임 디렉터리의 unix socket(다른 사용자는 접근 불가). v0.11부터 서버가 연결마다 `SO_PEERCRED`(pid, uid, gid)를 한 번 읽어 핸들러 context에 넣음(`rpc.PeerFrom`); 읽지 못하면 peer를 검사하는 메서드는 거부 |
-| 가드 자기보호 (v0.11) | adhoc pane 안의 `tmux`(물려받은 `$TMUX`, `-L adhoc`, 같은 소켓의 `-S`, 명령 줄의 `TMUX=`)로 adhoc 서버를 제어하는 명령, 상태를 바꾸는 `adhoc` 동사, 제어 소켓·tmux 소켓 접속, `adhoc.db`·spool·런타임 폴더, Claude 설정 파일 쓰기는 `findSelf`/보호 파일로 확인(무인은 거부). 점검 창으로 풀리지 않음 (`internal/remote/guard_self.go`, `guard_protect.go`) |
+| 가드 자기보호 (v0.11) | adhoc pane 안의 `tmux`(물려받은 `$TMUX`, `-L adhoc`과 `/`·`.`·`..`이 든 `-L` 이름, 소켓 폴더에서 adhoc 소켓으로 풀리는 `-L` 이름, `-S`·`TMUX=` 경로는 `~`를 풀고 `canonPath`로 심볼릭 링크와 `..`을 커널처럼 풀어 adhoc 소켓과 구별되지 않으면 adhoc, 비거나 `,`로 시작하는 `TMUX`는 `default` 이름으로 같은 검사, 명령 줄에 링크를 만들 수 있는 프로그램·코드 실행기·이름 모를 프로그램이 있으면(`fsRisk`, 줄 전체를 미리 훑음) 다른 서버로 볼 수 없음; 링크 만드는 명령이 adhoc 소켓·그 폴더를 가리키거나 그 폴더에 항목을 만들면 그 자체로 확인)로 adhoc 서버를 제어하는 명령, 상태를 바꾸는 `adhoc` 동사, 제어 소켓·tmux 소켓 접속, `adhoc.db`·spool·런타임 폴더, Claude 설정 파일 쓰기는 `findSelf`/보호 파일로 확인(무인은 거부). 점검 창으로 풀리지 않음 (`internal/remote/guard_self.go`, `guard_protect.go`) |
 | 점검 창 (v0.11) | 아래 3.7. 상태는 daemon 메모리에만. 덮임은 hook과 daemon의 `guardwin.Covers` AND 엄격한 신원(같은 claude pid·시작 시각·LaunchCount, hook의 부모가 그 claude). 여는 RPC는 peer 검사 + 1회용 nonce, 코드는 팝업에만. 가드는 `allow`를 출력하지 않음 |
 
 **믿는 것**: 같은 사용자 계정(그 계정의 프로세스는 adhoc 소켓·DB에 접근 가능), 사용자가 설치한 claude·tmux·ssh·git,
@@ -404,7 +418,7 @@ Claude의 파일은 읽기만 하며, 읽을 때 NUL·쓰다 만 줄·잘린 파
 | `internal/orchestrate`, `internal/flow` | 오케스트레이션 규약, flow 엔진 |
 | `internal/gitx` | git 상태·diff·커밋·push, worktree 위치(`Layout`, `RepoKey`, `LayoutOf`, `MainWorktree`)와 안전 정리, 변경 목록(`WorkTreeChanges`, `BranchChanges`, `RangeChanges`) |
 | `internal/remote`, `internal/sshloop` | 인벤토리, 탐지, exec, 가드(원격 명령, 로컬 스크립트 `guard_exec.go`, 실행기 `guard_launch.go`, 가드 입력 `guard_protect.go`, 자기보호 `guard_self.go`, flow 로컬 규칙, `Decision.Refs`), SSH 창 |
-| `internal/guardwin` | 점검 창 덮임 규칙(`Covers`), 기본·스위치 opt-in·never 패턴 목록, 기간 상한 (stdlib만) |
+| `internal/guardwin` | 점검 창 덮임 규칙(`Covers`, `Patterns`), never 패턴 목록, 기간 상한·프리셋·직접 입력 검사 (stdlib만) |
 | `internal/reports`, `internal/usage`, `internal/selfupdate` | v0.9 리포트·서버·열기, 사용량 파서, 자체 업데이트 |
 | `internal/doctor`, `internal/notify`, `internal/envx`, `internal/paths`, `internal/config` | 진단·setup-wsl, 알림, 허용목록 env, 경로, 설정 |
 | `internal/ui/*` | sidebar, palette, form, help, gitview, flowview, placeholder, theme, fuzzy(초성), keys(자모) |

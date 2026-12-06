@@ -1,9 +1,11 @@
 // Package guardwin holds the coverage rule of adhoc's maintenance window
 // (v0.11, "점검 창"): a human opens a time-boxed window for one session and
 // a few non-critical inventory hosts, and while it is open the remote
-// guard stays silent on asks it would raise only for node-maintenance
-// patterns on those hosts. The guard never prints "allow": a covered ask
-// becomes no output, so Claude Code's own permission flow still decides.
+// guard stays silent on asks it would raise only for dangerous patterns
+// on those hosts (every dangerous pattern except the hard-coded Never
+// list, unless [guard.window] coverable narrows it). The guard never
+// prints "allow": a covered ask becomes no output, so Claude Code's own
+// permission flow still decides.
 //
 // The rule is one pure function, Covers, run by both the guard hook and the
 // daemon; a command is skipped only when both agree, so a bug on one side
@@ -13,7 +15,6 @@ package guardwin
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -60,19 +61,72 @@ const (
 	KindSelf       = "self"
 )
 
+// Patterns are the pattern names a window covers: every dangerous pattern
+// except Never (All), or only the names in Names ([guard.window]
+// coverable). Never adds names that are never covered either (a
+// [[guard.patterns]] entry with never = true, [guard.window] never):
+// configuration can add to the never list, never remove from it. The zero
+// value covers nothing.
+type Patterns struct {
+	All   bool
+	Names map[string]bool
+	Never map[string]bool
+}
+
+// WithNever is p with names added to its never list.
+func (p Patterns) WithNever(names ...string) Patterns {
+	if len(names) == 0 {
+		return p
+	}
+	never := make(map[string]bool, len(p.Never)+len(names))
+	for n := range p.Never {
+		never[n] = true
+	}
+	for _, n := range names {
+		if n != "" {
+			never[n] = true
+		}
+	}
+	p.Never = never
+	return p
+}
+
+// never reports whether name is never covered: on the built-in Never
+// list, or added by configuration.
+func (p Patterns) never(name string) bool {
+	return Never[name] || Never[strings.TrimSuffix(name, " (base64)")] || p.Never[name]
+}
+
+// AllPatterns covers every dangerous pattern except Never (the default).
+var AllPatterns = Patterns{All: true}
+
+// Has reports whether the pattern name is covered: never a Never name, nor
+// a pattern found in decoded text (the " (base64)" suffix).
+func (p Patterns) Has(name string) bool {
+	if p.never(name) || obfuscated(name) {
+		return false
+	}
+	return p.All || p.Names[name]
+}
+
+// obfuscated reports whether a pattern name marks a match in text the
+// guard decoded (base64 piped to a shell): never covered, whatever its
+// base name.
+func obfuscated(name string) bool { return strings.HasSuffix(name, " (base64)") }
+
 // Scope is what a window covers: its hosts (canonical inventory names)
-// and the coverable pattern names. NoPrompt: Claude cannot show its own
-// permission prompt (NoPrompt), so nothing else shows the command.
+// and the covered patterns. NoPrompt: Claude cannot show its own
+// permission prompt, so nothing else shows the command.
 type Scope struct {
 	Hosts     []string
-	Coverable map[string]bool
+	Coverable Patterns
 	NoPrompt  bool
 }
 
 // Covers reports whether every ref is covered by sc: true only when there
 // is at least one ref and each one is a dangerous-pattern finding, read
-// directly from the command line (not indirect, not the fallback text
-// scan), whose pattern is coverable and not in Never, on a known,
+// directly from the command line (not indirect, not decoded, not the
+// fallback text scan), whose pattern is covered and not in Never, on a known,
 // resolved, non-critical inventory host listed in sc.Hosts that the tool
 // does not map through its own configuration; while Claude cannot prompt,
 // no other remote command may ride along (Bundled). why names the first
@@ -89,9 +143,11 @@ func Covers(refs []Ref, sc Scope) (ok bool, why string) {
 			return false, fmt.Sprintf("%q is indirect", r.Pattern)
 		case r.Fallback:
 			return false, fmt.Sprintf("%q comes from the text fallback", r.Pattern)
-		case Never[r.Pattern]:
+		case sc.Coverable.never(r.Pattern):
 			return false, fmt.Sprintf("%q is never covered", r.Pattern)
-		case !sc.Coverable[r.Pattern]:
+		case obfuscated(r.Pattern):
+			return false, fmt.Sprintf("%q comes from decoded text", r.Pattern)
+		case !sc.Coverable.Has(r.Pattern):
 			return false, fmt.Sprintf("%q is not coverable", r.Pattern)
 		case !r.Known || r.Dynamic || r.Host == "":
 			return false, fmt.Sprintf("%q on an unknown or unresolved host %q", r.Pattern, r.Label)
@@ -156,24 +212,10 @@ func NoPrompt(mode string, known bool) bool {
 	return !known || !promptModes[mode]
 }
 
-// DefaultCoverable are the node-maintenance patterns a window covers by
-// default (names as the guard reports them: internal/remote vendors.go and
-// guard.go).
-var DefaultCoverable = []string{
-	"reboot", "shutdown", "poweroff", "halt", "init 0/6", "fast-reboot|warm-reboot",
-	"systemctl stop|restart <critical>", "service <critical> stop|restart",
-	"nvidia-smi --gpu-reset", "ipmitool power off|cycle|reset", "interface down",
-}
-
-// SwitchOptIn are the switch configuration patterns [guard.window] extra
-// may add.
-var SwitchOptIn = []string{
-	"configure", "commit", "write", "copy run start", "reload", "request system reboot",
-	"vtysh conf|clear|write", "config save|reload", "nv config apply", "net commit",
-}
-
 // Never are the irreversible patterns no window covers, whatever the
-// configuration says.
+// configuration says (hard-coded: config cannot change it). Every other
+// dangerous pattern the guard reports (node maintenance, switch
+// configuration, the user's [[guard.patterns]]) is covered by default.
 var Never = setOf(
 	"rm -rf", "mkfs", "dd of=/dev/", "wipefs", "parted", "fdisk|sfdisk|gdisk", "zpool destroy", "zfs destroy",
 	"ceph osd pool delete", "ceph osd out|purge|destroy", "nvme format|sanitize", "shred", "blkdiscard",
@@ -182,15 +224,22 @@ var Never = setOf(
 	"find -delete", "crontab -r", "rsync --delete", "rsync --remove-source-files", "file state=absent",
 	"kill -9 1", "iptables -F", "nft flush ruleset", "systemctl isolate|rescue|emergency",
 	"systemctl disable|mask|kill <critical>",
+	// v0.11.0 pre-release review: config wipes on switches, forced
+	// reboots that skip the disk sync, and data-destroying storage tools.
+	"write erase", "request system zeroize", "format <file system>:", "reboot|halt|poweroff -ff (no sync)",
+	"ceph-volume lvm zap", "sg_format --format", "hdparm --security-erase", "cryptsetup luksErase|erase",
+	"zpool labelclear", "rbd rm|remove", "rados purge", "xfs_repair -L",
 )
 
 // NeverShort is the never list in the few words the popup shows.
 var NeverShort = []string{
 	"rm -rf", "mkfs", "dd", "wipefs", "parted", "fdisk", "zpool/zfs destroy", "ceph destroy",
-	"nvme format", "shred", "erase/delete", "systemctl disable/mask",
+	"nvme format", "shred", "erase/delete", "write erase", "zeroize", "format flash:", "systemctl disable/mask",
+	"reboot -ff", "lvm zap", "secure erase", "rbd rm",
 }
 
-// labels are the plain words the popup shows for coverable patterns.
+// labels are the plain words the popup shows for some pattern names
+// (a narrowed [guard.window] coverable list).
 var labels = map[string]string{
 	"init 0/6":                          "init 0/6",
 	"fast-reboot|warm-reboot":           "fast/warm-reboot",
@@ -201,8 +250,8 @@ var labels = map[string]string{
 	"interface down":                    "interface down",
 }
 
-// Label is a coverable pattern name in the plain words the popup shows
-// (the name itself when there is no label).
+// Label is a pattern name in the plain words the popup shows (the name
+// itself when there is no label).
 func Label(name string) string {
 	if l, ok := labels[name]; ok {
 		return l
@@ -218,49 +267,50 @@ func setOf(names ...string) map[string]bool {
 	return m
 }
 
-// Effective is the coverable set: coverable (nil = DefaultCoverable) may
-// only name DefaultCoverable entries, so it can shrink the default; extra
-// may name SwitchOptIn entries or the user's own [[guard.patterns]] names
-// (userPatterns). Never names, and names outside those sets, are dropped
-// with a warning.
-func Effective(coverable, extra, userPatterns []string) (set map[string]bool, warnings []string) {
-	set = map[string]bool{}
+// Effective is the covered patterns: coverable nil (the key is not set)
+// covers every dangerous pattern except Never; a list covers only the
+// names in it, plus the names in extra (kept from earlier v0.11 builds,
+// where it added switch patterns to a node-maintenance default). Never
+// names are dropped with a warning; other names are not checked here
+// (the pattern names live in internal/remote), so a misspelled name
+// covers nothing, which only narrows.
+func Effective(coverable, extra []string) (p Patterns, warnings []string) {
 	if coverable == nil {
-		coverable = DefaultCoverable
+		if len(extra) > 0 {
+			warnings = append(warnings, "[guard.window] extra is not needed: every dangerous pattern except the never list is covered by default; ignored")
+		}
+		return AllPatterns, warnings
 	}
-	for _, n := range coverable {
-		switch {
-		case Never[n]:
-			warnings = append(warnings, fmt.Sprintf("[guard.window] coverable: %q can never be covered; ignored", n))
-		case !slices.Contains(DefaultCoverable, n):
-			warnings = append(warnings, fmt.Sprintf("[guard.window] coverable: %q is not a coverable pattern name; ignored", n))
-		default:
-			set[n] = true
+	p.Names = map[string]bool{}
+	for _, list := range []struct {
+		key   string
+		names []string
+	}{{"coverable", coverable}, {"extra", extra}} {
+		for _, n := range list.names {
+			if Never[n] {
+				warnings = append(warnings, fmt.Sprintf("[guard.window] %s: %q can never be covered; ignored", list.key, n))
+				continue
+			}
+			p.Names[n] = true
 		}
 	}
-	for _, n := range extra {
-		switch {
-		case Never[n]:
-			warnings = append(warnings, fmt.Sprintf("[guard.window] extra: %q can never be covered; ignored", n))
-		case slices.Contains(SwitchOptIn, n) || slices.Contains(userPatterns, n) || slices.Contains(DefaultCoverable, n):
-			set[n] = true
-		default:
-			warnings = append(warnings, fmt.Sprintf("[guard.window] extra: %q is not a coverable pattern name; ignored", n))
-		}
-	}
-	return set, warnings
+	return p, warnings
 }
 
 // Duration limits.
 const (
 	// HardMax caps every window.
-	HardMax = 2 * time.Hour
-	// HardNoPromptMax caps a window while Claude cannot prompt.
-	HardNoPromptMax = 30 * time.Minute
+	HardMax = 24 * time.Hour
+	// HardNoPromptMax caps a window while Claude cannot prompt: the same
+	// 24 hours (the popup and the chip warn in red instead).
+	HardNoPromptMax = HardMax
+	// MinDur is the shortest window.
+	MinDur = time.Minute
 )
 
-// Presets are the durations the popup offers (moved with ←/→).
-var Presets = []time.Duration{15 * time.Minute, 30 * time.Minute, time.Hour, 2 * time.Hour}
+// Presets are the durations the popup offers (moved with ←/→); a custom
+// duration up to the cap can be typed as well.
+var Presets = []time.Duration{30 * time.Minute, time.Hour, 2 * time.Hour, 4 * time.Hour, 8 * time.Hour, 24 * time.Hour}
 
 // Cap is the effective longest window: max (clamped to HardMax), or
 // noPromptMax (clamped to HardNoPromptMax) when Claude cannot prompt.
@@ -293,6 +343,44 @@ func Durations(max, noPromptMax time.Duration, noPrompt bool) []time.Duration {
 		out = append(out, c.Truncate(time.Minute))
 	}
 	return out
+}
+
+// ParseDur reads a duration typed in the popup: Go's form ("90m", "3h",
+// "1h30m") or a bare number of minutes ("90").
+func ParseDur(s string) (time.Duration, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return 0, fmt.Errorf("type a duration such as 90m, 3h or 1h30m")
+	}
+	if strings.Trim(s, "0123456789") == "" {
+		s += "m"
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("%q is not a duration (try 90m, 3h or 1h30m)", s)
+	}
+	return d, nil
+}
+
+// CheckDur reports why d cannot be a window's duration under cap: under a
+// minute, over the cap, or not whole minutes (nil = it can).
+func CheckDur(d, cap time.Duration) error {
+	switch {
+	case d < MinDur:
+		return fmt.Errorf("a window lasts at least 1m")
+	case d > cap:
+		return fmt.Errorf("at most %s", FormatDur(cap))
+	case d%time.Minute != 0:
+		return fmt.Errorf("use whole minutes")
+	}
+	return nil
+}
+
+// LeftText is a remaining time rounded up to the minute, as the
+// countdowns show it: "23m", "5h12m", "24h" (callers show times under a
+// minute their own way).
+func LeftText(left time.Duration) string {
+	return FormatDur((left + time.Minute - 1).Truncate(time.Minute))
 }
 
 // FormatDur is a duration as the UI shows it: "15m", "1h", "1h30m".

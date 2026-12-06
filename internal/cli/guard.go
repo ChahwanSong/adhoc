@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ChahwanSong/adhoc/internal/guardwin"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/ui/form"
 )
@@ -98,19 +99,23 @@ func windowMethodErr(method string, err error) error {
 }
 
 // windowLine is one open window as `adhoc ls` and `guard window status`
-// print it: "window <name>: <hosts> until 15:04 (23m left)[, Claude cannot
-// prompt]".
+// print it: "window <name>: <hosts> until 15:04 (23m left)[, subagent
+// commands included][, Claude cannot prompt]".
 func windowLine(w rpc.WindowView, now time.Time) string {
 	left := w.Left(now)
 	l := fmt.Sprintf("window %s: %s until %s (%s left)", oneLine(w.Name), oneLine(strings.Join(w.Hosts, ",")),
 		w.Until.Local().Format("15:04"), leftShort(left))
+	if w.Subagents {
+		l += ", subagent commands included"
+	}
+	capd := guardwin.FormatDur(w.Until.Sub(w.OpenedAt))
 	switch {
 	case w.NoPrompt:
 		l += ", Claude cannot prompt"
 	case w.CappedMode == "unknown":
-		l += ", capped at 30m (opened while Claude's mode was unknown)"
+		l += ", capped at " + capd + " (opened while Claude's mode was unknown)"
 	case w.CappedMode != "":
-		l += ", capped at 30m (opened in " + oneLine(w.CappedMode) + ")"
+		l += ", capped at " + capd + " (opened in " + oneLine(w.CappedMode) + ")"
 	}
 	return l
 }
@@ -119,7 +124,7 @@ func leftShort(left time.Duration) string {
 	if left < time.Minute {
 		return fmt.Sprintf("%ds", int((left+time.Second-1)/time.Second))
 	}
-	return fmt.Sprintf("%dm", int((left+time.Minute-1)/time.Minute))
+	return guardwin.LeftText(left)
 }
 
 func writeWindowLines(w io.Writer, ws []rpc.WindowView, now time.Time) {

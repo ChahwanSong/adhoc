@@ -380,10 +380,30 @@ func TestCheckSubagents(t *testing.T) {
 }
 
 func TestCheckModes(t *testing.T) {
+	// The default no-prompt cap is the same 24h: a mode switch to
+	// bypassPermissions does not end a 1h window early.
 	fx := newWinFixture(t)
 	fx.mustOpen([]string{"gpu3"}, time.Hour)
 	fx.clock.advance(31*time.Minute, 31*time.Minute)
 	p := fx.checkParams(refsOn("gpu3", "reboot"))
+	for _, mode := range []string{"bypassPermissions", "default"} {
+		p.PermissionMode = mode
+		if !fx.check(p).Covered {
+			t.Errorf("default caps: %s at minute 31 not covered", mode)
+		}
+	}
+	p.ModeKnown, p.PermissionMode = false, ""
+	if !fx.check(p).Covered {
+		t.Error("default caps: missing mode at minute 31 not covered")
+	}
+
+	// An explicit, lower no_prompt_max still applies per call: the
+	// stricter of the payload's and the session's mode.
+	fx = newWinFixture(t)
+	fx.locked(func() { fx.d.cfg.Guard.Window.NoPromptMax = "30m" })
+	fx.mustOpen([]string{"gpu3"}, time.Hour)
+	fx.clock.advance(31*time.Minute, 31*time.Minute)
+	p = fx.checkParams(refsOn("gpu3", "reboot"))
 	p.PermissionMode = "bypassPermissions"
 	if fx.check(p).Covered {
 		t.Error("bypassPermissions at minute 31 covered")
@@ -670,8 +690,18 @@ func TestOpenValidation(t *testing.T) {
 		{[]string{"stor1"}, 30 * time.Minute, nil, "critical host stor1"},
 		{[]string{"s1"}, 30 * time.Minute, nil, "critical host s1"},
 		{[]string{"nope"}, 30 * time.Minute, nil, "unknown host nope"},
-		{[]string{"gpu3"}, 2 * time.Hour, func(fx *winFixture) { fx.s.lastMode = "bypassPermissions" }, refuseNoDuration},
-		{[]string{"gpu3"}, 45 * time.Minute, nil, refuseNoDuration},
+		// 1m..24h in whole minutes, in every mode unless no_prompt_max
+		// is set lower.
+		{[]string{"gpu3"}, 24*time.Hour + time.Minute, nil, refuseNoDuration + " (at most 24h)"},
+		{[]string{"gpu3"}, 25 * time.Hour, func(fx *winFixture) { fx.s.lastMode = "bypassPermissions" }, refuseNoDuration + " (at most 24h)"},
+		{[]string{"gpu3"}, 30 * time.Second, nil, refuseNoDuration + " (a window lasts at least 1m)"},
+		{[]string{"gpu3"}, 90 * time.Second, nil, refuseNoDuration + " (use whole minutes)"},
+		{[]string{"gpu3"}, 0, nil, refuseNoDuration},
+		{[]string{"gpu3"}, 2 * time.Hour, func(fx *winFixture) {
+			fx.s.lastMode = "bypassPermissions"
+			fx.d.cfg.Guard.Window.NoPromptMax = "1h"
+		}, refuseNoDuration + " (at most 1h while Claude cannot prompt)"},
+		{[]string{"gpu3"}, 3 * time.Hour, func(fx *winFixture) { fx.d.cfg.Guard.Window.Max = "2h" }, refuseNoDuration + " (at most 2h)"},
 		{[]string{"gpu3"}, 30 * time.Minute, func(fx *winFixture) { fx.s.rec.Kind = store.KindBG }, refuseBG},
 		{[]string{"gpu3"}, 30 * time.Minute, func(fx *winFixture) { fx.s.dead = true }, refuseNoClaude},
 		{[]string{"gpu3"}, 30 * time.Minute, func(fx *winFixture) {
@@ -698,11 +728,21 @@ func TestOpenValidation(t *testing.T) {
 			t.Errorf("%v: a window opened", c.hosts)
 		}
 	}
-	// Prepare's refusals and offers.
+	// Custom durations (whole minutes up to the cap) open.
+	for _, dur := range []time.Duration{45 * time.Minute, 90 * time.Minute, 3 * time.Hour, 24 * time.Hour, time.Minute} {
+		fx := newWinFixture(t)
+		v := fx.mustOpen([]string{"gpu3"}, dur)
+		if got := v.Until.Sub(v.OpenedAt); got != dur {
+			t.Errorf("custom %v: window lasts %v", dur, got)
+		}
+	}
+	// Prepare's refusals and offers: a Claude that cannot prompt gets the
+	// same presets up to 24h.
 	fx := newWinFixture(t)
 	fx.s.lastMode = "bypassPermissions"
 	pre, _ := fx.prepare()
-	if !pre.NoPrompt || len(pre.Durations) != 2 || pre.DefaultSec != 1800 || pre.Nonce == "" {
+	if !pre.NoPrompt || len(pre.Durations) != 6 || pre.DefaultSec != 1800 || pre.MaxSec != 86400 || pre.Nonce == "" ||
+		!pre.CoverAll || len(pre.Coverable) != 0 {
 		t.Errorf("no-prompt prepare %+v", pre)
 	}
 	for _, h := range pre.Hosts {

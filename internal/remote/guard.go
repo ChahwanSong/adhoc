@@ -107,7 +107,27 @@ var guardExtraLinux = []Pattern{
 	{"ipmitool power off|cycle|reset", `(?i)` + wb + `ipmitool\s+` + anyArgs + `(?:(?:chassis\s+)?power\s+(?:off|cycle|reset|soft)|mc\s+reset)` + we},
 	{"interface down", `(?i)` + wb + `(?:ip\s+` + anyArgs + `link\s+set\s+` + anyArgs + `down|ifdown|ifconfig\s+\S+\s+down|nmcli\s+` + anyArgs + `(?:down|disconnect))` + we},
 	{"crontab -r", wb + `crontab\s+` + anyArgs + `-r` + we},
+	// v0.11.0: irreversible operations that asked nothing before (each
+	// is on guardwin.Never too).
+	{PatternForcedReboot, `(?i)` + wb + `(?:(?:reboot|halt|poweroff)\s+` + anyArgs + forceTwice +
+		`|systemctl\s+` + anyArgs + `(?:reboot|halt|poweroff|kexec)\s+` + anyArgs + forceTwice + `)` + we},
+	{"ceph-volume lvm zap", `(?i)` + wb + `ceph-volume\s+` + anyArgs + `lvm\s+zap` + we},
+	{"sg_format --format", wb + `sg_format\s+` + anyArgs + `(?:--format|-F)` + we},
+	{"hdparm --security-erase", wb + `hdparm\s+` + anyArgs + `--security-erase(?:-enhanced)?` + we},
+	{"cryptsetup luksErase|erase", wb + `cryptsetup\s+` + anyArgs + `(?:luksErase|erase)` + we},
+	{"zpool labelclear", `(?i)` + wb + `zpool\s+labelclear` + we},
+	{"rbd rm|remove", wb + `rbd\s+` + anyArgs + `(?:rm|remove)` + we},
+	{"rados purge", wb + `rados\s+` + anyArgs + `purge` + we},
+	{"xfs_repair -L", wb + `xfs_repair\s+` + anyArgs + `-L` + we},
 }
+
+// PatternForcedReboot is a reboot, halt or power-off forced twice (-ff,
+// -f -f, --force --force): immediate, without syncing disks or stopping
+// services.
+const PatternForcedReboot = "reboot|halt|poweroff -ff (no sync)"
+
+// forceTwice is -ff (or more f), -f ... -f, or --force ... --force.
+const forceTwice = `(?:-fff*|-f\s+` + anyArgs + `-f|--force\s+` + anyArgs + `--force)`
 
 // servicePattern is the "service <unit> stop" form of the systemctl rule.
 func servicePattern(units []string) Pattern {
@@ -270,6 +290,10 @@ type guardRun struct {
 	inherit *stdinInfo           // stdin of the remote script being evaluated
 	written map[string]*fileText // files the command line itself writes
 	rawDone bool                 // rawFallback ran
+
+	// linkRisk: a program evaluated so far may make or replace a file
+	// system entry (fsRisk); linkRiskRaw: the line as typed names one.
+	linkRisk, linkRiskRaw, linkRiskScanned bool
 
 	flowMode bool // CheckOptions.Flow: check destructive local commands too
 	cdSeen   bool // the command line changes directory: relative paths are unknown

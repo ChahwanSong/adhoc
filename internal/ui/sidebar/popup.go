@@ -43,7 +43,7 @@ func popupHelp() popupSpec {
 // popupWindow opens the maintenance-window popup of v (v0.11): the hosts,
 // the duration and a code only the popup shows.
 func popupWindow(v rpc.SessionView) popupSpec {
-	return popupSpec{title: " maintenance window ", width: 76, height: 26, steps: [][]string{{"form", "window", v.ID}}}
+	return popupSpec{title: " maintenance window ", width: 76, height: 28, steps: [][]string{{"form", "window", v.ID}}}
 }
 
 func popupRename(v rpc.SessionView) popupSpec {

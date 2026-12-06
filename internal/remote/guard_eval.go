@@ -273,15 +273,27 @@ func dedupe(in []string) []string {
 // command1 evaluates cmd with env; assignments are stored in store.
 func (g *guardRun) command1(cmd *shCmd, upstream []shElem, at *target, env, store *evalEnv, depth int) {
 	words := cmd.words
-	i := 0
+	// Leading reserved words (do, then, else, {, !, ...) come before the
+	// command's own NAME=value prefix: `do X=1 ssh h reboot` runs ssh
+	// with X set, so the assignments after them are prefixes too (run
+	// strips the reserved words themselves).
+	k := 0
+	for k < len(words) {
+		if l, ok := words[k].plain(); ok && shKeywords[l] {
+			k++
+			continue
+		}
+		break
+	}
+	i := k
 	for i < len(words) {
 		if _, _, ok := assignment(words[i]); !ok {
 			break
 		}
 		i++
 	}
-	if i == len(words) { // NAME=value statements set shell variables
-		for _, w := range words {
+	if i == len(words) && (i > k || k == 0) { // NAME=value statements (or only redirections) set shell variables
+		for _, w := range words[k:] {
 			name, value, _ := assignment(w)
 			ew := g.expandWord(value, env, at, depth, false)
 			v := varVal{}
@@ -306,7 +318,7 @@ func (g *guardRun) command1(cmd *shCmd, upstream []shElem, at *target, env, stor
 	}
 	adhocEnv := false
 	var prefix map[string]eword
-	for _, w := range words[:i] { // prefix assignments: still evaluate $(...)
+	for _, w := range words[k:i] { // prefix assignments: still evaluate $(...)
 		name, value, _ := assignment(w)
 		vals := g.expandWord(value, env, at, depth, false)
 		adhocEnv = adhocEnv || adhocEnvVars[name]
@@ -321,6 +333,9 @@ func (g *guardRun) command1(cmd *shCmd, upstream []shElem, at *target, env, stor
 		prefix[name] = v
 	}
 	var av []eword
+	for _, w := range words[:k] {
+		av = append(av, g.expandWord(w, env, at, depth, true)...)
+	}
 	for _, w := range words[i:] {
 		av = append(av, g.expandWord(w, env, at, depth, true)...)
 	}
@@ -609,6 +624,8 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 				// -v ssh)") may be ssh: scan the whole line, or inside a
 				// followed script the whole script and every function it
 				// defined. "$SHELL" fix.sh runs a script: it is followed too.
+				// It may also make a link (fsRisk).
+				g.linkRisk = true
 				g.unnamedProgram(env, depth)
 				if a := av[1:]; len(a) > 0 && !a[0].dynamic && (strings.HasSuffix(a[0].text, ".sh") || strings.HasSuffix(a[0].text, ".bash")) {
 					g.execFile(a[0], viaShell, env, depth)
@@ -638,6 +655,7 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 			g.protectedWrite(name, args, env)
 			g.selfMention(name, args, ci)
 			g.noteCopy(name, args)
+			g.noteLinkRisk(name)
 		}
 		if !w0.quoted {
 			switch name {
@@ -1129,7 +1147,7 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 			case a == "-i" || a == "--ignore-environment" || (a == "-" && i == 0):
 				// Nothing is inherited: tmux reaches the default server,
 				// adhoc the default instance (tmuxServer, adhocSelf).
-				for _, n := range []string{"TMUX", "ADHOC_HOME", "XDG_RUNTIME_DIR"} {
+				for _, n := range []string{"TMUX", "TMUX_TMPDIR", "ADHOC_HOME", "XDG_RUNTIME_DIR"} {
 					unsetFor(ci, n)
 				}
 				i++
@@ -1552,7 +1570,7 @@ func (g *guardRun) unwrapSu(name string, args []eword, ci *cmdInfo, at *target, 
 
 // selfEnvVars are the variables env -u / env -i bookkeeping tracks for
 // the self-protection rules (which tmux server, which adhoc instance).
-var selfEnvVars = map[string]bool{"TMUX": true, "ADHOC_HOME": true, "XDG_RUNTIME_DIR": true}
+var selfEnvVars = map[string]bool{"TMUX": true, "TMUX_TMPDIR": true, "ADHOC_HOME": true, "XDG_RUNTIME_DIR": true}
 
 // unsetFor records that the command ci runs has name removed from its
 // environment (env -u NAME): an empty value, as tmux and adhoc read it.

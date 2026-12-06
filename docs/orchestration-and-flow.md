@@ -693,7 +693,7 @@ claude가 도구를 쓰려 할 때 그냥 실행되는지, 사람에게 묻는�
 
 - 대화형 세션에는 **adhoc 자체의 권한 우회 스위치가 없습니다.** 프로필의 `permission_mode`가 Claude Code의 모드를 그대로
   넘깁니다. v0.11의 **점검 창**은 모드가 아니라, 사람이 연 시간 동안 가드 **자신의** 확인 일부(고른 비-critical 호스트의
-  노드 정비 패턴)를 띄우지 않는 것뿐입니다. Claude Code의 규칙과 모드는 그대로 판단합니다([5.9](#59-점검-창과-권한-모드)). flow는 역할 프로필 `[roles.<역할>]`로 정하고, `adhoc flow new --yolo`는 쓰기 작업자에만 Claude의
+  위험 패턴 확인, 비가역 패턴 제외)를 띄우지 않는 것뿐입니다. Claude Code의 규칙과 모드는 그대로 판단합니다([5.9](#59-점검-창과-권한-모드)). flow는 역할 프로필 `[roles.<역할>]`로 정하고, `adhoc flow new --yolo`는 쓰기 작업자에만 Claude의
   `bypassPermissions`를 거는 단축 옵션입니다.
 - adhoc이 더하는 것은 두 가지입니다. **가드**(위험한 호출에 확인이나 거부를 더할 뿐, 승인은 하지 않음)와 flow의
   **승인 대기열**(거부된 호출을 사람이 나중에 허용).
@@ -1015,20 +1015,33 @@ CLI 메시지는 "직접 한 뒤 resume"이라고 하지만 `adhoc flow resume`�
 
 | 모드 | 창이 덮은 명령 | 창의 상한 |
 |---|---|---|
-| `default`, `acceptEdits`, `plan` | Claude Code 자신의 권한 확인은 뜸(Bash 허용 규칙이 없으면) | `[guard.window] max` (기본·최대 2h) |
-| `bypassPermissions`, `auto`, `dontAsk` | **아무것도 묻지 않고 실행** | 30분 (`no_prompt_max`), 팝업과 칩이 빨강 |
-| 알 수 없음(`permission_mode` 필드 없음, 아직 턴이 없음) | 가장 나쁜 경우로 봄: 아무것도 묻지 않는 것으로 | 30분 |
+| `default`, `acceptEdits`, `plan` | Claude Code 자신의 권한 확인은 뜸(Bash 허용 규칙이 없으면) | `[guard.window] max` (기본·최대 24h) |
+| `bypassPermissions`, `auto`, `dontAsk` | **아무것도 묻지 않고 실행** | 같은 24h (`no_prompt_max`로 줄일 수 있음), 팝업과 칩이 빨강 |
+| 알 수 없음(`permission_mode` 필드 없음, 아직 턴이 없음) | 가장 나쁜 경우로 봄: 아무것도 묻지 않는 것으로 | 같은 24h, 빨강 |
 
+- 덮는 것은 고른 호스트의 **위험 패턴 확인 전부**(노드 정비, 스위치 설정, `[[guard.patterns]]`)이고, 코드에 고정된
+  비가역 패턴(`rm -rf`, `mkfs`, `zpool destroy`, 스위치 `erase`·`write erase`·`request system zeroize`, `reboot -ff` …),
+  critical·고르지 않은·모르는 호스트, 읽을 수 없거나 만든 명령, 자기보호, 보호 파일은 계속 묻습니다.
+  `[guard.window] coverable`로 패턴을 좁히고, `[[guard.patterns]]`의 `never = true`나 `[guard.window] never`로 never 목록에
+  더할 수 있습니다(뺄 수는 없음).
 - 모드는 hook 입력의 `permission_mode`로 압니다. 창을 연 뒤 Shift+Tab으로 모드를 바꿔도 hook마다 그 호출의 모드로
-  판단하므로, 1시간 창을 열고 31분째에 bypass로 바꾸면 그때부터는 덮지 않습니다(30분 상한).
-- **subagent는 덮지 않습니다**(메인 에이전트만). PreToolUse에 `agent_id`가 오면 subagent로 보고, subagent가 하나라도
-  돌고 있으면 메인 에이전트의 호출도 덮지 않습니다(`agent_id` 없이 오는 subagent 호출이 메인 에이전트의 것으로 보이지
-  않도록). `M-a`의 `adhoc:remote-ops` 역할 에이전트도 같습니다.
+  판단합니다. 기본값에서는 모든 모드의 상한이 같아 결과가 달라지지 않고, `no_prompt_max`를 `max`보다 짧게 정했다면
+  (예: 30분) 1시간 창을 열고 31분째에 `bypassPermissions`로 바꾸면 그때부터는 덮지 않습니다.
+- **subagent는 기본으로 덮지 않습니다**(메인 에이전트만). PreToolUse에 `agent_id`가 오면 subagent로 보고, subagent가
+  하나라도 돌고 있으면 메인 에이전트의 호출도 덮지 않습니다(`agent_id` 없이 오는 subagent 호출이 메인 에이전트의 것으로
+  보이지 않도록). `M-a`의 `adhoc:remote-ops` 역할 에이전트도 같습니다. 팝업에서 **"include subagent commands"**를 켜면
+  그 세션의 subagent 명령도 같은 규칙(호스트, 패턴, never 목록)으로 덮고, 창 표시(`⚒23m+`, `adhoc guard window
+  status`)와 기록(`[subagents included]`, `(subagent <종류>)`)에 나타납니다. 위 표의 모드는 메인 세션의 모드입니다.
+  subagent는 에이전트 정의의 `permissionMode`처럼 자기 모드(예: `bypassPermissions`)로 돌 수 있으므로, 체크박스를 켜면
+  팝업이 "Claude가 그 명령 앞에서 묻지 않을 수 있다"고 빨갛게 경고합니다.
 - **확인을 못 띄우는 모드에서는 한 호출에 하나만**: `bypassPermissions`·`auto`·`dontAsk`·알 수 없음에서는 덮인 패턴 옆에
   패턴에 걸리지 않는 다른 원격 명령(`ssh gpu3 'reboot; mv /etc /x'`, `cd /tmp && sudo reboot`)이나 업로드가 같은 tool
   call에 있으면 덮지 않습니다. 그 모드에서는 가드의 확인이 전체 명령을 보여 주는 마지막 장치이기 때문입니다.
-- 모드를 모르거나 확인을 못 띄울 때 연 창은 그 뒤 모드가 `default`가 되어도 30분 상한이 남고, 팝업과 `adhoc guard window
-  status`는 "capped at 30m (opened while Claude's mode was unknown)"로 이유를 보여 줍니다.
+- `no_prompt_max`를 더 짧게 정했다면, 모드를 모르거나 확인을 못 띄울 때 연 창은 그 뒤 모드가 `default`가 되어도 그
+  상한이 남고, 팝업과 `adhoc guard window status`는 "capped at 1h (opened while Claude's mode was unknown)"처럼 이유를
+  보여 줍니다.
+- 창을 열지 않고 끝난 팝업이 한 세션에서 10분 안에 6번(모든 세션 12번)이 되면 daemon이 10분 동안 코드를 내주지 않습니다.
+  이 수는 daemon 메모리에만 있어 daemon을 다시 시작하면 없어집니다.
 - **flow 작업자와 무인 실행(`claude -p`, SDK)은 그대로 거부**합니다. hook은 무인 여부를 먼저 보고 daemon에 묻지 않습니다.
 - 반드시 막을 것은 여전히 `permissions.deny`에 넣으세요. deny는 창과 상관없이 막습니다.
 

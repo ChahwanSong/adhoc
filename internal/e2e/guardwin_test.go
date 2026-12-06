@@ -29,9 +29,11 @@ import (
 // codeRE finds the popup's code on the screen.
 var codeRE = regexp.MustCompile(`\bType (\d) (\d) (\d) (\d) to open`)
 
-// windowHarness is a harness with gpu3, gpu4 (normal) and stor1
-// (critical) in the inventory. The harness runs adhoc inside its outer
-// tmux, so allow_nested is on.
+// windowHarness is a harness with gpu3, gpu4 (normal), stor1 (critical)
+// and the switch sw1 in the inventory (popup rows: gpu3, gpu4, stor1,
+// sw1), and two [[guard.patterns]]: "restart app" and "drop database"
+// (never = true: no window covers it). The harness runs adhoc
+// inside its outer tmux, so allow_nested is on.
 func windowHarness(t *testing.T, extra ...Option) *Harness {
 	t.Helper()
 	hostsTOML := filepath.Join(t.TempDir(), "hosts.toml")
@@ -54,9 +56,19 @@ address = "127.0.0.3"
 port = %d
 group = "storage"
 risk = "critical"
-`, port, port, port), 0o600)
+
+[[host]]
+name = "sw1"
+address = "127.0.0.4"
+port = %d
+group = "switch"
+type = "switch"
+vendor = "arista"
+`, port, port, port, port), 0o600)
 	opts := append([]Option{inventoryEnv(remote.SSHConfigNone, hostsTOML),
-		WithConfig("[guard.window]\nallow_nested = true\n")}, extra...)
+		WithConfig("[guard.window]\nallow_nested = true\n\n" +
+			"[[guard.patterns]]\nname = \"restart app\"\nregexp = '(?i)appctl\\s+restart'\n\n" +
+			"[[guard.patterns]]\nname = \"drop database\"\nregexp = '(?i)drop\\s+database'\nnever = true\n")}, extra...)
 	return New(t, opts...)
 }
 
@@ -107,9 +119,16 @@ func (w *winSession) wantAsk(cmd string) {
 }
 
 // openWindow opens a window from the popup: key opens it, then the hosts
-// at the given list rows are ticked, preset 2 (30m) chosen and the code
-// typed. It waits for the snapshot to show the window.
+// at the given list rows are ticked, the default duration (30m) kept and
+// the code typed. It waits for the snapshot to show the window.
 func (w *winSession) openWindow(key string, rows ...int) rpc.WindowView {
+	w.t.Helper()
+	return w.openWindowWith(key, false, rows...)
+}
+
+// openWindowWith is openWindow, also ticking "include subagent commands"
+// when sub is set (Tab twice: hosts, duration, subagents).
+func (w *winSession) openWindowWith(key string, sub bool, rows ...int) rpc.WindowView {
 	w.t.Helper()
 	h := w.h
 	h.Keys(key)
@@ -124,6 +143,10 @@ func (w *winSession) openWindow(key string, rows ...int) rpc.WindowView {
 			h.Keys("Down")
 		}
 		h.Keys("Space")
+	}
+	if sub {
+		h.Keys("Tab", "Tab", "Space")
+		h.WaitScreen("[x] include subagent commands", 5*time.Second)
 	}
 	// The default duration (30m); digits type the code on any row.
 	h.Keys(m[1], m[2], m[3], m[4])
@@ -189,29 +212,43 @@ func TestWindowSilencesCoveredAsk(t *testing.T) {
 	w := newWinSession(h, t, "winfix")
 	w.wantAsk("ssh gpu3 sudo reboot")
 
-	win := w.openWindow("M-i", 0)
-	if strings.Join(win.Hosts, ",") != "gpu3" || win.NoPrompt || win.Until.Sub(win.OpenedAt) != 30*time.Minute {
+	w.wantAsk("ssh sw1 configure")
+	win := w.openWindow("M-i", 0, 3)
+	if strings.Join(win.Hosts, ",") != "gpu3,sw1" || win.NoPrompt || win.Subagents || win.Until.Sub(win.OpenedAt) != 30*time.Minute {
 		t.Fatalf("window %+v", win)
 	}
-	w.waitEvent("guard-window", "opened: gpu3 for 30m [mode default] by popup pid")
+	w.waitEvent("guard-window", "opened: gpu3,sw1 for 30m [mode default] by popup pid")
 	h.WaitSidebar("the window chip", 5*time.Second, func(s string) bool { return strings.Contains(s, "⚒30m") || strings.Contains(s, "⚒29m") })
 	h.WaitScreen("⚒ maint 1", 5*time.Second)
-	if out := h.MustCLI("ls"); !strings.Contains(out, "window winfix: gpu3 until ") {
+	if out := h.MustCLI("ls"); !strings.Contains(out, "window winfix: gpu3,sw1 until ") {
 		t.Errorf("ls:\n%s", out)
 	}
-	if out := h.MustCLI("guard", "window", "status"); !strings.Contains(out, "window winfix: gpu3 until ") {
+	if out := h.MustCLI("guard", "window", "status"); !strings.Contains(out, "window winfix: gpu3,sw1 until ") {
 		t.Errorf("status:\n%s", out)
 	}
 
-	// Covered: no decision at all, and a guard-skip event.
+	// Covered: no decision at all, and a guard-skip event. Every
+	// dangerous pattern but the never list: node maintenance, a switch
+	// configuration command, the user's own pattern.
 	if d := w.bash("ssh gpu3 sudo reboot"); d.Decision != "" {
 		t.Errorf("covered command: decision %q (%s)", d.Decision, d.Reason)
 	}
 	w.waitEvent("guard-skip", "skipped (maintenance window): gpu3 · reboot")
+	if d := w.bash("ssh sw1 configure"); d.Decision != "" {
+		t.Errorf("switch configure: decision %q (%s)", d.Decision, d.Reason)
+	}
+	w.waitEvent("guard-skip", "skipped (maintenance window): sw1 · configure")
+	if d := w.bash(`ssh gpu3 appctl restart`); d.Decision != "" {
+		t.Errorf("user pattern: decision %q (%s)", d.Decision, d.Reason)
+	}
+	w.waitEvent("guard-skip", "gpu3 · restart app")
+	// A user pattern marked never = true still asks.
+	w.wantAsk(`ssh gpu3 mysql -e drop database scratch`)
 	// Still asks: another host, a never pattern, a critical host, a mixed
 	// command, self-protection, a subagent, the popup verb.
 	w.wantAsk("ssh gpu4 sudo reboot")
 	w.wantAsk("ssh gpu3 'rm -rf /x'")
+	w.wantAsk("ssh sw1 erase startup-config")
 	w.wantAsk("ssh stor1 reboot")
 	w.wantAsk("ssh gpu3 'reboot; mkfs /dev/sdb'")
 	w.wantAsk("tmux send-keys -K M-i")
@@ -254,10 +291,30 @@ func TestWindowSilencesCoveredAsk(t *testing.T) {
 	if out := h.MustCLI("guard", "window", "close"); out != "closed winfix" {
 		t.Errorf("close: %q", out)
 	}
-	h.WaitScreen("maintenance window on winfix ended (closed by user): 1 skipped", 3*time.Second)
-	w.waitEvent("guard-window", "closed by user: 1 skipped")
+	h.WaitScreen("maintenance window on winfix ended (closed by user): 3 skipped", 3*time.Second)
+	w.waitEvent("guard-window", "closed by user: 3 skipped")
 	h.WaitSession(w.id, 5*time.Second, func(v rpc.SessionView) bool { return v.Window == nil })
 	w.wantAsk("ssh gpu3 sudo reboot")
+
+	// The subagent checkbox: a subagent's covered command is skipped too.
+	win = w.openWindowWith("M-i", true, 0)
+	if !win.Subagents {
+		t.Fatalf("window %+v", win)
+	}
+	w.waitEvent("guard-window", "[subagents included] by popup pid")
+	if out := h.MustCLI("guard", "window", "status"); !strings.Contains(out, "subagent commands included") {
+		t.Errorf("status:\n%s", out)
+	}
+	if d := w.line("/fake agentbash a1 ssh gpu3 sudo reboot"); d.Decision != "" || d.AgentID != "a1" {
+		t.Errorf("subagent with the checkbox: %+v", d)
+	}
+	w.waitEvent("guard-skip", "(subagent fake:worker)")
+	if d := w.line("/fake agentbash a1 ssh gpu3 'rm -rf /x'"); d.Decision != "ask" {
+		t.Errorf("subagent never pattern: %+v", d)
+	}
+	if out := h.MustCLI("guard", "window", "close"); out != "closed winfix" {
+		t.Errorf("close: %q", out)
+	}
 }
 
 func TestWindowRefusedAndKeys(t *testing.T) {
@@ -333,7 +390,8 @@ func TestWindowRefusedAndKeys(t *testing.T) {
 	w.n = len(readDecisions(t, w.decLog))
 	w.wantAsk("ssh gpu3 sudo reboot")
 
-	// A session whose Claude cannot prompt: red warning, 15m and 30m only.
+	// A session whose Claude cannot prompt: red warning, the same
+	// durations up to 24h (no 30-minute cap).
 	yolo := h.MustCLI("new", "--name", "yolo", "--cwd", h.Work, "--profile", "yolo")
 	h.WaitSession(yolo, 10*time.Second, func(v rpc.SessionView) bool { return v.State == "idle" })
 	// Before any turn the mode is unknown (treated as unable to prompt).
@@ -347,7 +405,7 @@ func TestWindowRefusedAndKeys(t *testing.T) {
 	h.WaitSession(yolo, 10*time.Second, func(v rpc.SessionView) bool { return v.State != "working" })
 	h.Keys("M-i")
 	s := h.WaitScreen("to open:", 10*time.Second)
-	if !strings.Contains(s, "Claude cannot prompt:") || strings.Contains(s, " 1h ") || !strings.Contains(s, "max 30m") {
+	if !strings.Contains(s, "Claude cannot prompt:") || !strings.Contains(s, "24h") || strings.Contains(s, "max 30m") {
 		t.Errorf("no-prompt popup:\n%s", s)
 	}
 	h.Keys("Escape")

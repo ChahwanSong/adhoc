@@ -1071,8 +1071,11 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   pane에 보내는 글자는 모든 벤더의 위험 패턴과 비교합니다. `tmux new-window`·`split-window`·`run-shell`·`display-popup`
   등의 셸 명령 인자도 검사합니다.
 - 위험 패턴 — 리눅스: `rm -rf`, `mkfs`, `dd of=/dev/…`, `wipefs`, `reboot`, `shutdown`, `systemctl stop|restart <중요
-  서비스>`(sshd, docker, kubelet, ceph, lustre…), `iptables -F`, `zpool destroy`, `ceph osd out|purge` 등. 스위치: `configure`,
-  `write`, `copy running-config startup-config`, `reload`, `erase`, `commit`, `request system reboot`, `nv config apply` 등.
+  서비스>`(sshd, docker, kubelet, ceph, lustre…), `iptables -F`, `zpool destroy`, `ceph osd out|purge`, `reboot -ff`,
+  `ceph-volume lvm zap`, `sg_format --format`, `hdparm --security-erase`, `cryptsetup luksErase`, `zpool labelclear`,
+  `rbd rm`, `rados purge`, `xfs_repair -L` 등. 스위치: `configure`, `write`, `write erase`, `copy running-config
+  startup-config`, `reload`, `erase`, `format flash:`, `commit`, `request system reboot`, `request system zeroize`,
+  `nv config apply` 등.
 - `risk = "critical"` 호스트: 읽기 전용으로 알려진 명령(`show …`, `ceph -s`, `zpool status`, `nvidia-smi` 조회 등)이
   아니면 모두 확인합니다. 같은 주소를 가리키는 다른 별칭이나 IP로 접속해도 critical로 봅니다.
 - 결과: 대화형 세션에서는 Claude Code가 **확인을 묻고**(호스트와 패턴을 사유로 표시), 아무도 답할 수 없는 실행
@@ -1110,7 +1113,15 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
 - **가드 자기보호 (v0.11)**: claude는 adhoc과 같은 사용자로 돌기 때문에, Bash 한 번으로 adhoc 자신을 움직일 수
   있었습니다. 이제 다음은 대화형 세션에서 확인을 묻고 flow 작업에서는 거부합니다(무엇으로도 풀리지 않음).
   - **adhoc의 tmux 서버 제어**: adhoc pane 안에서는 물려받은 `$TMUX`가 adhoc의 서버이고, `-L adhoc`, 같은 소켓의 `-S`,
-    명령 줄이 정한 `TMUX=…`도 같은 서버로 봅니다(알 수 없는 값도). 그 서버에 대한 `send-keys -K`(클라이언트가 누른 것처럼
+    명령 줄이 정한 `TMUX=…`도 같은 서버로 봅니다(알 수 없는 값도). tmux는 `-L` 이름을 소켓 폴더에 그대로 붙이므로
+    `/`가 들어간 이름(`-L ./adhoc`, `-L ../tmux-1000/adhoc`)과 `.`·`..`은 adhoc 서버로 보고, 다른 이름도 소켓 폴더에서
+    심볼릭 링크를 따라가 adhoc 소켓이면 같은 서버로 봅니다(`TMUX=`가 비었거나 `,`로 시작하면 `default` 이름으로 같은
+    검사). `-S`와 `TMUX=` 경로는 `~`를 풀고 존재하는 부분의 심볼릭 링크를 풀며(`링크/../adhoc`도 커널처럼 해석) 아직 없는
+    부분에 `..`이 있으면 adhoc 서버로 봅니다. 같은 명령 줄에 링크를 만들 수 있는 프로그램(`ln`, `cp`, `mv`, `install`,
+    `link`, `mkfifo`, `rsync`, `tar` …, `python3 -c` 같은 코드 실행기, 이름을 알 수 없는 프로그램)이 있으면 `-L`·`-S`·
+    `TMUX=`로 가리킨 서버를 모두 adhoc 서버로 봅니다(뒤쪽에 있어도: 백그라운드 작업이 먼저 링크를 만들 수 있음). 링크를
+    만드는 명령이 adhoc tmux 소켓이나 그 폴더를 가리키거나 그 폴더에 항목을 만들면(`ln -s adhoc /tmp/tmux-1000/w`처럼
+    상대 대상은 링크 폴더 기준으로 해석) 그 명령 자체도 확인을 묻습니다. 그 서버에 대한 `send-keys -K`(클라이언트가 누른 것처럼
     adhoc 단축키가 동작), 자기 pane(`-t` 없음)·pane id(`%3`)·창 번호·`{last}` 같은 특수 대상·adhoc의 창(`main`,
     `grid`, `s-…`, `flow-…`, 접두사 `ma`도)에 글자를 보내는 `send-keys`/`paste-buffer`, `run-shell`·`if-shell`·
     `display-popup`·`display-menu`·`command-prompt`, `bind-key`·`unbind-key`·`source-file`, 모든 `set-option`·
@@ -1198,62 +1209,87 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
 
 ### 점검 창 (maintenance window)
 
-노드 정비(재부팅, 서비스 재시작, GPU 리셋…)를 claude에게 맡기면 같은 호스트의 같은 확인이 계속 뜹니다. **점검 창**은
-사람이 한 세션에 대해 시간을 정해 여는 창입니다. 열려 있는 동안 가드는 **고른 비-critical 호스트**에서 **노드 정비
-패턴만** 있는 확인을 띄우지 않고 조용히 넘깁니다(v0.11, 사이드바 `⚒`).
+노드 정비(재부팅, 서비스 재시작, GPU 리셋…)나 스위치 설정을 claude에게 맡기면 같은 호스트의 같은 확인이 계속 뜹니다.
+**점검 창**은 사람이 한 세션에 대해 시간을 정해 여는 창입니다. 열려 있는 동안 가드는 **고른 비-critical 호스트**에서
+**위험 패턴 때문에 묻는 확인**을 띄우지 않고 조용히 넘깁니다. 코드에 고정된 **비가역 패턴**은 예외로 계속 묻습니다(v0.11,
+사이드바 `⚒`).
 
 - **열기**: `M-i`(`M-ㅑ`), 사이드바 Sessions 탭의 `m`(`ㅡ`), 팔레트 "Maintenance window…"(`점검`·`maint`로 찾음).
   모두 팝업을 열 뿐이고, 팝업이 보여 주는 **4자리 코드**를 입력해야 열립니다. 코드는 팝업 프로세스 안에서만 만들어지고
   (`crypto/rand`) 명령 인자·환경·파일·RPC 어디에도 없으며, 세 번 틀리면 아무것도 열지 않고 그렇게 알린 뒤 아무 키로
-  닫힙니다. 숫자라서 한글 입력 상태와 상관없고, 어느 줄에 커서가 있든 숫자는 코드로 들어갑니다.
+  닫힙니다. 숫자라서 한글 입력 상태와 상관없고, 직접 입력하는 기간 칸을 빼면 어느 줄에 커서가 있든 숫자는 코드로
+  들어갑니다. 창을 열지 않고 끝난 팝업(틀린 코드, 취소 모두)이 한 세션에서 10분 안에 6번이 되면(모든 세션을 합쳐
+  12번) daemon이 그다음 팝업부터 10분 동안 코드를 내주지 않습니다. 이 수는 daemon이 코드를 내준 횟수로 직접 세고 창을
+  열면 0으로 돌아가며(모든 세션 합계에서는 그 창에 쓴 코드 하나만 빠짐), 팝업이 보내는 값으로는 풀 수 없습니다. 열린
+  창을 보여 주거나 닫기만 하는 팝업은 세지 않고, 제한 중에도 열린 창은 팝업의 "Close now"로 닫을 수 있습니다. 이 수와
+  제한은 daemon 메모리에만 있어 daemon을 다시 시작하면 없어집니다(claude가 `adhoc restart-daemon`을 실행하려 하면 가드
+  자기보호가 확인을 묻습니다).
 - **팝업**: 세션 이름·id·폴더, Claude 권한 모드, 호스트 목록(`Space`로 체크, `/` 필터; critical 호스트와 critical
-  호스트와 같은 주소를 쓰는 별칭은 `[-]`로 선택 불가; 목록이 넘치면 위·아래에 남은 수 표시), 기간 `15m`/`30m`/`1h`/`2h`
-  (기간 줄에서 `←`/`→`, 기본 30분), 덮는 패턴과 계속 묻는 것. `Tab`으로 호스트 → 기간 → 코드로 옮깁니다. 이미 열린
-  창이면 "Close now"가 기본이라 `Enter` 한 번에 닫히고, `c`로 바꾸거나 다시 시작합니다(새 코드 필요). 내가 열지 않은
-  팝업이면 `Esc`. 열기를 거부하면(아래 검사) 팝업 안에 이유를 보여 주고 아무 키로 닫힙니다.
-- **덮는 것 (기본)**: `reboot`, `shutdown`, `poweroff`, `halt`, `init 0/6`, `fast-reboot|warm-reboot`,
-  `systemctl stop|restart <중요 서비스>`, `service <중요 서비스> stop|restart`, `nvidia-smi --gpu-reset`,
-  `ipmitool power off|cycle|reset`, `interface down`. 한 명령의 **모든** 발견이 이 패턴이고, 대상이 인벤토리에 있는
-  고른 호스트일 때만 넘깁니다. 중요 서비스의 `systemctl disable|mask|kill`(다음 재부팅 뒤 노드에 접속할 수 없게 될 수
-  있음)은 덮지 않습니다.
-- **계속 묻는 것**: critical 호스트와 인벤토리에 없는 호스트(`ssh "$h"`처럼 정해지지 않은 대상 포함), 다른 모든 패턴,
+  호스트와 같은 주소를 쓰는 별칭은 `[-]`로 선택 불가; 목록이 넘치면 위·아래에 남은 수 표시), 기간 `30m`/`1h`/`2h`/
+  `4h`/`8h`/`24h`와 `custom…`(기간 줄에서 `←`/`→`, 기본 30분; `custom…`에서 `Enter`를 누르고 `90m`·`3h`·`1h30m`이나
+  분 수 `90`을 입력, 1분~24시간, 분 단위), **"include subagent commands"(서브에이전트 명령도 포함)** 체크박스(기본
+  꺼짐, `Space`; 켜면 "subagent는 자기 권한 모드(예: `bypassPermissions`)로 돌 수 있어 모드 줄과 상관없이 Claude가 묻지
+  않을 수 있다"는 빨간 경고가 함께 뜸), 덮는 것과 계속 묻는 것. `Tab`으로 호스트 → 기간 → 서브에이전트 → 코드로 옮깁니다. 이미 열린 창이면
+  "Close now"가 기본이라 `Enter` 한 번에 닫히고, `c`로 바꾸거나 다시 시작합니다(새 코드 필요). 내가 열지 않은 팝업이면
+  `Esc`. 열기를 거부하면(아래 검사) 팝업 안에 이유를 보여 주고 아무 키로 닫힙니다.
+- **덮는 것**: 고른 호스트에서 가드가 위험 패턴 때문에 묻는 **모든** 확인입니다. 노드 정비(`reboot`, `shutdown`,
+  `poweroff`, `halt`, `init 0/6`, `systemctl stop|restart <중요 서비스>`, `service <중요 서비스> stop|restart`,
+  `nvidia-smi --gpu-reset`, `ipmitool power off|cycle|reset`, `interface down` …), 스위치 설정(`configure`,
+  `commit`, `write`, `copy run start`, `reload`, `request system reboot`, `vtysh conf|clear|write`, `config save|reload`,
+  `nv config apply`, `net commit` …), `[[guard.patterns]]`로 더한 패턴과 `[remote.vendors]`의 벤더 패턴이 모두
+  들어갑니다. 한 명령의 **모든** 발견이 이런 위험 패턴이고 대상이 인벤토리에 있는 고른 호스트일 때만 넘깁니다.
+  `[guard.window] coverable`에 패턴 이름을 적으면 그 패턴만 덮도록 좁힐 수 있고, 내가 더한 비가역 패턴은
+  `[[guard.patterns]]`의 `never = true`나 `[guard.window] never = ["패턴 이름", …]`로 never 목록에 더합니다(설정은 never
+  목록에 더하기만 하고 내장 항목은 뺄 수 없음).
+- **계속 묻는 것**: critical 호스트와 인벤토리에 없는 호스트(`ssh "$h"`처럼 정해지지 않은 대상 포함), 고르지 않은 호스트,
   코드에 고정된 **비가역 패턴**(`rm -rf`, `mkfs`, `dd of=/dev/`, `wipefs`, `parted`, `fdisk`, `zpool`/`zfs destroy`,
-  `ceph osd out|purge|destroy`, `ceph osd pool delete`, `nvme format`, `shred`, `blkdiscard`, 스위치 `erase`·`delete`·
-  `boot system` 등; 설정으로도 덮을 수 없음), base64 등으로 만든 명령, 로컬 스크립트·tmux `send-keys`를 거친 명령,
-  읽을 수 없는 명령, 보호 파일, 가드 자기보호 규칙, **도구가 자기 설정으로 호스트를 정하는 명령**(`ssh -F`/`-o Include`,
-  `ansible`·`ansible-playbook`의 모든 대상, `pdsh -g`·`clush -g`·`@그룹`; 그 설정이 다른 호스트나 더 많은 호스트를 가리킬
-  수 있음 — 호스트 이름을 직접 쓰면 덮임), 그리고 **subagent의 명령**(메인 에이전트만 덮음; subagent가 하나라도 돌고
-  있으면 메인 에이전트의 호출도 덮지 않음). Claude가 확인을 못 띄우는 모드에서는 **같은 tool call에 패턴에 걸리지 않는
-  다른 원격 명령이 섞인 경우**(`ssh gpu3 'reboot; mv /etc /x'`, `cd /tmp && sudo reboot`, 업로드)도 덮지 않습니다 —
-  그 모드에서는 아무도 전체 명령을 보여 주지 않기 때문입니다. 스위치 설정 패턴(`configure`, `commit`, `write`,
-  `reload` …)은 `[guard.window] extra`로 직접 켜야 합니다.
+  `ceph osd out|purge|destroy`, `ceph osd pool delete`, `nvme format`, `shred`, `blkdiscard`, 중요 서비스의
+  `systemctl disable|mask|kill`(다음 재부팅 뒤 노드에 접속할 수 없게 될 수 있음), 디스크 동기화 없이 끄는
+  `reboot|halt|poweroff -ff`·`systemctl reboot --force --force`, `ceph-volume lvm zap`, `sg_format --format`,
+  `hdparm --security-erase`, `cryptsetup luksErase|erase`, `zpool labelclear`, `rbd rm|remove`, `rados purge`,
+  `xfs_repair -L`, 스위치 `erase`·`write erase`(`wr er`)·`delete`·`format flash:`·`boot system`·Junos
+  `request system zeroize` 등; 설정으로도 덮을 수 없음, 설정의 `never`로 더할 수만 있음), base64 등으로 만든 명령, 로컬 스크립트·tmux `send-keys`를 거친 명령, 읽을 수 없거나
+  가드가 끝까지 검사하지 못한(너무 복잡한) 명령, critical 호스트의 쓰기 규칙, 보호 파일, 가드 자기보호 규칙, **도구가
+  자기 설정으로 호스트를 정하는 명령**(`ssh -F`/`-o Include`, `ansible`·`ansible-playbook`의 모든 대상, `pdsh -g`·
+  `clush -g`·`@그룹`; 그 설정이 다른 호스트나 더 많은 호스트를 가리킬 수 있음 — 호스트 이름을 직접 쓰면 덮임), 그리고
+  체크박스를 켜지 않았다면 **subagent의 명령**(메인 에이전트만 덮음; subagent가 하나라도 돌고 있으면 메인 에이전트의
+  호출도 덮지 않음 — `agent_id` 없이 오는 subagent 호출이 메인 에이전트의 것으로 보이지 않도록). 체크박스를 켜면
+  그 세션의 subagent 명령도 같은 규칙으로 덮습니다. Claude가 확인을 못 띄우는 모드에서는 **같은 tool call에 패턴에
+  걸리지 않는 다른 원격 명령이 섞인 경우**(`ssh gpu3 'reboot; mv /etc /x'`, `cd /tmp && sudo reboot`, 업로드)도 덮지
+  않습니다 — 그 모드에서는 아무도 전체 명령을 보여 주지 않기 때문입니다.
 - **가드는 `allow`를 출력하지 않습니다.** 덮인 확인은 출력이 없어질 뿐이라 Claude Code 자신의 규칙과 모드가 그대로
   판단합니다:
 
   | Claude 권한 모드 | 창이 덮은 명령 |
   |---|---|
   | `default`, `acceptEdits`, `plan` | Claude Code 자신의 권한 확인은 그대로 뜸 (가드의 확인만 빠짐) |
-  | `bypassPermissions`, `auto`, `dontAsk`, 모드를 알 수 없음 | **아무것도 묻지 않음**. 팝업과 칩이 빨갛게 경고하고, 창은 최대 **30분** (`1h`/`2h`는 보이지 않음) |
+  | `bypassPermissions`, `auto`, `dontAsk`, 모드를 알 수 없음 | **아무것도 묻지 않음**. 팝업의 모드 줄과 사이드바 칩이 **빨갛게 경고**합니다. 기간 상한은 다른 모드와 같은 24시간 (`no_prompt_max`로 줄일 수 있음) |
 
   모드는 hook 입력의 `permission_mode`로 압니다. PreToolUse에 필드가 없으면 그 세션의 다른 hook이 마지막으로 알린
   모드를 쓰고, 그것도 없으면(세션이 아직 한 턴도 돌지 않음) "unknown — treated as unable to prompt"로 가장 엄격하게
-  봅니다. 모드를 모르거나 확인을 못 띄우는 모드에서 연 창은 나중에 `default`가 되어도 30분 상한이 그대로이고, 팝업과
-  `adhoc guard window status`가 "capped at 30m (opened while Claude's mode was unknown)"처럼 그 이유를 보여 줍니다.
-- **표시**: 사이드바 세션 행의 `⚒23m` 칩(1분 미만은 `⚒<1m`; 2분 미만이거나 Claude가 확인을 못 띄우면 빨강), 헤더의 `⚒1`, pane 테두리의
-  ` · ⚒ 23m`(호스트 이름은 넣지 않음), tmux 상태줄 `⚒ maint 1`, Hosts 탭의 덮인 호스트 행 `⚒23m`과 상세 패널의
-  세션 이름(그 호스트를 덮는 창마다 한 줄), `adhoc ls`의 `window <세션>: gpu3 until 15:04 (23m left)` 줄. 열 때·끝날 때·거부할 때 상태줄에 알리고,
-  끝나기 2분 전에 알림을 보냅니다.
+  봅니다. `no_prompt_max`를 `max`보다 짧게 정했다면, 모드를 모르거나 확인을 못 띄우는 모드에서 연 창은 나중에
+  `default`가 되어도 그 상한이 남고, 팝업과 `adhoc guard window status`가 "capped at 1h (opened while Claude's mode was
+  unknown)"처럼 그 이유를 보여 줍니다.
+- **표시**: 사이드바 세션 행의 `⚒23m`·`⚒5h12m` 칩(1분 미만은 `⚒<1m`; 서브에이전트 명령도 덮으면 끝에 `+`; 2분 미만이거나
+  Claude가 확인을 못 띄우면 빨강), 헤더의 `⚒1`, pane 테두리의 ` · ⚒ 23m`(호스트 이름은 넣지 않음), tmux 상태줄
+  `⚒ maint 1`, Hosts 탭의 덮인 호스트 행 `⚒23m`과 상세 패널의 세션 이름(그 호스트를 덮는 창마다 한 줄, 서브에이전트도
+  덮으면 `+subagents`), `adhoc ls`와 `adhoc guard window status`의 `window <세션>: gpu3 until 15:04 (23m left)` 줄
+  (서브에이전트도 덮으면 `, subagent commands included`). 열 때·끝날 때·거부할 때 상태줄에 알리고, 끝나기 2분 전에
+  알림을 보냅니다.
 - **닫히는 때**: 기간이 끝남(monotonic과 wall clock 중 먼저; WSL 절전 대비), 사용자가 닫음(팝업 `Enter`, 팔레트
   "Close maintenance window", `adhoc guard window close [<세션>|--all]`), claude 재시작(새 프로세스), `/clear`,
-  Claude 안의 `/resume`(다른 대화), relaunch·`M-r`·resume, suspend, 종료(kill), claude가 끝남, 45분 동안 그 세션의
-  tool call이나 프롬프트가 없음(`idle_close`), `adhoc quit`, daemon 재시작·업데이트, `[guard.window] enable = false`
-  (daemon이 config.toml을 5초마다, 그리고 팝업을 열 때 다시 읽음; 읽을 수 없는 파일은 이전 설정을 유지). compact로는 닫히지 않습니다. 창은 daemon
-  메모리에만 있어(DB·파일·tmux option에 저장하지 않음) 재부팅이나 crash 뒤에는 남지 않고, 자동 연장도 없습니다.
+  Claude 안의 `/resume`(다른 대화), relaunch·`M-r`·resume, suspend, 종료(kill), claude가 끝남, `adhoc quit`,
+  daemon 재시작·업데이트, 재부팅, `[guard.window] enable = false`(daemon이 config.toml을 5초마다, 그리고 팝업을 열 때 다시
+  읽음; 읽을 수 없는 파일은 이전 설정을 유지). `idle_close`를 정했다면 그 시간 동안 그 세션의 tool call이나 프롬프트가
+  없을 때도 닫힙니다(기본은 꺼짐: 창이 24시간까지 길 수 있고 긴 정비에는 조용한 구간이 있음). compact로는 닫히지 않습니다.
+  창은 daemon 메모리에만 있어(DB·파일·tmux option에 저장하지 않음) 재부팅이나 crash 뒤에는 남지 않고, 자동 연장도
+  없습니다.
 - **기록**: 사이드바 `l`과 `adhoc events`에 `guard-window`(`opened: gpu3 for 30m [mode default] by popup pid …`,
-  `closed by user: 3 skipped`, `expired: …`, `ended (new conversation): …`), `guard-skip`(`skipped (maintenance window):
-  gpu3 · reboot · ssh gpu3 sudo reboot`; "승인"이 아니라 "건너뜀"; 묻기 기록과 달리 분당 제한 없이 창마다 500개까지
-  모두 남기고, 넘친 수는 닫힘 기록에 `(N not recorded as events)`로 붙음), `guard-window-refused`(거부된 열기 시도,
-  상태줄과 알림으로도 표시)가 남습니다.
+  서브에이전트도 덮으면 `[subagents included]`, `closed by user: 3 skipped`, `expired: …`, `ended (new conversation): …`),
+  `guard-skip`(`skipped (maintenance window): gpu3 · reboot · ssh gpu3 sudo reboot`, subagent의 호출이면 끝에
+  `(subagent <종류>)`; "승인"이 아니라 "건너뜀"; 묻기 기록과 달리 분당 제한 없이 창마다 500개까지 모두 남기고, 넘친 수는
+  닫힘 기록에 `(N not recorded as events)`로 붙음), `guard-window-refused`(거부된 열기 시도와 시도 횟수 제한, 상태줄과
+  알림으로도 표시)가 남습니다.
 - **flow 작업과 무인 실행은 그대로 거부**합니다(창을 보지도 않음, daemon에 접속하지 않음).
 - **claude는 창을 열 수 없습니다(안전망 수준)**: 창을 여는 CLI 동사나 공개 RPC는 없고(`adhoc guard window`는
   `status`와 `close`뿐), 여는 RPC는 연결한 프로세스를 검사합니다 — adhoc 실행 파일이고, adhoc의 tmux 서버가 띄웠고
@@ -1261,11 +1297,13 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   (팝업의 pty)에 stdin·stdout·stderr가 모두 있어야 하며, 팝업이 받은 1회용 nonce도 필요합니다. adhoc 서버에 붙은
   클라이언트 중 하나라도 세션 claude의 자손이거나 세션 환경 변수를 가지면(claude가 직접 붙인 클라이언트는 키를 누르고
   팝업 코드를 읽을 수 있음) 열지 않습니다. adhoc 클라이언트가 다른 tmux·screen 안에서 돌면(그 화면은 claude가 다른
-  서버에서 읽을 수 있음) `allow_nested = true` 없이는 열지 않습니다. claude가 `adhoc form window`·`tmux send-keys -K
-  M-i`·`send-keys -X copy-pipe`·`attach`·`display-popup`·`ctl.sock` 접속을 시도하면 가드 자기보호가 창이 열려 있어도
-  확인을 묻습니다. 같은 사용자로 도는 프로세스의 자가 활성화를 증명적으로 막을 수는 없으며, 기준은
-  "난독화하지 않은 tool call 한 번으로는 사람의 확인 없이 창을 열거나 넓힐 수 없다"입니다. 가드는 안전망이지 권한
-  경계가 아닙니다.
+  서버에서 읽을 수 있음) `allow_nested = true` 없이는 열지 않습니다. 코드를 맞히려는 반복은 위의 시도 횟수 제한에
+  걸립니다. claude가 `adhoc form window`·`tmux send-keys -K M-i`·`send-keys -X copy-pipe`·`attach`·`display-popup`·
+  `ctl.sock` 접속을 시도하면 가드 자기보호가 창이 열려 있어도 확인을 묻습니다(`tmux -L ./adhoc`처럼 경로를 담은
+  `-L` 이름, 이미 있는 심볼릭 링크·`..`·`~`로 adhoc 소켓에 닿는 `-S`·`TMUX=` 경로, 같은 명령 줄에서 링크를 만들 수 있는
+  경우의 다른 서버 이름도 adhoc 서버로 봅니다. 위 "가드 자기보호" 참고). 같은 사용자로 도는 프로세스의
+  자가 활성화를 증명적으로 막을 수는 없으며, 기준은 "난독화하지 않은 tool call 한 번으로는 사람의 확인 없이 창을 열거나
+  넓힐 수 없다"입니다. 가드는 안전망이지 권한 경계가 아닙니다.
 - 설정은 [`[guard.window]`](#guard), 권한 모드와의 관계는 [권한 정리 5.9](docs/orchestration-and-flow.md#59-점검-창과-권한-모드)에
   있습니다.
 
@@ -1700,25 +1738,24 @@ critical_services = []                    # "systemctl stop <중요 서비스>"�
 name = "drop database"
 regexp = '(?i)drop\s+database'
 target = "linux"                          # all(기본) | linux | switch | 벤더 이름
+never = true                              # 점검 창으로도 덮지 않음 (비가역 명령; 기본 false = 창이 덮을 수 있음)
 
 [guard.window]                            # 점검 창 (v0.11)
 enable = true                             # false: 팝업이 거부하고, hook은 daemon에 묻지 않고, 열린 창은 5초 안에 닫힘 (daemon이 파일을 다시 읽음)
 default = "30m"                           # 팝업에서 미리 고른 기간 (상한 안으로 줄임)
-max = "2h"                                # 상한 (2h를 넘으면 2h로, 경고; 15m보다 짧으면 그 값 하나만 고를 수 있음, 1m 미만은 경고)
-no_prompt_max = "30m"                     # Claude가 확인을 못 띄우는 모드의 상한 (30m를 넘으면 30m로, 경고)
-idle_close = "45m"                        # 이 동안 그 세션의 tool call이나 프롬프트가 없으면 닫음, "0" = 끔
-coverable = ["reboot", "shutdown", "poweroff", "halt", "init 0/6", "fast-reboot|warm-reboot",
-             "systemctl stop|restart <critical>", "service <critical> stop|restart",
-             "nvidia-smi --gpu-reset", "ipmitool power off|cycle|reset", "interface down"]   # 기본 목록에서 빼기만 가능
-extra = []                                # 직접 켤 패턴: 스위치 설정("configure", "commit", "write", "copy run start",
-                                          # "reload", "request system reboot", "vtysh conf|clear|write",
-                                          # "config save|reload", "nv config apply", "net commit")이나 [[guard.patterns]] 이름
+max = "24h"                               # 상한 (24h를 넘으면 24h로, 경고; 30m보다 짧으면 그 값과 직접 입력만 고를 수 있음, 1m 미만은 경고)
+no_prompt_max = "24h"                     # Claude가 확인을 못 띄우는 모드의 상한 (기본은 max와 같은 24h, 더 짧게만 정할 수 있음)
+idle_close = "0"                          # 이 동안 그 세션의 tool call이나 프롬프트가 없으면 닫음, "0" = 끔 (기본)
+# coverable = ["reboot", "configure"]     # 정하면 이 위험 패턴만 덮음 (기본: 정하지 않음 = never 목록을 뺀 모든 위험 패턴)
+never = []                                # 어떤 창도 덮지 않을 패턴 이름을 더함 (내장 never 목록에 더하기만, 예: 벤더 패턴 이름)
 allow_nested = false                      # adhoc 클라이언트가 다른 tmux/screen 안에 있어도 열기 허용 (세션 claude가 띄운 클라이언트는 항상 거부)
                                           # enable·allow_nested는 5초 안에 반영, 나머지는 다음 `adhoc` 실행(설정 재로드)이나 daemon 재시작 때
 ```
 
-`coverable`은 기본 목록 밖의 이름을 받지 않고, `extra`와 `coverable` 모두 비가역 패턴(`rm -rf` 등)은 경고와 함께
-무시합니다. `config.toml`은 가드가 보호하는 파일이라 claude가 고치려 하면 확인을 묻습니다.
+`coverable`을 정하지 않으면 never 목록을 뺀 모든 위험 패턴을 덮고, 정하면 적은 이름(가드 사유에 보이는 패턴 이름)만
+덮습니다. 틀린 이름은 아무것도 덮지 않을 뿐이고, 비가역 패턴(`rm -rf` 등)은 적어도 경고와 함께 무시합니다. 이전
+v0.11 빌드의 `extra`는 `coverable`과 함께 쓸 때만 이름을 더하고, 혼자 쓰면 필요 없다는 경고와 함께 무시합니다.
+`config.toml`은 가드가 보호하는 파일이라 claude가 고치려 하면 확인을 묻습니다.
 
 `read_only`에 다른 명령을 실행하는 명령(`sudo`, `bash`, `env`, `timeout` 등)으로 시작하는 접두어는 무시합니다.
 
@@ -2019,15 +2056,19 @@ max_subagents, extra_args), `[orchestration]`, `[flow]`, `[roles.<role>]`, `[git
 `[notify]`, `[env] passthrough`, `[reports]`, `[limits]` (incl. `suspend_idle_after`), `[remote]`, `[guard]` (incl.
 `[guard.window]`); every key with its default is in the Korean [configuration reference](#설정-레퍼런스).
 
-Maintenance window (v0.11, `⚒`): `M-i` (or the sidebar's `m`, or the palette) opens a popup for the shown session; a human
-ticks non-critical inventory hosts, picks 15m/30m/1h/2h and types the 4-digit code only the popup shows. While it is open
-the guard stays silent on asks whose every finding is a node-maintenance pattern (reboot, shutdown, systemctl
-restart/stop of critical units, nvidia-smi --gpu-reset, ipmitool power, interface down…) on those hosts, from that
-session's main agent. It never prints "allow", so Claude Code's own mode still decides; in bypassPermissions/auto/dontAsk
-(or an unknown mode) nothing else asks, so the popup and chip turn red and the window is capped at 30 minutes. Critical
-hosts, irreversible patterns (rm -rf, mkfs, dd, zpool destroy…), subagents and flows are never covered; switch config
-patterns need `[guard.window] extra`. The window lives only in daemon memory and ends on expiry, close
-(`adhoc guard window close`), a new claude, `/clear`, relaunch, suspend, kill, idle 45m or a daemon restart. Session panes get an allowlisted environment (`CLAUDECODE`, `CLAUDE_CODE_*`
+Maintenance window (v0.11, `⚒`; an irreversible `[[guard.patterns]]` entry should set `never = true`, and
+`[guard.window] never` adds more names to the never list): `M-i` (or the sidebar's `m`, or the palette) opens a popup for the shown session; a human
+ticks non-critical inventory hosts, picks 30m/1h/2h/4h/8h/24h or types a custom duration (1m to 24h), optionally ticks
+"include subagent commands" (off by default) and types the 4-digit code only the popup shows. While it is open the
+guard stays silent on asks whose every finding is a dangerous pattern (node maintenance, switch configuration, your own
+`[[guard.patterns]]`) on those hosts, from that session's main agent (and its subagents when ticked); `[guard.window]
+coverable` can narrow the patterns. It never prints "allow", so Claude Code's own mode still decides; in
+bypassPermissions/auto/dontAsk (or an unknown mode) nothing else asks, so the popup and chip turn red (the same 24h cap
+applies unless `no_prompt_max` is lower). Critical, unticked and unknown hosts, the hard-coded irreversible patterns
+(rm -rf, mkfs, dd, zpool destroy, switch erase…), unreadable or decoded commands, self-protection, protected files and
+flows are never covered. After six popups without an open in ten minutes the daemon refuses new codes for ten minutes.
+The window lives only in daemon memory and ends on expiry, close (`adhoc guard window close`), a new claude, `/clear`,
+relaunch, suspend, kill, quit or a daemon restart (idle close is off unless `idle_close` is set). Session panes get an allowlisted environment (`CLAUDECODE`, `CLAUDE_CODE_*`
 and `TMUX` are stripped). adhoc never writes Claude's settings (`~/.claude`, `~/.claude.json`), never types slash
 commands into claude, and never touches the default tmux server.
 

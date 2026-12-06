@@ -13,6 +13,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/ChahwanSong/adhoc/internal/guardwin"
 	"github.com/ChahwanSong/adhoc/internal/rpc"
 	"github.com/ChahwanSong/adhoc/internal/status"
 	"github.com/ChahwanSong/adhoc/internal/tmux"
@@ -103,7 +104,7 @@ func windowLeft(w *rpc.WindowView) string {
 	if left < time.Minute {
 		return fmt.Sprintf("%ds left", int((left+time.Second-1)/time.Second))
 	}
-	return fmt.Sprintf("%dm left", int((left+time.Minute-1)/time.Minute))
+	return guardwin.LeftText(left) + " left"
 }
 
 // DefaultEnv wires the palette to the daemon at sock and the popup forms.
@@ -261,6 +262,9 @@ func Items(s rpc.Snapshot, env Env) []Item {
 			title, sub := "Maintenance window…", name+sep+"hosts, duration, code"
 			if w := v.Window; w != nil {
 				title = "Maintenance window: " + cleanLine(strings.Join(w.Hosts, ",")) + sep + windowLeft(w)
+				if w.Subagents {
+					title += sep + "subagents too"
+				}
 				sub = name + sep + "close it, or change it with a new code"
 			}
 			id := v.ID
