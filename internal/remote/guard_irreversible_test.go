@@ -51,6 +51,23 @@ func TestIrreversiblePatterns(t *testing.T) {
 		`ssh gpu1 rbd remove pool/img`:                                    "rbd rm|remove",
 		`ssh gpu1 rados -p pool purge pool --yes-i-really-really-mean-it`: "rados purge",
 		`ssh gpu1 xfs_repair -L /dev/sdb`:                                 "xfs_repair -L",
+		// v0.11.1 (automated review): the device resolves "wr e" to write
+		// erase; copy /erase wipes the destination; force flags in any
+		// position or spelling.
+		`ssh sw3 'wr e'`:    "write erase",
+		`ssh sw3 'write e'`: "write erase",
+		`ssh sw1 'wri era'`: "write erase",
+		`ssh sw3 'copy /erase tftp://10.0.0.1/ios.bin flash:'`: "copy /erase",
+		`ssh sw1 'copy /erase run start'`:                      "copy /erase",
+		`ssh gpu1 systemctl -ff reboot`:                        PatternForcedReboot,
+		`ssh gpu1 systemctl --force --force poweroff`:          PatternForcedReboot,
+		`ssh gpu1 systemctl -f reboot -f`:                      PatternForcedReboot,
+		`ssh gpu1 systemctl --force halt --force`:              PatternForcedReboot,
+		`ssh gpu1 sudo systemctl -q --force --force reboot`:    PatternForcedReboot,
+		`ssh gpu1 reboot -f --force`:                           PatternForcedReboot,
+		`ssh gpu1 reboot -dff`:                                 PatternForcedReboot,
+		`ssh gpu1 halt -fdf`:                                   PatternForcedReboot,
+		`ssh gpu1 poweroff --force -f`:                         PatternForcedReboot,
 	} {
 		d := CheckWith(cmd, hosts, CheckOptions{})
 		var pats []string
@@ -79,6 +96,12 @@ func TestIrreversiblePatterns(t *testing.T) {
 		`ssh sw2 'req sys reboot'`: true,
 		`ssh gpu1 reboot -f`:       true,
 		`ssh gpu1 reboot`:          true,
+		// One force flag is not the no-sync reboot.
+		`ssh gpu1 systemctl -f reboot`:      true,
+		`ssh gpu1 systemctl reboot --force`: true,
+		`ssh gpu1 reboot -d`:                true,
+		`ssh gpu1 systemctl reboot`:         true,
+		`ssh sw3 'copy run start'`:          true,
 	} {
 		d := CheckWith(cmd, hosts, CheckOptions{})
 		if ok, why := guardwin.Covers(d.Refs, all); ok != cover {

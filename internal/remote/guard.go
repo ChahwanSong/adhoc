@@ -110,7 +110,13 @@ var guardExtraLinux = []Pattern{
 	// v0.11.0: irreversible operations that asked nothing before (each
 	// is on guardwin.Never too).
 	{PatternForcedReboot, `(?i)` + wb + `(?:(?:reboot|halt|poweroff)\s+` + anyArgs + forceTwice +
-		`|systemctl\s+` + anyArgs + `(?:reboot|halt|poweroff|kexec)\s+` + anyArgs + forceTwice + `)` + we},
+		// systemctl options may stand before or after the verb.
+		`|systemctl\s+` + anyArgs + `(?:` +
+		forceTwiceTok + `\s+` + anyArgs + sysPowerVerb +
+		`|` + forceFlag + `\s+` + anyArgs + forceFlag + `\s+` + anyArgs + sysPowerVerb +
+		`|` + forceFlag + `\s+` + anyArgs + sysPowerVerb + `\s+` + anyArgs + forceFlag +
+		`|` + sysPowerVerb + `\s+` + anyArgs + forceTwice +
+		`))` + we},
 	{"ceph-volume lvm zap", `(?i)` + wb + `ceph-volume\s+` + anyArgs + `lvm\s+zap` + we},
 	{"sg_format --format", wb + `sg_format\s+` + anyArgs + `(?:--format|-F)` + we},
 	{"hdparm --security-erase", wb + `hdparm\s+` + anyArgs + `--security-erase(?:-enhanced)?` + we},
@@ -126,8 +132,18 @@ var guardExtraLinux = []Pattern{
 // services.
 const PatternForcedReboot = "reboot|halt|poweroff -ff (no sync)"
 
-// forceTwice is -ff (or more f), -f ... -f, or --force ... --force.
-const forceTwice = `(?:-fff*|-f\s+` + anyArgs + `-f|--force\s+` + anyArgs + `--force)`
+// forceFlag is one force flag: a short-option token containing f (-f,
+// -df) or --force. forceTwiceTok is one short-option token with two or
+// more f (-ff, -dff, -fdf). forceTwice is either of those twice, in any
+// order and spelling (-f ... -f, -f ... --force, --force ... --force) or
+// one token forcing twice. sysPowerVerb is a systemctl verb that powers
+// the machine down.
+const (
+	forceFlag     = `(?:-[a-zA-Z]*f[a-zA-Z]*|--force)`
+	forceTwiceTok = `-[a-zA-Z]*f[a-zA-Z]*f[a-zA-Z]*`
+	forceTwice    = `(?:` + forceTwiceTok + `|` + forceFlag + `\s+` + anyArgs + forceFlag + `)`
+	sysPowerVerb  = `(?:reboot|halt|poweroff|kexec)`
+)
 
 // servicePattern is the "service <unit> stop" form of the systemctl rule.
 func servicePattern(units []string) Pattern {

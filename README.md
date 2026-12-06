@@ -1071,9 +1071,9 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   pane에 보내는 글자는 모든 벤더의 위험 패턴과 비교합니다. `tmux new-window`·`split-window`·`run-shell`·`display-popup`
   등의 셸 명령 인자도 검사합니다.
 - 위험 패턴 — 리눅스: `rm -rf`, `mkfs`, `dd of=/dev/…`, `wipefs`, `reboot`, `shutdown`, `systemctl stop|restart <중요
-  서비스>`(sshd, docker, kubelet, ceph, lustre…), `iptables -F`, `zpool destroy`, `ceph osd out|purge`, `reboot -ff`,
+  서비스>`(sshd, docker, kubelet, ceph, lustre…), `iptables -F`, `zpool destroy`, `ceph osd out|purge`, `reboot -ff`(`-f --force`, `systemctl -ff reboot` 등 강제 플래그 두 번),
   `ceph-volume lvm zap`, `sg_format --format`, `hdparm --security-erase`, `cryptsetup luksErase`, `zpool labelclear`,
-  `rbd rm`, `rados purge`, `xfs_repair -L` 등. 스위치: `configure`, `write`, `write erase`, `copy running-config
+  `rbd rm`, `rados purge`, `xfs_repair -L` 등. 스위치: `configure`, `write`, `write erase`(`wr e`), `copy /erase`, `copy running-config
   startup-config`, `reload`, `erase`, `format flash:`, `commit`, `request system reboot`, `request system zeroize`,
   `nv config apply` 등.
 - `risk = "critical"` 호스트: 읽기 전용으로 알려진 명령(`show …`, `ceph -s`, `zpool status`, `nvidia-smi` 조회 등)이
@@ -1247,7 +1247,7 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   `systemctl disable|mask|kill`(다음 재부팅 뒤 노드에 접속할 수 없게 될 수 있음), 디스크 동기화 없이 끄는
   `reboot|halt|poweroff -ff`·`systemctl reboot --force --force`, `ceph-volume lvm zap`, `sg_format --format`,
   `hdparm --security-erase`, `cryptsetup luksErase|erase`, `zpool labelclear`, `rbd rm|remove`, `rados purge`,
-  `xfs_repair -L`, 스위치 `erase`·`write erase`(`wr er`)·`delete`·`format flash:`·`boot system`·Junos
+  `xfs_repair -L`, 스위치 `erase`·`write erase`(`wr er`, `wr e`)·`copy /erase`·`delete`·`format flash:`·`boot system`·Junos
   `request system zeroize` 등; 설정으로도 덮을 수 없음, 설정의 `never`로 더할 수만 있음), base64 등으로 만든 명령, 로컬 스크립트·tmux `send-keys`를 거친 명령, 읽을 수 없거나
   가드가 끝까지 검사하지 못한(너무 복잡한) 명령, critical 호스트의 쓰기 규칙, 보호 파일, 가드 자기보호 규칙, **도구가
   자기 설정으로 호스트를 정하는 명령**(`ssh -F`/`-o Include`, `ansible`·`ansible-playbook`의 모든 대상, `pdsh -g`·

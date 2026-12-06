@@ -113,7 +113,12 @@ var (
 	patWrite = Pattern{"write", cliStart + `wr(?:i(?:te?)?)?` + we}
 	// patWriteErase wipes the saved configuration (IOS/EOS "write
 	// erase", "wr er"), like "erase startup-config": irreversible.
-	patWriteErase = Pattern{"write erase", cliStart + `wr(?:i(?:te?)?)?\s+er(?:a(?:se?)?)?` + we}
+	// The device accepts any unambiguous prefix, and "erase" is the only
+	// write subcommand starting with e, so "wr e" is write erase too.
+	patWriteErase = Pattern{"write erase", cliStart + `wr(?:i(?:te?)?)?\s+e(?:r(?:a(?:se?)?)?)?` + we}
+	// patCopyErase erases the destination file system before copying
+	// (IOS "copy /erase <src> <dst>"): irreversible like format.
+	patCopyErase = Pattern{"copy /erase", cliStart + `copy\s+(?:\S+\s+)*?/erase` + we}
 	// patFormat formats a switch file system (format flash:, format
 	// bootflash:).
 	patFormat    = Pattern{"format <file system>:", cliStart + `format\s+(?:\S+\s+)*?[\w-]*:\S*` + we}
@@ -143,14 +148,14 @@ var builtinVendors = map[string]Vendor{
 		ErrorMarkers: iosErrors,
 		NoPaging:     "terminal length 0",
 		ReadOnly:     []string{"show", "sh", "ping", "traceroute", "terminal length 0"},
-		Dangerous:    []Pattern{patWrite, patWriteErase, patCopyStart, patReload, patConfigure, patErase, patDelete, patBootSystem, patFormat},
+		Dangerous:    []Pattern{patWrite, patWriteErase, patCopyErase, patCopyStart, patReload, patConfigure, patErase, patDelete, patBootSystem, patFormat},
 	},
 	"cisco": {
 		Name:         "cisco",
 		ErrorMarkers: iosErrors,
 		NoPaging:     "terminal length 0",
 		ReadOnly:     []string{"show", "sh", "ping", "traceroute", "terminal length 0"},
-		Dangerous:    []Pattern{patWrite, patWriteErase, patCopy, patReload, patConfigure, patErase, patDelete, patBootSystem, patFormat},
+		Dangerous:    []Pattern{patWrite, patWriteErase, patCopyErase, patCopy, patReload, patConfigure, patErase, patDelete, patBootSystem, patFormat},
 	},
 	"juniper": {
 		Name:         "juniper",

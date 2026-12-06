@@ -229,13 +229,15 @@ var Never = setOf(
 	"write erase", "request system zeroize", "format <file system>:", "reboot|halt|poweroff -ff (no sync)",
 	"ceph-volume lvm zap", "sg_format --format", "hdparm --security-erase", "cryptsetup luksErase|erase",
 	"zpool labelclear", "rbd rm|remove", "rados purge", "xfs_repair -L",
+	// v0.11.1: IOS "copy /erase" erases the destination file system.
+	"copy /erase",
 )
 
 // NeverShort is the never list in the few words the popup shows.
 var NeverShort = []string{
 	"rm -rf", "mkfs", "dd", "wipefs", "parted", "fdisk", "zpool/zfs destroy", "ceph destroy",
 	"nvme format", "shred", "erase/delete", "write erase", "zeroize", "format flash:", "systemctl disable/mask",
-	"reboot -ff", "lvm zap", "secure erase", "rbd rm",
+	"reboot -ff", "lvm zap", "secure erase", "rbd rm", "copy /erase",
 }
 
 // labels are the plain words the popup shows for some pattern names
