@@ -71,9 +71,23 @@ type scriptFrame struct {
 	line    int       // line of the command being evaluated (1-based, 0 = unknown)
 	lineOff int       // byte offset line was computed for
 	args    string    // an interpreter script's arguments (hosts named there count for textScan)
+	interp  bool      // an interpreter script (findings: finding.interp)
+	lang    string    // the interpreter family it was run by (python3 x: "python"; "" = its shebang decides)
+	// safePath: run by python -I (pySafePath), so neither its
+	// directory nor the cwd is on sys.path (pyResolver).
+	safePath bool
 
 	funcs       []string // functions this script defined (defineFunc)
 	unnamedCall bool     // it ran a program the guard cannot name: its functions count as called
+}
+
+// python reports an interpreter script that is Python program text: run
+// by python, or (run by path) with a python shebang.
+func (f *scriptFrame) python() bool {
+	if f.lang != "" {
+		return f.lang == "python"
+	}
+	return strings.HasPrefix(f.text, "#!") && strings.Contains(firstLine(f.text), "python") && !pyShebangInteractive(f.text)
 }
 
 // setOff moves the frame's current line to the byte offset off of its
@@ -525,8 +539,11 @@ func (g *guardRun) execFile(w eword, via execVia, env *evalEnv, depth int) bool 
 // script word w; it reports whether one was handled as a script.
 func (g *guardRun) followCandidates(cands []string, w eword, via execVia, env *evalEnv, depth int) bool {
 	handled := false
-	args := g.scriptArgs // for this script only, not the ones it runs
-	g.scriptArgs = ""
+	args, lang, safe := g.scriptArgs, g.scriptLang, g.scriptSafe // for this script only, not the ones it runs
+	g.scriptArgs, g.scriptLang, g.scriptSafe = "", "", false
+	if via != viaInterp {
+		lang, safe = "", false
+	}
 	for _, abs := range cands {
 		if g.exhausted {
 			break
@@ -574,7 +591,8 @@ func (g *guardRun) followCandidates(cands []string, w eword, via execVia, env *e
 		if g.onStack(real) {
 			continue // a cycle: the file is already being evaluated
 		}
-		frame := &scriptFrame{abs: real, path: abs, shown: g.shownScript(w.text, abs), text: r.text, line: 1, args: args}
+		frame := &scriptFrame{abs: real, path: abs, shown: g.shownScript(w.text, abs), text: r.text, line: 1, args: args,
+			interp: kind == scriptInterp, lang: lang, safePath: safe}
 		g.followed++
 		switch {
 		case kind == scriptInterp && r.kind == readText && len(g.scripts) < maxScriptDepth:

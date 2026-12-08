@@ -139,12 +139,20 @@ func (g *guardRun) localLauncher(name string, av []eword, ci *cmdInfo, env *eval
 		// arguments get the text scan below as well, and hosts named in
 		// the script's own arguments count for its text scan.
 		if i := interpScriptArg(name, args); i >= 0 {
-			g.scriptArgs = joinText(args[i+1:])
+			g.scriptArgs, g.scriptLang = joinText(args[i+1:]), interpFamily(name)
+			if g.scriptLang == "python" && pyInteractive(args[:i], g.raw) {
+				g.scriptLang = "python -i" // stdin may change it once it ran: no resolution
+			}
+			g.scriptSafe = g.scriptLang == "python" && pySafePath(args[:i])
 			g.execFile(args[i], viaInterp, env, depth)
-			g.scriptArgs = ""
+			g.scriptArgs, g.scriptLang, g.scriptSafe = "", "", false
 		}
 		if mod, ok := pythonModule(name, args); ok {
-			g.execModule(mod, env, depth)
+			lang := "python"
+			if pyInteractive(args, g.raw) {
+				lang = "python -i" // python -i -m, -im, PYTHONINSPECT: stdin may change it once it ran
+			}
+			g.execModule(mod, env, depth, lang)
 		}
 	}
 	runsCode := isCodeRunner(name)
@@ -160,11 +168,21 @@ func (g *guardRun) localLauncher(name string, av []eword, ci *cmdInfo, env *eval
 		return true
 	case runsCode || launchers[name]:
 		text := joinText(args)
+		stdin := ""
 		if in := ci.stdin(); in.has && in.kind == stStatic && runsCode {
 			text += "\n" + in.text
+			stdin = in.text
 		}
 		if runsCode {
 			text = programText(name, args, text)
+		}
+		if isInterpreter(name) {
+			g.inlineInterp++ // finding.interp
+			defer func() { g.inlineInterp-- }()
+			if interpFamily(name) == "python" {
+				g.inlinePython++ // finding.python
+				defer func() { g.inlinePython-- }()
+			}
 		}
 		if remoteToolRE.MatchString(text) {
 			g.fallback(text)
@@ -175,7 +193,11 @@ func (g *guardRun) localLauncher(name string, av []eword, ci *cmdInfo, env *eval
 			}
 		}
 		if runsCode {
-			g.interpFollow(text, nil, env, depth)
+			var pe *pyEnv
+			if src := pyInline(name, args, text, stdin); src != nil && !strings.Contains(g.raw, "PYTHONINSPECT") {
+				pe = g.pyResolver(src, "", pySafePath(args))
+			}
+			g.interpFollow(text, nil, env, depth, pe)
 		}
 		return true
 	case name == "git":

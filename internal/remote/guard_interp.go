@@ -110,11 +110,30 @@ var argLitRE = regexp.MustCompile(`^[rbuRBU]?(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|
 // command line, see interpShellRE). tail is the path the string literals
 // of a program expression spell (HERE / 'scripts' / 'wipe.sh':
 // scripts/wipe.sh), for the caller to look up like "$D/scripts/wipe.sh".
-func callArgv(s string, dropFirst bool) (argv string, ok bool, tail string) {
+//
+// pc (Python program text, v0.11.2) resolves the expressions that would
+// be "$GUARD_ARG" to the values they may hold (guard_pybind.go): the
+// result is then one command line per combination, at most
+// maxPyVariants (the expression with the most values goes back to
+// "$GUARD_ARG" first), without duplicates. A nil pc gives exactly the
+// single command line of v0.11.1.
+func callArgv(s string, dropFirst bool, pc *pyCall) (argvs []string, ok bool, tail string) {
 	elems := splitCallArgs(s, ')')
-	var words, exprs []string
+	var etoks [][]ptok
+	if pc != nil {
+		var aligned bool
+		if etoks, aligned = alignArgs(elems, pc.args); !aligned {
+			pc = nil // splitCallArgs reads the call differently from Python
+		}
+	}
+	type word struct {
+		w     string
+		cands [][]string // resolved alternatives (nil: w)
+	}
+	var words []word
+	var exprs []string
 	lit := []bool{}
-	add := func(e string) {
+	add := func(e string, toks []ptok) {
 		e = strings.TrimSpace(e)
 		switch {
 		case e == "" || strings.HasPrefix(e, "{") || strings.HasPrefix(e, "**") || kwargRE.MatchString(e):
@@ -130,22 +149,42 @@ func callArgv(s string, dropFirst bool) (argv string, ok bool, tail string) {
 			if v == "" {
 				v = m[2]
 			}
-			words = append(words, "'"+strings.ReplaceAll(v, "'", `'\''`)+"'")
+			words = append(words, word{w: "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"})
 			lit = append(lit, true)
 			return
 		}
-		words = append(words, `"$GUARD_ARG"`)
+		w := word{w: `"$GUARD_ARG"`}
+		if pc != nil && toks != nil {
+			w.cands = pc.argWords(toks)
+		}
+		words = append(words, w)
 		lit = append(lit, false)
 	}
-	for _, e := range elems {
+	for i, e := range elems {
 		e = strings.TrimSpace(e)
+		var et []ptok
+		if pc != nil {
+			et = etoks[i]
+		}
 		if strings.HasPrefix(e, "[") && strings.HasSuffix(e, "]") {
-			for _, x := range splitCallArgs(e[1:], ']') {
-				add(x)
+			inner := splitCallArgs(e[1:], ']')
+			var it [][]ptok
+			if len(et) >= 2 && et[0].op("[") && matchClose(et, 0) == len(et)-1 {
+				var ok bool
+				if it, ok = alignArgs(inner, splitTop(et[1:len(et)-1], ",")); !ok {
+					it = nil
+				}
+			}
+			for j, x := range inner {
+				var xt []ptok
+				if it != nil {
+					xt = it[j]
+				}
+				add(x, xt)
 			}
 			continue
 		}
-		add(e)
+		add(e, et)
 	}
 	if dropFirst && len(words) > 0 {
 		words, lit, exprs = words[1:], lit[1:], exprs[1:]
@@ -155,11 +194,82 @@ func callArgv(s string, dropFirst bool) (argv string, ok bool, tail string) {
 			tail = path.Clean(strings.Join(lits, "/"))
 		}
 	}
-	if len(words) < 2 || !lit[0] || strings.ContainsAny(words[0], " \t") {
-		return "", false, tail
+	// Over the cap, the hosts of ssh go back to "$GUARD_ARG" first (an
+	// unknown host is checked as any host could be), then the largest
+	// set of alternatives.
+	host := -1
+	if len(words) > 0 && words[0].w == "'ssh'" {
+		for i := 1; i < len(words); i++ {
+			w := words[i]
+			if w.cands != nil {
+				single := true
+				for _, c := range w.cands {
+					single = single && len(c) == 1 && !strings.HasPrefix(c[0], "'-")
+				}
+				if single {
+					host = i
+				}
+				break
+			}
+			if !strings.HasPrefix(w.w, "'-") {
+				if strings.HasPrefix(w.w, "'") {
+					host = i // a literal host: nothing to drop
+				}
+				break
+			}
+			if len(w.w) == 4 && strings.ContainsRune(sshArgOpts, rune(w.w[2])) {
+				i++ // -o VALUE
+			}
+		}
 	}
-	return strings.Join(words, " "), true, tail
+	for {
+		n, big := 1, -1
+		for i, w := range words {
+			if w.cands == nil {
+				continue
+			}
+			n = min(n*len(w.cands), maxPyVariants+1)
+			if big < 0 || len(w.cands) > len(words[big].cands) {
+				big = i
+			}
+		}
+		if n <= maxPyVariants {
+			break
+		}
+		if host >= 0 && words[host].cands != nil {
+			big = host
+		}
+		words[big].cands = nil
+	}
+	seen := map[string]bool{}
+	var walk func(i int, line []string)
+	walk = func(i int, line []string) {
+		if i == len(words) {
+			// The program must be a literal, and a single string is a shell
+			// command line (interpShellRE).
+			if len(line) < 2 || !strings.HasPrefix(line[0], "'") || strings.ContainsAny(line[0], " \t") {
+				return
+			}
+			if argv := strings.Join(line, " "); !seen[argv] {
+				seen[argv] = true
+				argvs = append(argvs, argv)
+			}
+			return
+		}
+		if words[i].cands == nil {
+			walk(i+1, append(line, words[i].w))
+			return
+		}
+		for _, c := range words[i].cands {
+			walk(i+1, append(append([]string(nil), line...), c...))
+		}
+	}
+	walk(0, nil)
+	return argvs, len(argvs) > 0, tail
 }
+
+// sshArgOpts are the ssh options that take an argument (-o VALUE).
+const sshArgOpts = "bcDEeFIiJLlmOopQRSWw"
 
 // progTailRE is the last literal of a program expression that names a
 // script (wipe.sh, deploy.py).
@@ -339,7 +449,11 @@ func (g *guardRun) interpCheck(f *scriptFrame, env *evalEnv, depth int, module b
 		g.flowConfigText(f.shown, f.text)
 	}
 	if !module {
-		g.interpFollow(f.text, f, env, depth)
+		var pe *pyEnv
+		if f.python() {
+			pe = g.pyResolver(&pySrc{text: f.text}, f.path, f.safePath || f.lang == "" && pyShebangSafe(f.text))
+		}
+		g.interpFollow(f.text, f, env, depth, pe)
 	}
 	return len(names) > 0 || usesRemote(f.text)
 }
@@ -398,7 +512,7 @@ func (g *guardRun) pyImports(f *scriptFrame, env *evalEnv, depth int) []string {
 				return usesRemote(r.text)
 			}
 			g.followed++
-			mf := &scriptFrame{abs: real, path: abs, shown: g.shownScript("", abs), text: r.text, line: 1}
+			mf := &scriptFrame{abs: real, path: abs, shown: g.shownScript("", abs), text: r.text, line: 1, interp: true, lang: "python"}
 			remote := false
 			g.withFrame(mf, func() { remote = g.interpCheck(mf, env, depth+1, true) })
 			return remote
@@ -451,11 +565,21 @@ func firstLine(text string) string {
 	return l
 }
 
+// pyShellCallRE is a call of one of the functions interpShellRE knows,
+// whatever its first argument.
+var pyShellCallRE = regexp.MustCompile(`\b(?:system|popen|getoutput|getstatusoutput|run|call|check_call|check_output|Popen|exec|execSync|spawn|spawnSync|shell_exec|passthru|proc_open)\s*\(`)
+
+// pySendRE is a call that sends a command over an ssh library connection
+// (paramiko's exec_command, netmiko's send_command*/send_config*; not
+// sendline, which also types passwords).
+var pySendRE = regexp.MustCompile(`\b(?:exec_command|send_command\w*|send_config\w*)\s*\(`)
+
 // interpFollow evaluates the shell command strings interpreter program
 // text passes to system()-like functions and follows the local shell
 // scripts it names in quotes (frame: the script file the text is from,
-// for locations; nil for inline text).
-func (g *guardRun) interpFollow(text string, frame *scriptFrame, env *evalEnv, depth int) {
+// for locations; nil for inline text). pe resolves the names of Python
+// program text (nil: other languages, or resolution is off).
+func (g *guardRun) interpFollow(text string, frame *scriptFrame, env *evalEnv, depth int, pe *pyEnv) {
 	if depth > maxEvalDepth || g.exhausted || !g.spend(2*len(text)) {
 		return
 	}
@@ -469,9 +593,16 @@ func (g *guardRun) interpFollow(text string, frame *scriptFrame, env *evalEnv, d
 			frame.line = 1 + strings.Count(text[:off], "\n")
 		}
 	}
-	for _, m := range interpShellRE.FindAllStringSubmatchIndex(text, 32) {
-		if g.exhausted {
+	// Every call is checked (no cap on the matches): each costs budget,
+	// and the budget running out asks.
+	shellMatches := interpShellRE.FindAllStringSubmatchIndex(text, -1)
+	handled := g.pyShellCalls(text, shellMatches, pe, at, env, depth)
+	for _, m := range shellMatches {
+		if g.exhausted || !g.spend(64) {
 			return
+		}
+		if handled[m[0]] {
+			continue // evaluated whole by pyShellCalls
 		}
 		s := ""
 		if m[2] >= 0 {
@@ -488,11 +619,11 @@ func (g *guardRun) interpFollow(text string, frame *scriptFrame, env *evalEnv, d
 		at(m[0])
 		g.scriptText(s, nil, env, depth+1)
 	}
-	for _, m := range interpArgvRE.FindAllStringSubmatchIndex(text, 32) {
-		if g.exhausted {
+	for _, m := range interpArgvRE.FindAllStringSubmatchIndex(text, -1) {
+		if g.exhausted || !g.spend(64) {
 			return
 		}
-		argv, ok, tail := callArgv(text[m[1]:], strings.HasPrefix(text[m[2]:m[3]], "exec") && !strings.HasPrefix(text[m[2]:m[3]], "execFile"))
+		argvs, ok, tail := callArgv(text[m[1]:], strings.HasPrefix(text[m[2]:m[3]], "exec") && !strings.HasPrefix(text[m[2]:m[3]], "execFile"), pe.callAt(m[1]))
 		if tail != "" {
 			// [HERE / 'scripts' / 'wipe.sh']: a file with that tail in a
 			// candidate directory (or the script's own) may be it.
@@ -503,10 +634,16 @@ func (g *guardRun) interpFollow(text string, frame *scriptFrame, env *evalEnv, d
 			continue
 		}
 		at(m[0])
-		g.scriptText(argv, nil, env, depth+1)
+		for _, argv := range argvs {
+			if g.exhausted {
+				return
+			}
+			g.scriptText(argv, nil, env, depth+1)
+		}
 	}
-	for _, m := range interpScriptRE.FindAllStringSubmatchIndex(text, 32) {
-		if g.exhausted {
+	g.pySends(text, pe, at, env, depth)
+	for _, m := range interpScriptRE.FindAllStringSubmatchIndex(text, -1) {
+		if g.exhausted || !g.spend(64) {
 			return
 		}
 		name := text[m[2]:m[3]]

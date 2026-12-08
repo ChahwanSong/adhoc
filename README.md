@@ -1056,10 +1056,61 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   셸 명령은 직접 친 명령처럼, 따옴표 안의 셸 스크립트 이름(`['bash', 'fix.sh']`)은 따라가서 검사합니다. 인자 목록으로
   프로그램을 띄우는 호출(`subprocess.run(['ssh', h, 'cmd'])`, `spawnSync('ssh', [...])`, `system('ssh', h, 'cmd')`,
   `os.execvp`)은 그 목록을 명령 줄로 보고 검사하며, 문자열이 아닌 인자(`sys.argv[1]`, `a.host`)는 알 수 없는 값입니다
-  (critical 호스트가 있으면 `ssh "$1"`처럼 확인). 스크립트 폴더를 가리키는 `$(dirname "$0")`, `${BASH_SOURCE%/*}`,
-  `${0%/*}`, `$SCRIPT_DIR`류 뒤의 이름은 따라가는 스크립트의 폴더에서도 찾습니다. 파서가 이해하지 못한 셸 스크립트는
+  (critical 호스트가 있으면 `ssh "$1"`처럼 확인; Python 이름이 문자열 리터럴에 묶여 있으면 v0.11.2부터 그 값으로 검사,
+  아래). 스크립트 폴더를 가리키는 `$(dirname "$0")`, `${BASH_SOURCE%/*}`, `${0%/*}`, `$SCRIPT_DIR`류 뒤의 이름은 따라가는 스크립트의 폴더에서도 찾습니다. 파서가 이해하지 못한 셸 스크립트는
   텍스트로 검사하고, 명령 자리의 스크립트 이름(`./x`, `x.sh`)을 따라가며, 원격 도구를 쓰고 critical 호스트가 있으면
   확인합니다.
+- **Python 리터럴 값 (v0.11.2)**: 따라간 Python 코드(`.py`, python shebang, `python3 -c`, stdin으로 준 코드)가 원격
+  명령이나 호스트를 이름으로 넘기면, 그 이름이 가질 수 있는 문자열 리터럴 값을 모두 찾아 값마다 검사합니다(예전에는
+  실행할 때마다 `dynamic command`로 확인). 이름은 Python이 스크립트 폴더와 현재 폴더를 `sys.path`에 넣지 않을 때,
+  곧 `python3 -I`(또는 `-P -E -s`, `-I`가 붙은 shebang)로 실행하고 표준 라이브러리(와 yaml, orjson, ujson, ssh 라이브러리)만
+  import하는 코드에서만 풉니다. 푸는 것: 상수(`CMD = 'uptime'`, `CMD: str = …`), 리터럴 list·tuple·set·
+  dict를 도는 `for`와 컴프리헨션(`for name, cmd in PROBES.items()`, `enumerate`·`zip`·`sorted` 포함), `D['k']`·
+  `D.get('k')`, 문자열·리스트의 `+`, `[*SSH, h, CMD]`, `A if c else B`(두 값 모두), 자리 표시자가 풀리는 f-string,
+  `' '.join(…)`, `.format`, `%s`, 같은 파일 함수의 매개변수(모든 호출이 풀리는 값을 넘기거나 기본값을 쓸 때; 키워드
+  인자, 메서드, `executor.submit(f, …)` 포함). 값은 이름마다 32개, 호출마다 조합 64개까지이고 넘으면 값이 가장 많은
+  자리부터 알 수 없는 값으로 되돌립니다(30개 호스트 × 10개 명령 표는 통과).
+  - 통과: `PROBES = {'load': 'cat /proc/loadavg', 'mem': 'free -m'}`를 돌며 `ssh(host, cmd)` 도우미
+    (`subprocess.run(['ssh', host, cmd])`)로 보내는 모니터 스크립트, `subprocess.run(['ssh', 'gpu1', f'nvidia-smi -i
+    {gpu}'])`처럼 명령 이름은 글자 그대로이고 인자만 모르는 값인 호출(셸의 `ssh gpu1 "nvidia-smi -i $x"`와 같음).
+  - 실제 패턴으로 확인: 같은 표에 `'sudo reboot'`이 있으면 `reboot`, 도우미를 한 번이라도 `'rm -rf /data'`로 부르면
+    `rm -rf`. `os.system(f"ssh {h} '{c}'")`, `'ssh ' + h + ' ' + c`, `.format`, `%`로 만든 셸 명령은 문자열 전체를
+    계산해(모르는 부분은 알 수 없는 값) 검사하므로 f-string 중괄호를 글자로 보던 빈틈이 닫혔고, `c`를 모르면 이제
+    `dynamic command`로 묻습니다. ssh 라이브러리를 쓰는 파일의 paramiko `exec_command(…)`, netmiko `send_command*(…)`·
+    `send_config*(…)`에 넘긴 이름도 값마다 비교하고, 풀지 못하면 묻습니다.
+  - 예전처럼 묻는 것: `sys.argv`·`input()`·`os.environ`·파일·JSON에서 온 값, 어디서든 바뀌는 표(`PROBES['x'] = …`,
+    `.append`·`.update`, `P = PROBES`, 같은 파일 함수나 로컬 모듈에 넘김), `+=`, walrus, `with … as`, `global`·`del`,
+    세 따옴표 문자열, `\\`·`\'`·`\"`·`\n`·`\t` 밖의 이스케이프(`\x3b`), `{x!r}`·`{x:>8}`, `*args` 호출, 데코레이터가
+    붙은 도우미. 파일에 `exec(`·`eval(`·`globals(`·`setattr(`·`importlib`·`from M import *`·`breakpoint()` 같은 것이
+    있거나, `python3 -i`·`PYTHONINSPECT`로 실행하면 그 파일은 v0.11.1과 똑같이 다룹니다. 다음도 같습니다.
+    - `-I` 없이 실행(`python3 x.py`, `python3 -c`, `python3 -m`, stdin, `-P`만): 스크립트 폴더나 현재 폴더의 파일이
+      표준 모듈 대신 불립니다. 이미 있던 `json.py`, `shutil`이 불러오는 `bz2.py`, 실행 중에 쓰고 나서 import한
+      (`argparse`의 도움말이 불러오는) `textwrap.py`가 그 예입니다.
+    - 표준 라이브러리 밖의 모듈 import: 로컬 모듈은 `-I`로는 불러올 수도 없습니다. `multiprocessing`·`optparse`도
+      여기에 듭니다.
+    - 표준 모듈로 이름공간이나 코드에 닿는 것: `string.Formatter`, `functools.update_wrapper`·인자가 둘 이상인
+      `wraps`, `typing.get_args`·`ForwardRef`, `enum.global_enum`, 코드·프레임 객체(`gi_code`, `f_code`), argparse의
+      `namespace=`.
+    - 모듈이나 그 안을 바꿀 수 있는 것: `x._name` 같은 비공개 이름(`self`·`cls` 것은 제외), 값으로 넘기거나 대입한
+      모듈(`m = shutil`), import한 모듈 안에 대입(`tarfile.shutil.which = f`), 가드가 믿는 함수와 그 안에서 쓰는
+      이름에 대입(`x.which = f`, `self.c_make_encoder = f`), `json.dumps(…, cls=…)`, `copy.deepcopy`(memo가 원본을
+      돌려줌).
+    - `subprocess.run(CMDS)`·`Popen(CMDS)`처럼 `subprocess`에 그대로 넘긴 목록: 결과의 `.args`(예외의 `.cmd`)가 바로 그
+      목록이라 나중에 바뀔 수 있습니다. 그런 목록을 `['ssh', h] + CMDS`로 원격에 다시 쓰면 이제 묻습니다(v0.11.1은 이
+      식을 건너뛰고 통과시켰음). 원격 명령은 호출 안에 글자 그대로 쓰세요.
+    - 아직 풀지 않는 클래스 형태: `ex.submit(self.run, h, 'uptime')`·`threading.Thread(target=obj.run, …)`처럼 메서드를
+      값으로 넘기는 것, `import subprocess as sp` 옆의 같은 이름 메서드, `get`·`info`·`time`처럼 파일의 다른 호출과
+      이름이 겹치는 메서드, `@dataclass`가 붙은 클래스의 메서드, 같은 이름 메서드가 여러 클래스에 있는 것. 모듈
+      수준 함수(`def ssh(host, cmd)`)나 `self.run(h, 'uptime')` 직접 호출은 풉니다.
+  - 풀지 않는 것: fabric의 `c.run(…)`·`c.sudo(…)`와 pexpect의 `sendline(…)`(비밀번호도 보냄)에 넘긴 이름은 원격
+    명령으로 보지 않습니다(파일 안의 글자 그대로의 문자열은 예전처럼 텍스트 검사가 비교). 이름 풀기는 Python만 하며
+    Perl·Ruby·Node는 예전 그대로입니다.
+  - 사유: 따라간 스크립트·인라인 코드에서 변수에 든 호스트는 `an unlisted host` 대신 `a host held in a variable`로
+    적고, `dynamic command` 사유 끝에 통과하는 형태를 붙입니다. 스크립트·인라인 코드에서 온 것이면 `Write the remote
+    command as a string literal in the call, e.g. subprocess.run(["ssh", host, "uptime"]) (a constant or a literal
+    table resolves when Python runs it with -I: python3 -I script.py), or use adhoc exec -H <hosts> -- '<cmd>'.`, 셸
+    명령이면 `Write the remote command literally, e.g. ssh host 'uptime'.`입니다. 내장 `remote-ops`
+    skill과 에이전트도 같은 형태를 안내합니다.
 - **실행기 (v0.10)**: `vim`/`vi`/`nvim`/`view`/`ex` 등의 `-c CMD`, `+CMD`, `--cmd CMD`, `-S`/`-u` 스크립트, `-s` 키 입력
   파일이 셸을 실행하면(`!…`, `:!…`, `system(…)`, `:r !…`, Ex 수식어 `silent`·`noautocmd`·`keepalt` 등이 앞에 붙어도,
   `:normal`·`feedkeys()`로 입력한 `:!…`도) 그 셸 명령을 검사하고, `:w FILE`·`:saveas FILE`은 그 파일에 대한 쓰기로
@@ -1204,7 +1255,8 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   없다"입니다. 가드는 사고를 막는 안전망이지 권한 경계가 아닙니다.
 
 `config.toml`의 `[guard]`로 조정합니다([설정 레퍼런스](#guard)). 내장 `remote-ops` 에이전트와 skill
-(`/adhoc:remote-ops <작업>`)은 `adhoc exec --json`, 읽기 전용 먼저 → 근거 → 허가된 변경만, 가드를 우회하지 않기를
+(`/adhoc:remote-ops <작업>`)은 `adhoc exec --json`, 읽기 전용 먼저 → 근거 → 허가된 변경만, 가드를 우회하지 않기,
+원격 명령을 가드가 읽을 수 있는 형태(글자 그대로, 호출 안의 문자열 리터럴이나 `python3 -I`로 실행하는 스크립트의 리터럴 표, `adhoc exec`)로 쓰기를
 따르도록 쓰여 있습니다.
 
 ### 점검 창 (maintenance window)
@@ -2046,6 +2098,18 @@ sessions (n)" clears every session whose claude has ended, keeping worktrees. Th
   to `adhoc.db` (incl. non-read-only `sqlite3`), the spool and the runtime directory; and writes to
   `~/.claude/settings*.json` or any project's `.claude/settings*.json`. Every attended ask is spooled after the
   decision (never blocking on the daemon) and shows up as a rate-limited `guard-ask` event.
+- **Python literal bindings (v0.11.2):** a followed Python script (or `python3 -c`) whose remote command or host comes
+  from fixed string literals (a constant, a literal list/dict it loops over, a helper parameter every call passes a
+  literal, f-strings, `+`, `.join`, `.format`, `%s`) is checked value by value instead of asking "dynamic command" on
+  every run, when Python runs it with `-I` (so no file in the script's directory, the cwd or PYTHONPATH can stand in for
+  a standard module) and it imports only the standard library; a dangerous value in such a table asks with its real
+  pattern. f-string/concatenated shell strings and
+  paramiko/netmiko `exec_command`/`send_command*`/`send_config*` with a variable are now checked too. Values from
+  argv, input, the environment or files, mutated tables, triple-quoted strings, fabric `run` and pexpect `sendline` stay
+  as before; the reason names "a host held in a variable" and shows the form that passes. A list handed to `subprocess`
+  itself (`subprocess.run(CMDS)`) is never trusted, since the result's `.args` is that very list, so reusing it over ssh
+  (`['ssh', h] + CMDS`) now asks where v0.11.1 skipped the expression. Methods passed as values
+  (`ex.submit(self.run, …)`) and methods whose name collides with other calls in the file are not resolved yet.
 - **Performance:** with 20 sessions under 100 hook events/s the daemon stays near 30 MiB RSS, hook-to-sidebar p95 is
   about 74 ms and a sidebar frame renders in under 1 ms ([docs/verification/v0.9.md](docs/verification/v0.9.md)).
 

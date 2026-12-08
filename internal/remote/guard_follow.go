@@ -103,7 +103,7 @@ func pythonModule(name string, args []eword) (eword, bool) {
 // a candidate working directory (sys.path[0] is the cwd), scanned like an
 // interpreter script. A module found nowhere there is left alone (the
 // standard library or an installed package).
-func (g *guardRun) execModule(mod eword, env *evalEnv, depth int) {
+func (g *guardRun) execModule(mod eword, env *evalEnv, depth int, lang string) {
 	if mod.dynamic {
 		g.unknownScript()
 		return
@@ -114,6 +114,7 @@ func (g *guardRun) execModule(mod eword, env *evalEnv, depth int) {
 	}
 	for _, p := range []string{rel + ".py", rel + "/__main__.py"} {
 		cands, _ := g.execCandidates(p)
+		g.scriptLang = lang
 		g.followCandidates(cands, eword{text: p}, viaInterp, env, depth)
 	}
 }

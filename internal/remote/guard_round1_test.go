@@ -159,10 +159,10 @@ func TestRound1SplitArgv(t *testing.T) {
 		{"flow py git push --force", map[string]string{"r.py": "import subprocess\nsubprocess.run(['git', 'push', '--force', 'origin', 'HEAD'])\n"}, "python3 r.py", ActionDeny},
 		{"flow py git status", map[string]string{"r.py": "import subprocess\nsubprocess.run(['git', 'status'])\n"}, "python3 r.py", ActionAllow},
 	})
-	if got, ok, _ := callArgv("['ssh', h, 'cmd'], check=True)", false); !ok || got != `'ssh' "$GUARD_ARG" 'cmd'` {
+	if got, ok, _ := callArgv("['ssh', h, 'cmd'], check=True)", false, nil); !ok || len(got) != 1 || got[0] != `'ssh' "$GUARD_ARG" 'cmd'` {
 		t.Errorf("callArgv = %q %v", got, ok)
 	}
-	if _, ok, _ := callArgv("'ls -la')", false); ok {
+	if _, ok, _ := callArgv("'ls -la')", false, nil); ok {
 		t.Errorf("a single string is a shell command line, not an argument list")
 	}
 }

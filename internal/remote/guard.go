@@ -237,6 +237,13 @@ type finding struct {
 	// indirectly (a followed script, a launcher), deduplicated into this
 	// one.
 	mapped, indirectDup bool
+	// interp: raised inside a followed interpreter script (or python -c
+	// text): a "?" host there is one the program holds in a variable, and
+	// a dynamic command gets the hint for program text (decide). python:
+	// that program is Python (the hint's example is). send: raised for
+	// what a Python ssh library sends (pySends): its host is the one the
+	// client connected to.
+	interp, python, send bool
 }
 
 // targetKind says how a remote command is interpreted.
@@ -340,8 +347,18 @@ type guardRun struct {
 
 	protected  *ProtectedFiles // CheckOptions.Protected (nil = none)
 	scriptArgs string          // the arguments of the interpreter script about to be followed (scriptFrame.args)
+	scriptLang string          // the interpreter family it is run by (scriptFrame.lang)
+	scriptSafe bool            // it is run by python -I (pySafePath; scriptFrame.safePath)
 	via        string          // the launcher whose text is being evaluated (finding.via)
 	unattended bool            // decide's argument (reason wording)
+
+	// Python literal bindings (guard_pybind.go): inlineInterp > 0 while
+	// interpreter program text from the command line (python -c) is
+	// evaluated.
+	inlineInterp int
+	// inlinePython > 0 while that text is Python's; inSend > 0 while
+	// pySends checks what an ssh library sends (finding.python, .send).
+	inlinePython, inSend int
 
 	self      *SelfContext    // CheckOptions.Self (nil = no tmux-server or socket rules)
 	tmuxCur   serverKind      // the server of the tmux invocation being evaluated (0 = none)
@@ -679,6 +696,15 @@ func (g *guardRun) add(f finding) {
 	if g.inFallback > 0 {
 		f.fallback = true
 	}
+	if n := len(g.scripts); n > 0 {
+		fr := g.scripts[n-1]
+		f.interp = fr.interp
+		f.python = fr.interp && (fr.python() || strings.HasPrefix(fr.lang, "python"))
+	} else {
+		f.interp = g.inlineInterp > 0
+		f.python = g.inlinePython > 0
+	}
+	f.send = g.inSend > 0
 	if g.seen[key] {
 		// The same finding again, maybe through a path that makes it
 		// uncoverable (ssh -F cfg gpu3 after ssh gpu3): keep the worst.
@@ -759,8 +785,12 @@ func (g *guardRun) dynamicNote(f finding) string {
 	if len(names) > maxShownHosts {
 		names, more = names[:maxShownHosts], fmt.Sprintf(" +%d more", len(g.criticals)-maxShownHosts)
 	}
-	return fmt.Sprintf("host %q is not known before it runs and may be a critical host (%s%s)",
-		f.host, strings.Join(names, ", "), more)
+	host := fmt.Sprintf("host %q", f.host)
+	if f.host == hostHeldInVariable {
+		host = "the host"
+	}
+	return fmt.Sprintf("%s is not known before it runs and may be a critical host (%s%s)",
+		host, strings.Join(names, ", "), more)
 }
 
 func (g *guardRun) decide(unattended bool) Decision {
@@ -775,7 +805,7 @@ func (g *guardRun) decide(unattended bool) Decision {
 	}
 	var hosts []string
 	for _, f := range g.findings {
-		if h := g.showHost(f.host); f.kind == best.kind && f.pattern == best.pattern && !slices.Contains(hosts, h) {
+		if h := g.hostShown(f); f.kind == best.kind && f.pattern == best.pattern && !slices.Contains(hosts, h) {
 			hosts = append(hosts, h)
 		}
 	}
@@ -788,11 +818,24 @@ func (g *guardRun) decide(unattended bool) Decision {
 	g.unattended = unattended
 	reason := g.findingText(best, hostList)
 	shownBest := best
-	shownBest.host = g.showHost(best.host)
+	shownBest.host = g.hostShown(best)
 	if note := g.dynamicNote(shownBest); note != "" {
 		reason += " (" + note + ")"
 	}
 	reason += "."
+	if best.kind == findObfuscated && best.pattern == PatternDynamic {
+		// Say which form the guard can check.
+		switch {
+		case best.send:
+			reason += " " + hintDynamicSend
+		case best.python:
+			reason += " " + hintDynamicProgram
+		case best.interp:
+			reason += " " + hintDynamicInterp
+		default:
+			reason += " " + hintDynamicShell
+		}
+	}
 	if others := len(g.findings) - len(hosts); others > 0 {
 		// Name the most severe other finding, count the rest.
 		var next *finding
@@ -840,10 +883,49 @@ func (g *guardRun) decide(unattended bool) Decision {
 	return d
 }
 
+// The hints a dynamic-command reason ends with: the form that passes.
+const (
+	hintDynamicProgram = `Write the remote command as a string literal in the call, e.g. subprocess.run(["ssh", host, "uptime"]) (a constant or a literal table resolves when Python runs it with -I: python3 -I script.py), or use adhoc exec -H <hosts> -- '<cmd>'.`
+	hintDynamicSend    = `Write the remote command as a string literal in the call, e.g. client.exec_command("uptime"), or use adhoc exec -H <hosts> -- '<cmd>'.`
+	hintDynamicInterp  = `Write the remote command as a string literal in the call, or use adhoc exec -H <hosts> -- '<cmd>'.`
+	hintDynamicShell   = `Write the remote command literally, e.g. ssh host 'uptime'.`
+)
+
+// hostHeldInVariable is how a reason names a host an interpreter program
+// holds in a variable (the guard sees "$GUARD_ARG", or "?" in its text
+// scan).
+const hostHeldInVariable = "a host held in a variable"
+
+// hostConnected is how a reason names the host a Python ssh library
+// client sends a command to (pySends).
+const hostConnected = "the connected host"
+
+// hostShown is the label a reason shows for f's target. Not for the "?"
+// of PatternOpaque: that is the text scan of a whole program, whose
+// hosts may well be literals.
+func (g *guardRun) hostShown(f finding) string {
+	switch {
+	case f.send && (f.host == "?" || strings.Contains(f.host, "GUARD_ARG")):
+		return hostConnected
+	case f.interp && f.host == "?" && f.pattern != PatternOpaque:
+		return hostHeldInVariable
+	}
+	return g.showHost(f.host)
+}
+
+// unresolvedHost reports a finding whose host is not known: it may be a
+// critical host, it is not known to be one.
+func unresolvedHost(f finding) bool {
+	return f.dynamic || f.host == "?" || f.host == "" || strings.Contains(f.host, "GUARD_ARG")
+}
+
 // showHost is the label a reason shows for a target. Once a local file was
 // read, a label that is not an inventory host name may come from the
 // file's content, so it is not shown.
 func (g *guardRun) showHost(label string) string {
+	if strings.Contains(label, "$GUARD_ARG") || strings.Contains(label, "${GUARD_ARG}") {
+		return hostHeldInVariable // an expression of interpreter program text (callArgv)
+	}
 	if g.localReads == 0 || label == "?" || label == "" {
 		return label
 	}
@@ -957,12 +1039,16 @@ func (g *guardRun) findingText(f finding, hostList string) string {
 	if f.pattern == PatternTooComplex {
 		return fmt.Sprintf("the command is too complex for the guard to finish checking in time, and it uses a remote tool or runs local scripts that may: %s", cmd)
 	}
+	if unresolvedHost(f) {
+		return fmt.Sprintf("%s: may be a critical host and the guard cannot read what runs there: %s", hostList, cmd)
+	}
 	return fmt.Sprintf("%s: critical host and the guard cannot read what runs there: %s", hostList, cmd)
 }
 
 // shortFinding is a few words about a secondary finding.
 func (g *guardRun) shortFinding(f finding) string {
-	f.host = g.showHost(f.host)
+	unresolved := unresolvedHost(f)
+	f.host = g.hostShown(f)
 	switch f.kind {
 	case findDanger:
 		return fmt.Sprintf("%s matches %q", f.host, f.pattern)
@@ -985,6 +1071,9 @@ func (g *guardRun) shortFinding(f finding) string {
 	switch f.pattern {
 	case PatternTooLong, PatternTooComplex, PatternPaneKeys:
 		return f.pattern
+	}
+	if unresolved {
+		return fmt.Sprintf("%s may be a critical host and the guard cannot read what runs there", f.host)
 	}
 	return fmt.Sprintf("%s is a critical host and the guard cannot read what runs there", f.host)
 }

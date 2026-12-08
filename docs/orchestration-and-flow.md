@@ -719,8 +719,11 @@ Claude Code에는 모드가 여섯 개 있습니다([공식 문서](https://code
   없습니다(어차피 모두 실행). 명시적인 ask 규칙, `rm -rf /` 같은 위험 경로 삭제, `AskUserQuestion`은 어떤 모드에서도 자동
   승인되지 않습니다(물을 수 있으면 묻고, `dontAsk`와 무인 실행에서는 거부).
 - `bypassPermissions`에는 Claude Code 쪽 조건이 있습니다. 처음 bypass로 시작하면 경고 대화상자가 한 번 뜨고, 수락하면
-  `~/.claude/settings.json`에 `skipDangerousModePermissionPrompt: true`가 기록됩니다. adhoc은 이 대화상자에 답하지 않으니
-  세션 pane에서 직접 답하세요(adhoc이 대신 답하는 것은 폼에서 Trust를 고른 경우의 신뢰 대화상자뿐). 관리 설정에
+  사용자 설정 파일(`CLAUDE_CONFIG_DIR`가 있으면 `$CLAUDE_CONFIG_DIR/settings.json`, 없으면 `~/.claude/settings.json`)에
+  `skipDangerousModePermissionPrompt: true`가 기록됩니다. 대화상자를 띄울 곳이 없는 `claude --bg` 백그라운드 세션을
+  bypass로 돌리려면 이 값이 먼저 있어야 하고, 프로젝트의 `.claude/settings.json`·`.claude/settings.local.json`에 적은 값은
+  Claude Code 2.1.257부터 인정되지 않습니다. adhoc은 이 대화상자에 답하지 않으니 세션 pane에서 직접 답하세요(adhoc이
+  대신 답하는 것은 폼에서 Trust를 고른 경우의 신뢰 대화상자뿐). 관리 설정에
   `permissions.disableBypassPermissionsMode: "disable"`이 있으면 bypass를 쓸 수 없고, root·sudo로는 시작하지 않으며,
   프로젝트의 `.claude/settings.json`에 적은 `defaultMode: "bypassPermissions"`는 적용되지 않습니다(사용자·관리 설정만).
   프로젝트 설정의 `defaultMode: "auto"`도 적용되지 않고 Claude 기본값을 씁니다.
