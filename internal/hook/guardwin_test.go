@@ -233,7 +233,7 @@ func TestWindowSkipsWhen(t *testing.T) {
 	guardTimeout = time.Nanosecond
 	runGuardHook(t, ge.vars, bashPayload("Bash", "ssh gpu1 sudo reboot"))
 	guardTimeout = prev
-	// The timed-out check goroutine may still be reading (and caching) the
+	// The timed-out check goroutine may still be reading the
 	// inventory under the temp dir: let it finish before cleanup.
 	time.Sleep(300 * time.Millisecond)
 	if n.Load() != 0 {

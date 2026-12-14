@@ -288,21 +288,19 @@ func TestWriteGuardDecision(t *testing.T) {
 }
 
 // TestGuardHookCache: without a cache the guard loads the inventory from
-// its sources and writes <StateDir>/hosts-cache.json; an edit of
-// hosts.toml makes the cache stale and is seen on the next run; a broken
-// hosts.toml keeps the last good inventory (so a critical host never
-// silently becomes normal); the [guard] config is read on every run.
+// its sources; an edit of hosts.toml makes the cache stale and is seen on
+// the next run; a broken hosts.toml keeps the last good inventory the
+// daemon cached (so a critical host never silently becomes normal); the
+// [guard] config is read on every run.
 func TestGuardHookCache(t *testing.T) {
 	ge := newGuardEnv(t, guardHostsTOML)
 	cachePath := remote.HostsCacheFile(ge.p.StateDir)
 	if out := runGuardHook(t, ge.vars, bashPayload("Bash", "ssh gpu1 'touch /x'")); out != "" {
 		t.Fatalf("normal host write asked: %q", out)
 	}
+	daemonWritesCache(t, ge)
 	if c := mustCache(t, cachePath); len(c.Hosts) != 3 {
 		t.Errorf("cache = %+v, want 3 hosts", c)
-	}
-	if fi, err := os.Stat(cachePath); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("cache mode %v (%v), want 0600", fi.Mode(), err)
 	}
 
 	// Mark gpu1 critical: hosts.toml is newer than the cache.
@@ -312,9 +310,10 @@ func TestGuardHookCache(t *testing.T) {
 	if doc := decodeGuard(t, out); doc.HookSpecificOutput.PermissionDecision != "ask" {
 		t.Fatalf("after marking gpu1 critical: %+v", doc)
 	}
+	daemonWritesCache(t, ge)
 	good := mustCache(t, cachePath)
 	if i := slices.IndexFunc(good.Hosts, func(h remote.Host) bool { return h.Name == "gpu1" }); i < 0 || !good.Hosts[i].IsCritical() {
-		t.Errorf("rewritten cache: %+v", good.Hosts)
+		t.Errorf("daemon's cache: %+v", good.Hosts)
 	}
 
 	// A typo breaks hosts.toml: the last good inventory stays in force
@@ -323,9 +322,6 @@ func TestGuardHookCache(t *testing.T) {
 	out = runGuardHook(t, ge.vars, bashPayload("Bash", "ssh gpu1 'touch /x'"))
 	if doc := decodeGuard(t, out); doc.HookSpecificOutput.PermissionDecision != "ask" {
 		t.Fatalf("broken hosts.toml dropped the critical host: %+v", doc)
-	}
-	if c := mustCache(t, cachePath); !c.Written.Equal(good.Written) {
-		t.Error("cache rewritten from a failed load")
 	}
 
 	// [guard] disable applies at once (config read on every run).
@@ -340,6 +336,20 @@ func TestGuardHookCache(t *testing.T) {
 	}
 	if out := runGuardHook(t, ge.vars, bashPayload("Bash", "ssh leaf1 reload")); out != "" {
 		t.Errorf("disabled pattern still asks: %q", out)
+	}
+}
+
+// daemonWritesCache writes the hosts cache from ge's sources, as the
+// daemon does.
+func daemonWritesCache(t *testing.T, ge *guardEnv) {
+	t.Helper()
+	started := time.Now()
+	inv, err := remote.Load("", ge.hosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.WriteInventoryCache(remote.HostsCacheFile(ge.p.StateDir), inv, started); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -366,7 +376,7 @@ func mustCache(t *testing.T, path string) remote.HostsCache {
 }
 
 // TestGuardHookUsesFreshCache: a fresh daemon-written cache is used as is
-// (db9 exists only there); an expired one is rebuilt from the sources.
+// (db9 exists only there); with an expired one the sources are read.
 func TestGuardHookUsesFreshCache(t *testing.T) {
 	ge := newGuardEnv(t, guardHostsTOML)
 	old := time.Now().Add(-time.Hour)
@@ -400,12 +410,9 @@ func TestGuardHookUsesFreshCache(t *testing.T) {
 		t.Error("cacheFresh: cache older than its source is fresh")
 	}
 
-	// Expired: rebuilt from hosts.toml, where db9 does not exist.
+	// Expired: hosts.toml is read, where db9 does not exist.
 	if out := runGuardHookAt(t, ge.vars, bashPayload("Bash", "ssh db9 'touch /x'"), now.Add(2*guardCacheTTL)); out != "" {
 		t.Fatalf("expired cache used: %q", out)
-	}
-	if got := mustCache(t, cachePath); len(got.Hosts) != 3 {
-		t.Errorf("rebuilt cache has %d hosts, want 3", len(got.Hosts))
 	}
 }
 
@@ -470,14 +477,12 @@ func TestGuardHookLatency(t *testing.T) {
 		}
 		return el, err
 	}
-	// The first run builds the cache; warm the page cache too.
+	daemonWritesCache(t, ge)
+	// Warm the page cache.
 	for i := range len(payloads) {
 		if _, err := run(i); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if _, err := os.Stat(remote.HostsCacheFile(ge.p.StateDir)); err != nil {
-		t.Fatalf("no hosts cache after the first run: %v", err)
 	}
 	const runs = 60
 	times := make([]time.Duration, 0, runs)
@@ -498,13 +503,13 @@ func TestGuardHookLatency(t *testing.T) {
 		t.Errorf("p95 wall time %v, want < 20ms", p95)
 	}
 
-	// Cold path (no cache: parse hosts.toml and config, write the cache)
-	// is measured for information; it runs once per change.
+	// Cold path (no cache: hosts.toml is parsed): until the daemon wrote
+	// the cache, or while it is behind.
+	if err := os.Remove(remote.HostsCacheFile(ge.p.StateDir)); err != nil {
+		t.Fatal(err)
+	}
 	cold := make([]time.Duration, 0, 10)
 	for i := range 10 {
-		if err := os.Remove(remote.HostsCacheFile(ge.p.StateDir)); err != nil {
-			t.Fatal(err)
-		}
 		el, err := run(i)
 		if err != nil {
 			t.Fatal(err)
@@ -512,7 +517,7 @@ func TestGuardHookLatency(t *testing.T) {
 		cold = append(cold, el)
 	}
 	slices.Sort(cold)
-	t.Logf("cold (cache rebuilt): min %v  p50 %v  max %v", cold[0], cold[len(cold)/2], cold[len(cold)-1])
+	t.Logf("cold (no cache): min %v  p50 %v  max %v", cold[0], cold[len(cold)/2], cold[len(cold)-1])
 	if cold[len(cold)/2] >= 50*time.Millisecond {
 		t.Errorf("cold guard p50 %v, want < 50ms", cold[len(cold)/2])
 	}

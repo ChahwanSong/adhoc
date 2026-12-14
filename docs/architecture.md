@@ -82,7 +82,7 @@ claude ──hook──▶ adhoc hook <Event> ──unix socket, hook.ingest─�
   기다립니다. UserPromptSubmit은 최대 150 ms만 기다리고, 가드는 3초 안에 답하지 못하면 확인(무인 실행은 거부)으로
   답합니다. 가드 hook은 두 개입니다: Bash PreToolUse(원격 명령, 로컬 스크립트, 가드 입력 쓰기)와 v0.10의
   `Edit|Write|MultiEdit|NotebookEdit` PreToolUse(가드 입력 파일). 둘 다 같은 `adhoc hook PreToolUse guard`를 실행하며
-  daemon에 묻지 않고 hook 프로세스 안에서 판단하며(설정, `hosts-cache.json`(캐시가 오래됐을 때만 ssh 설정과 그 Include),
+  daemon에 묻지 않고 hook 프로세스 안에서 판단하며(설정, `hosts-cache.json`(캐시가 오래됐을 때만 ssh 설정과 그 Include; v0.11.3부터 캐시는 daemon만 씀),
   그리고 제한된 리더로 명령이 실행하는 로컬 스크립트를 읽음), 세션의 모든 파일 편집마다 짧은 동기 프로세스 하나(몇 ms)가
   더 돕니다.
 - 상태 출처의 우선순위: 최신 순으로 ① hook, ② `~/.claude/sessions/<pid>.json`, ③ 화면 패턴(앞의 둘이 없을 때만;
@@ -333,7 +333,7 @@ M-i / 사이드바 m / 팔레트 ─▶ display-popup ─▶ adhoc form window <
 | 세션, KV, 이벤트, flow 저널 | `~/.local/state/adhoc/adhoc.db` (SQLite, WAL) | daemon (flow 행은 실행기도) | ext4에 둠(`/tmp` 금지) |
 | hook 스풀 | `~/.local/state/adhoc/spool.jsonl` | `adhoc hook` (daemon이 없을 때) | 최대 8 MB, 시간 순서대로 재생 |
 | 로그 | `~/.local/state/adhoc/logs/` | daemon, 실행기 | |
-| 호스트 캐시 | `~/.local/state/adhoc/hosts-cache.json` | daemon | 가드 hook이 읽음. v0.10부터 인벤토리의 원본 파일 목록(ssh 설정과 Include)도 담아 가드가 매번 ssh 설정을 파싱하지 않음 |
+| 호스트 캐시 | `~/.local/state/adhoc/hosts-cache.json` | daemon | 가드 hook이 읽음. v0.10부터 인벤토리의 원본 파일 목록(ssh 설정과 Include)도 담아 가드가 매번 ssh 설정을 파싱하지 않음. v0.11.3부터 hook은 쓰지 않음(디스크 동기화가 가드를 늦춤); daemon이 쓸 때 10분 넘게 남은 `.hosts-cache-*` 임시 파일을 지움 |
 | 생성한 tmux 설정, 플러그인 | `~/.local/share/adhoc/{tmux.conf,plugin/}` | launcher | 바이너리에 embed, 버전이 바뀌면 다시 설치 |
 | worktree (v0.10) | `~/.local/share/adhoc/worktrees/<repo>-<hash8>/<slug>` (`[worktree] root`; `"repo"`면 `<repo>/.adhoc/worktrees/`) | daemon, flow 실행기 (git) | `<repo>-<hash8>` 폴더마다 `.adhoc-repo`; 저장소 밖이라 `git clean -ffdx`에 지워지지 않음 |
 | 설정 | `~/.config/adhoc/{config.toml,hosts.toml}` | 사용자 | adhoc은 읽기만 |

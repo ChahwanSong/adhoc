@@ -798,9 +798,10 @@ risk = "critical"
 	}
 	h.WaitSession(id, 10*time.Second, func(v rpc.SessionView) bool { return v.State != "needs_input" && v.State != "working" })
 
-	// A stale cache (the daemon rewrites it only when the inventory
-	// changes) is not trusted: the hook reloads the inventory from the
+	// A stale cache is not trusted: the hook reads the inventory from the
 	// files the session's environment names, so stor1 is still critical.
+	// It leaves the cache to the daemon (v0.11.3), which writes it again
+	// at a probe round (checked at the end of the test).
 	writeFile(t, cachePath, `{"version":1,"written":"2020-01-01T00:00:00Z","hosts":[]}`+"\n", 0o600)
 	h.SessionLine(id, `/fake bash ssh stor1 touch /tmp/y`)
 	ds = waitDecisions(6)
@@ -809,9 +810,6 @@ risk = "critical"
 	}
 	h.WaitSession(id, 10*time.Second, func(v rpc.SessionView) bool { return v.State == "needs_input" })
 	h.SessionLine(id, "n")
-	if c, err := remote.ReadHostsCache(cachePath); err != nil || len(c.Hosts) != 2 {
-		t.Errorf("hosts cache after the reload: %d hosts, %v", len(c.Hosts), err)
-	}
 
 	// Unattended (a flow worker, no one to answer): the same call is
 	// denied. fakeclaude runs outside tmux with the installed plugin and
@@ -833,4 +831,10 @@ risk = "critical"
 	if len(un) != 2 || un[0].Decision != "deny" || !strings.Contains(un[0].Reason, "gpu1") || un[1].Decision != "" {
 		t.Errorf("unattended decisions = %+v, want deny then none", un)
 	}
+
+	// The daemon alone brings the cache back.
+	h.WaitFor("the daemon to write the hosts cache again", 60*time.Second, func() bool {
+		c, err := remote.ReadHostsCache(cachePath)
+		return err == nil && len(c.Hosts) == 2 && time.Since(c.Written) < time.Minute
+	})
 }

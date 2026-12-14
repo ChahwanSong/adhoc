@@ -54,9 +54,36 @@ func WriteHostsCacheAt(path string, hosts []Host, loaded time.Time) error {
 }
 
 // WriteInventoryCache is WriteHostsCacheAt for a whole inventory: it also
-// records the inventory's source files and Include patterns.
+// records the inventory's source files and Include patterns. Only the
+// daemon writes the cache: the sync can take seconds on a busy disk.
 func WriteInventoryCache(path string, inv Inventory, loaded time.Time) error {
+	sweepHostsCacheTemps(filepath.Dir(path), time.Now())
 	return writeHostsCache(path, HostsCache{Hosts: inv.Hosts, Sources: inv.Files, Globs: inv.Globs}, loaded)
+}
+
+// hostsCacheTemp is the os.CreateTemp pattern of a cache being written.
+const hostsCacheTemp = ".hosts-cache-*"
+
+// hostsCacheTempAge is how old a temp file must be to count as left
+// behind: no write takes this long.
+const hostsCacheTempAge = 10 * time.Minute
+
+// sweepHostsCacheTemps removes the temp files that writers killed before
+// their rename left in dir (up to v0.11.2 the guard hook wrote the cache
+// too, and left one at every timeout). Best effort.
+func sweepHostsCacheTemps(dir string, now time.Time) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if ok, _ := filepath.Match(hostsCacheTemp, e.Name()); !ok || !e.Type().IsRegular() {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && now.Sub(fi.ModTime()) > hostsCacheTempAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 func writeHostsCache(path string, c HostsCache, loaded time.Time) error {
@@ -72,7 +99,7 @@ func writeHostsCache(path string, c HostsCache, loaded time.Time) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".hosts-cache-*")
+	f, err := os.CreateTemp(dir, hostsCacheTemp)
 	if err != nil {
 		return err
 	}

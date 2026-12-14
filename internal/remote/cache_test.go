@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHostsCacheRoundTrip(t *testing.T) {
@@ -128,5 +129,36 @@ func TestFindHost(t *testing.T) {
 		if _, ok := FindHost(inv, bad); ok {
 			t.Errorf("FindHost(%q) accepted", bad)
 		}
+	}
+}
+
+// The daemon's write removes the temp files that killed writers left
+// behind, and nothing else.
+func TestInventoryCacheSweepsTemps(t *testing.T) {
+	dir := t.TempDir()
+	path := HostsCacheFile(dir)
+	old := time.Now().Add(-2 * hostsCacheTempAge)
+	for name, at := range map[string]time.Time{
+		".hosts-cache-111": old, ".hosts-cache-222": time.Now(), "hosts-cache.json.bak": old, "adhoc.db": old,
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inv := Inventory{Hosts: []Host{{Name: "gpu1", Port: 22}}, Files: []string{"/a"}, Globs: []string{"/b/*"}}
+	if err := WriteInventoryCache(path, inv, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		got = append(got, e.Name())
+	}
+	if want := []string{".hosts-cache-222", "adhoc.db", "hosts-cache.json", "hosts-cache.json.bak"}; !slices.Equal(got, want) {
+		t.Errorf("state dir: %v, want %v", got, want)
 	}
 }

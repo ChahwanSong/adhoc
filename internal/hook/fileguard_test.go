@@ -150,14 +150,20 @@ func TestCacheFreshChecksIncludes(t *testing.T) {
 	vars := map[string]string{"HOME": root, "ADHOC_HOME": root, remote.EnvSSHConfig: sshCfg,
 		remote.EnvHosts: filepath.Join(root, "none.toml"), EnvSID: "s", EnvPane: "%1"}
 	now := time.Now()
-	runGuardHookAt(t, vars, bashPayload("Bash", "ls"), now) // writes the cache with its sources
 	p := mustResolve(t, vars)
+	sshCfgPath, hostsPath, _ := remote.InventoryPaths(p, envFunc(vars))
 	cachePath := remote.HostsCacheFile(p.StateDir)
+	inv, err := remote.Load(sshCfgPath, hostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.WriteInventoryCache(cachePath, inv, now); err != nil {
+		t.Fatal(err)
+	}
 	c := mustCache(t, cachePath)
 	if len(c.Sources) < 3 || len(c.Globs) != 1 {
 		t.Fatalf("cache sources %q globs %q", c.Sources, c.Globs)
 	}
-	sshCfgPath, hostsPath, _ := remote.InventoryPaths(p, envFunc(vars))
 	if !cacheFresh(c.Written, now, cacheSources(sshCfgPath, hostsPath, c)...) {
 		t.Fatal("new cache is stale")
 	}

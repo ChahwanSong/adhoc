@@ -1136,7 +1136,11 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   실행되는 확인이므로 반드시 막을 것은 `permissions.deny`에 넣으세요. 가드·권한 모드·규칙의 결정 순서는
   [권한 정리 5.3](docs/orchestration-and-flow.md#53-누가-먼저-결정하나)에 있습니다.
 - 속도: hook은 daemon이 쓰는 인벤토리 사본만 읽어 p95 20 ms 미만이고, 3초 안에 답하지 못하면 확인(무인 실행은
-  거부)으로 답합니다(fail closed).
+  거부)으로 답합니다(fail closed). 사본이 1분보다 오래됐거나 원본이 바뀌었으면 원본(ssh 설정, hosts.toml)을 직접
+  읽습니다. v0.11.3부터 hook은 사본을 쓰지 않습니다: 그 전에는 검사 전에 다시 쓰면서 디스크 동기화를 기다려, 디스크가
+  바쁘면 읽기 전용 명령도 `did not finish in time`으로 물었습니다. 이 사유는 이제 어디서 느렸는지 적습니다(`reading
+  adhoc's config and host list; the disk or the machine is slow` 또는 `reading the command and the scripts it runs`).
+  명령이 위험하다는 뜻이 아니라 검사를 못 했다는 뜻이라, `[guard] allow`·`disable`이나 점검 창으로는 없어지지 않습니다.
 - **가드 설정 보호 (v0.10)**: 가드가 읽는 파일 — adhoc의 `config.toml`과 `hosts.toml`(`ADHOC_HOME`·`ADHOC_CONFIG`·
   `ADHOC_HOSTS` 반영), adhoc이 읽는 ssh 설정과 그것이 `Include`하는 모든 파일(패턴 그대로, 새로 맞는 파일도 포함),
   `hosts-cache.json`, 설치된 adhoc 플러그인 폴더(가드를 구현하는 `hooks.json`과 `bin/adhoc`) — 를 claude가 바꾸려 하면
@@ -2110,6 +2114,9 @@ sessions (n)" clears every session whose claude has ended, keeping worktrees. Th
   itself (`subprocess.run(CMDS)`) is never trusted, since the result's `.args` is that very list, so reusing it over ssh
   (`['ssh', h] + CMDS`) now asks where v0.11.1 skipped the expression. Methods passed as values
   (`ex.submit(self.run, …)`) and methods whose name collides with other calls in the file are not resolved yet.
+- **No disk writes before the decision (v0.11.3):** the guard hook no longer rewrites a stale hosts cache (only the
+  daemon writes it); on a busy disk that fsync made harmless commands ask "did not finish in time". The reason of a real
+  timeout now says what was slow: adhoc's config and host list (disk or machine), or the command and its scripts.
 - **Performance:** with 20 sessions under 100 hook events/s the daemon stays near 30 MiB RSS, hook-to-sidebar p95 is
   about 74 ms and a sidebar frame renders in under 1 ms ([docs/verification/v0.9.md](docs/verification/v0.9.md)).
 

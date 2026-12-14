@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ChahwanSong/adhoc/internal/config"
@@ -172,12 +174,13 @@ func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now tim
 	}
 	// Read the checks and timeout once, here: the goroutine below may
 	// outlive this call (a hung check), so it must not read them later.
-	check, fileCheck, timeout := guardCheck, fileGuardCheck, guardTimeout
+	load, check, fileCheck, timeout := guardInputsFor, guardCheck, fileGuardCheck, guardTimeout
 	done := make(chan guardResult, 1)
+	var loaded atomic.Bool // the config and host list are read
 	go func() {
 		defer func() {
 			if recover() != nil {
-				done <- guardResult{d: guardTimedOut(unattended, "failed")}
+				done <- guardResult{d: guardNotChecked(unattended, "failed")}
 			}
 		}()
 		var in guardInputs
@@ -186,9 +189,10 @@ func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now tim
 		// dangerous patterns apply to every remote target, no host is
 		// critical, no file is protected.
 		if p, err := paths.Resolve(getenv); err == nil {
-			in = safeGuardInputs(p, getenv, now)
+			in = load(p, getenv, now)
 			self = remote.NewSelfContext(p, getenv)
 		}
+		loaded.Store(true)
 		switch {
 		case parseErr != nil:
 			d := remote.Decision{Action: remote.ActionAllow}
@@ -222,7 +226,11 @@ func runGuard(data []byte, stdout io.Writer, getenv func(string) string, now tim
 	select {
 	case res = <-done:
 	case <-timer.C:
-		res = guardResult{d: guardTimedOut(unattended, "did not finish")}
+		slow := "reading adhoc's config and host list; the disk or the machine is slow"
+		if loaded.Load() {
+			slow = "reading the command and the scripts it runs"
+		}
+		res = guardResult{d: guardNotChecked(unattended, fmt.Sprintf("did not finish in time (after %s it was still %s)", timeout, slow))}
 	}
 	d := res.d
 	logged := false
@@ -376,6 +384,10 @@ func spoolGuardAsk(path string, ev Event, budget time.Duration) {
 	}
 }
 
+// guardInputsFor loads what the guard checks against (a variable for
+// tests).
+var guardInputsFor = safeGuardInputs
+
 // guardCheck is the check runGuard runs (a variable for tests).
 var guardCheck = remote.CheckWith
 
@@ -387,14 +399,15 @@ var fileGuardCheck = remote.CheckFileWrite
 // hook's 5 s timeout (plugin hooks.json), process start included.
 var guardTimeout = 3 * time.Second
 
-// guardTimedOut is the decision when the check did not produce one: ask
-// (deny unattended), since the command (or file change) was not checked.
-func guardTimedOut(unattended bool, what string) remote.Decision {
+// guardNotChecked is the decision when the check did not produce one, why
+// saying what happened to it: ask (deny unattended), since the command (or
+// file change) was not checked.
+func guardNotChecked(unattended bool, why string) remote.Decision {
 	d := remote.Decision{Action: remote.ActionAsk, Pattern: "guard timeout",
-		Reason: "adhoc guard: the check of this command " + what + " in time, so it was not checked; confirm it yourself."}
+		Reason: "adhoc guard: the check of this command " + why + ", so it was not checked; confirm it yourself."}
 	if unattended {
 		d.Action = remote.ActionDeny
-		d.Reason = "adhoc guard: unattended session, so not run: the check of this command " + what + " in time. Run it from an interactive session to confirm it."
+		d.Reason = "adhoc guard: unattended session, so not run: the check of this command " + why + ". Run it from an interactive session to confirm it."
 	}
 	return d
 }
@@ -454,11 +467,17 @@ const guardCacheTTL = time.Minute
 // daemon, remote.WriteInventoryCache) while it is fresh: written less than
 // guardCacheTTL ago and after the last change of every source file (the
 // ssh config, the files it Includes, hosts.toml) and of the directories
-// its Include patterns look in. Otherwise it is loaded from those files
-// and written back as the new cache. When that load fails (a malformed
-// hosts.toml) the stale cache is kept, since an empty inventory would
-// forget which hosts are critical; with no cache either, the guard runs
-// with no hosts (dangerous patterns still apply to every remote target).
+// its Include patterns look in. Otherwise it is loaded from those files.
+// When that load fails (a malformed hosts.toml) the stale cache is used,
+// since an empty inventory would forget which hosts are critical; with no
+// cache either, the guard runs with no hosts (dangerous patterns still
+// apply to every remote target).
+//
+// The guard never writes the cache itself: a write waits for the disk
+// (an fsync, a journal commit), for seconds on a busy one, and a process
+// cannot even exit meanwhile. The check then timed out on harmless
+// commands, and past the hook's own timeout Claude Code drops the
+// decision and runs the command.
 //
 // The protected files are config.toml, the inventory's sources (from the
 // cache, so the ssh config is not parsed per command; a cache written
@@ -474,8 +493,7 @@ func loadGuardInputs(p paths.Paths, getenv func(string) string, now time.Time) g
 		remote.ConfigureVendors(cfg.Remote.Vendors)
 	}
 
-	cachePath := remote.HostsCacheFile(p.StateDir)
-	cache, cerr := remote.ReadHostsCache(cachePath)
+	cache, cerr := remote.ReadHostsCache(remote.HostsCacheFile(p.StateDir))
 	haveCache := cerr == nil
 	sshConfig, hostsTOML, err := remote.InventoryPaths(p, getenv)
 	if err != nil {
@@ -504,8 +522,6 @@ func loadGuardInputs(p paths.Paths, getenv func(string) string, now time.Time) g
 		}
 		return in
 	}
-	// Stamped with the load's start: an edit made while loading is newer.
-	_ = remote.WriteInventoryCache(cachePath, inv, now)
 	in.hosts, in.protected = inv.Hosts, protect(inv.Files, inv.Globs)
 	return in
 }
