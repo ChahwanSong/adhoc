@@ -158,7 +158,11 @@ func (g *guardRun) absSocketPath(p string) (string, bool) {
 		return "", false
 	}
 	if filepath.IsAbs(p) {
-		return p, true
+		rest, own := g.fs.ownCwd(p)
+		if !own {
+			return p, true
+		}
+		p = rest // /proc/self/cwd/x: x in the command's working directory
 	}
 	if g.cwd == "" || !filepath.IsAbs(g.cwd) {
 		return "", false
@@ -210,50 +214,23 @@ func (g *guardRun) fsRisk() bool {
 // does not exist yet, is joined and cleaned. ok is false when that rest
 // holds a ".." (the command line may create its first part as a symlink
 // before tmux runs, so nothing can be proven about it) or p is relative.
-func canonPath(p string) (c string, ok bool) {
-	if !filepath.IsAbs(p) {
-		return filepath.Clean(p), false
-	}
-	var rest []string
-	cur := p
-	for {
-		if r, err := filepath.EvalSymlinks(cur); err == nil {
-			for _, e := range rest {
-				if e == ".." {
-					return filepath.Clean(p), false
-				}
-			}
-			return filepath.Join(append([]string{r}, rest...)...), true
-		}
-		dir, base := filepath.Split(cur)
-		if len(dir) > 1 {
-			dir = strings.TrimRight(dir, "/")
-			if dir == "" {
-				dir = "/"
-			}
-		}
-		if base != "" {
-			rest = append([]string{base}, rest...)
-		}
-		if dir == "" || dir == cur {
-			return filepath.Clean(p), false
-		}
-		cur = dir
-	}
-}
+//
+// A check asks through its fsView (fsView.canon), which makes each lookup
+// once.
+func canonPath(p string) (c string, ok bool) { return (*fsView)(nil).canon(p) }
 
 // isAdhocSocket reports whether the absolute path p may reach adhoc's
 // tmux server socket: it is the socket (as written, cleaned, after
 // resolving symlinks on either side, or the same file), or nothing can be
-// proven about it (canonPath).
-func (s *SelfContext) isAdhocSocket(p string) bool {
-	c, ok := canonPath(p)
+// proven about it (canonPath). v makes the lookups.
+func (s *SelfContext) isAdhocSocket(v *fsView, p string) bool {
+	c, ok := v.canon(p)
 	if !ok {
 		return true
 	}
 	own := s.TmuxSocket
-	ownC, _ := canonPath(own)
-	return filepath.Clean(p) == own || c == own || c == ownC || sameSocket(p, own)
+	ownC, _ := v.canon(own)
+	return filepath.Clean(p) == own || c == own || c == ownC || v.sameFile(p, own)
 }
 
 // unsafeLabel reports whether a `tmux -L` label is a path rather than a
@@ -308,31 +285,12 @@ func (g *guardRun) labelDirs(ci *cmdInfo, env *evalEnv) (dirs []string, known bo
 
 // sameSocket reports whether a and b both exist and are the same file
 // (a hard link or a path through symlinks).
-func sameSocket(a, b string) bool {
-	sa, err := os.Stat(a)
-	if err != nil {
-		return false
-	}
-	sb, err := os.Stat(b)
-	return err == nil && os.SameFile(sa, sb)
-}
+func sameSocket(a, b string) bool { return (*fsView)(nil).sameFile(a, b) }
 
 // otherDir reports whether dir is provably another directory than own: it
 // exists now as a real directory (not a symlink the command line could
 // repoint) that is not own.
-func otherDir(dir, own string) bool {
-	if dir == own {
-		return false
-	}
-	fi, err := os.Lstat(dir)
-	if err != nil || !fi.IsDir() {
-		return false
-	}
-	if oi, err := os.Stat(own); err == nil && os.SameFile(fi, oi) {
-		return false
-	}
-	return true
-}
+func otherDir(dir, own string) bool { return (*fsView)(nil).otherDir(dir, own) }
 
 // serverKind is the tmux server a tmux command reaches.
 type serverKind uint8
@@ -382,7 +340,7 @@ func (g *guardRun) tmuxServer(opts map[byte]eword, ci *cmdInfo, env *evalEnv) se
 			// The line may make the path a link to adhoc's socket first.
 			return srvAdhoc
 		}
-		return s.pathServer(p)
+		return s.pathServer(g.fs, p)
 	}
 	if w, ok := opts['L']; ok {
 		// tmux joins the label to its socket directory as given (no
@@ -421,7 +379,7 @@ func (g *guardRun) tmuxServer(opts map[byte]eword, ci *cmdInfo, env *evalEnv) se
 	if !ok || g.fsRisk() {
 		return srvAdhoc
 	}
-	return s.pathServer(p)
+	return s.pathServer(g.fs, p)
 }
 
 // labelServer is the server `tmux -L label` reaches (label is a plain
@@ -433,7 +391,7 @@ func (g *guardRun) labelServer(label string, ci *cmdInfo, env *evalEnv) serverKi
 		return srvAdhoc
 	}
 	for _, d := range dirs {
-		if g.self.isAdhocSocket(joinRaw(d, label)) {
+		if g.self.isAdhocSocket(g.fs, joinRaw(d, label)) {
 			return srvAdhoc
 		}
 	}
@@ -446,17 +404,17 @@ func (g *guardRun) labelServer(label string, ci *cmdInfo, env *evalEnv) serverKi
 // cleaned, resolved, the same file, or a part the command line may still
 // create holds ".."), or when it names adhoc's socket name in a directory
 // that is not provably another one (a symlink the command line creates
-// first could point it at adhoc's).
-func (s *SelfContext) pathServer(p string) serverKind {
-	if s.isAdhocSocket(p) {
+// first could point it at adhoc's). v makes the lookups.
+func (s *SelfContext) pathServer(v *fsView, p string) serverKind {
+	if s.isAdhocSocket(v, p) {
 		return srvAdhoc
 	}
-	c, _ := canonPath(p)
+	c, _ := v.canon(p)
 	ownDir := filepath.Dir(s.TmuxSocket)
-	if oc, ok := canonPath(s.TmuxSocket); ok {
+	if oc, ok := v.canon(s.TmuxSocket); ok {
 		ownDir = filepath.Dir(oc)
 	}
-	if s.isSocketName(filepath.Base(c)) && !otherDir(filepath.Dir(c), ownDir) {
+	if s.isSocketName(filepath.Base(c)) && !v.otherDir(filepath.Dir(c), ownDir) {
 		return srvAdhoc
 	}
 	return srvOther
@@ -860,6 +818,9 @@ func (g *guardRun) selfMention(name string, args []eword, ci *cmdInfo) {
 		return
 	}
 	for _, a := range args {
+		if g.fs.stopped() {
+			return // out of time: the check asks (budgetFinding)
+		}
 		for _, c := range mentionCandidates(a.text) {
 			if w := g.socketMention(name, c, ctlTail, tmuxTail); w != "" {
 				g.selfFind(PatternSelfSocket, w, cmd)
@@ -898,17 +859,7 @@ func mentionCandidates(a string) []string {
 
 // sameFilePath reports whether the absolute paths a and b reach the same
 // file: equal once cleaned or resolved (canonPath), or the same inode.
-func sameFilePath(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	ca, okA := canonPath(a)
-	cb, okB := canonPath(b)
-	return okA && okB && ca == cb || sameSocket(a, b)
-}
+func sameFilePath(a, b string) bool { return (*fsView)(nil).samePath(a, b) }
 
 // socketMention says which of adhoc's sockets the path word c names ("" =
 // none): by suffix as written, or after making it absolute ("~", the
@@ -935,9 +886,9 @@ func (g *guardRun) socketMention(name, c, ctlTail, tmuxTail string) string {
 	}
 	cl := filepath.Clean(p)
 	switch {
-	case ctl(cl) || sameFilePath(p, s.CtlSocket):
+	case ctl(cl) || g.fs.samePath(p, s.CtlSocket):
 		return "control socket"
-	case name != "tmux" && (tm(cl) || sameFilePath(p, s.TmuxSocket)):
+	case name != "tmux" && (tm(cl) || g.fs.samePath(p, s.TmuxSocket)):
 		return "tmux server socket"
 	}
 	return ""
@@ -983,7 +934,7 @@ func (g *guardRun) selfLinkMention(args []eword) bool {
 	}
 	hit := func(p string) bool {
 		cl := filepath.Clean(p)
-		return sameFilePath(p, sock) || sameFilePath(p, dir) || sameFilePath(filepath.Dir(cl), dir)
+		return g.fs.samePath(p, sock) || g.fs.samePath(p, dir) || g.fs.samePath(filepath.Dir(cl), dir)
 	}
 	for _, p := range abs {
 		if hit(p) {
@@ -995,6 +946,9 @@ func (g *guardRun) selfLinkMention(args []eword) bool {
 			continue
 		}
 		for _, o := range abs {
+			if g.fs.stopped() {
+				return false // out of time: the check asks (budgetFinding)
+			}
 			if hit(joinRaw(filepath.Dir(o), w)) || hit(joinRaw(o, w)) {
 				return true
 			}
@@ -1012,7 +966,11 @@ var (
 
 // selfFallback is the conservative text scan of the self rules for a
 // command line the guard cannot follow.
-func (g *guardRun) selfFallback(raw string) {
+func (g *guardRun) selfFallback(raw string) { g.selfFallbackWith(raw, true) }
+
+// selfFallbackWith is selfFallback, with the tmux scan only when tmux is
+// set.
+func (g *guardRun) selfFallbackWith(raw string, tmux bool) {
 	if selfAdhocFallbackRE.MatchString(raw) {
 		if g.flowMode {
 			g.add(finding{kind: findLocal, pattern: PatternLocal + "adhoc (changes adhoc's state)", cmd: raw})
@@ -1027,9 +985,58 @@ func (g *guardRun) selfFallback(raw string) {
 	if strings.Contains(raw, "adhoc/ctl.sock") || (s.CtlSocket != "" && strings.Contains(raw, s.CtlSocket)) {
 		g.selfFind(PatternSelfSocket, "control socket", raw)
 	}
-	if selfTmuxFallbackRE.MatchString(raw) {
+	if tmux && selfTmuxFallbackRE.MatchString(raw) {
 		g.selfFind(PatternSelfTmux, "a command the guard could not read", raw)
 	}
+}
+
+// tmuxRunRE is a tmux command in a command line's text and what follows
+// it up to the next separator.
+var tmuxRunRE = regexp.MustCompile(`\btmux\b([^\n;|&]*)`)
+
+// otherTmuxOnly reports whether every tmux the text names is a plain
+// command to another server than adhoc's: "-L name" (the name of that
+// server, a plain name), then at once one of the tmux commands that run
+// no shell command and read no commands (tmuxPlainCmds, by its exact name:
+// tmux also takes a command's unique prefix, which is not trusted), and
+// nothing in it that can run or hide a command (quotes, expansions,
+// escapes, redirections). Every "tmux" in the text must be one of these,
+// so one inside quotes (tmux -L x run-shell "tmux -L adhoc ...") is not
+// overlooked. Such a line does not touch adhoc's server, read in full or
+// not.
+func (g *guardRun) otherTmuxOnly(raw string) bool {
+	ms := tmuxRunRE.FindAllStringSubmatch(raw, -1)
+	if len(ms) == 0 || strings.Count(raw, "tmux") != len(ms) {
+		return false
+	}
+	own := "adhoc"
+	if g.self != nil && g.self.SocketName != "" {
+		own = g.self.SocketName
+	}
+	for _, m := range ms {
+		if strings.ContainsAny(m[1], "\"'`$\\(){}<>#") || strings.Contains(m[0], "TMUX") {
+			return false
+		}
+		f := strings.Fields(m[1])
+		if len(f) < 3 || f[0] != "-L" || f[1] == own || f[1] == "default" || strings.ContainsAny(f[1], "/.~") ||
+			!tmuxPlainCmds[f[2]] {
+			return false
+		}
+	}
+	return true
+}
+
+// tmuxPlainCmds are tmux commands (and their aliases) that run no shell
+// command, start no pane and read no commands from elsewhere.
+var tmuxPlainCmds = map[string]bool{
+	"set-option": true, "set": true, "show-options": true, "show": true, "set-window-option": true, "setw": true,
+	"show-window-options": true, "showw": true, "list-sessions": true, "ls": true, "list-windows": true, "lsw": true,
+	"list-panes": true, "lsp": true, "list-clients": true, "lsc": true, "list-buffers": true, "lsb": true,
+	"list-keys": true, "lsk": true, "list-commands": true, "lscm": true, "has-session": true, "has": true,
+	"kill-server": true, "kill-session": true, "kill-window": true, "killw": true, "kill-pane": true, "killp": true,
+	"capture-pane": true, "capturep": true, "show-buffer": true, "showb": true, "rename-session": true,
+	"rename": true, "rename-window": true, "renamew": true, "select-window": true, "selectw": true,
+	"select-pane": true, "selectp": true, "resize-pane": true, "resizep": true, "server-info": true, "info": true,
 }
 
 // selfText is the reason sentence of a findSelf finding (without the

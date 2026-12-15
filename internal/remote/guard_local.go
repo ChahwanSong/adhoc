@@ -2,12 +2,10 @@ package remote
 
 import (
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
 
 // maxLocalScript caps how much of a local script file the guard reads
@@ -19,8 +17,30 @@ const maxLocalScript = 64 << 10
 type fileText struct {
 	text    string
 	known   bool
-	gen     int  // g.fsGen when it was written: a later untracked change makes it stale
-	tainted bool // the content came from another local file (never quoted in a reason)
+	gen     int    // g.fsGen when it was written: a later untracked change makes it stale
+	tainted bool   // the content came from another local file (never quoted in a reason)
+	path    string // the path as spelled, a ".." kept (sameSpelling); the key is the cleaned path
+	// maybe: written after a cd the guard cannot pin down, so recorded
+	// in each directory the line may be in: the file there may be
+	// another one, so readers check the record and the disk file both.
+	maybe bool
+}
+
+// dirText is a file's text as a local shell may read it on stdin: in the
+// directory dir it was found in ("" when not known), where the shell then
+// runs too.
+type dirText struct{ dir, text string }
+
+// joinTexts is the texts of ds as one.
+func joinTexts(ds []dirText) string {
+	var b strings.Builder
+	for i, d := range ds {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(d.text)
+	}
+	return b.String()
 }
 
 // localRead is the result of reading one local file from disk.
@@ -118,7 +138,15 @@ func (g *guardRun) adhocEnvSet(env *evalEnv) bool {
 
 // rawFallback runs the conservative text scan over the whole command line
 // once: for local commands the guard cannot follow that may start ssh.
+//
+// A file the line read through a link it makes (bash < lk/../x.sh,
+// bash -c "$(cat lk/../x.sh)") is chosen when the command runs: then
+// the line asks.
 func (g *guardRun) rawFallback() {
+	if g.runTimeRead && len(g.hosts) > 0 {
+		// Also when the scan already ran for an earlier command.
+		g.add(finding{kind: findOpaque, host: "?", pattern: PatternTooComplex, note: noteRunTime, cmd: g.raw})
+	}
 	if g.rawDone {
 		return
 	}
@@ -169,9 +197,29 @@ func (g *guardRun) localLauncher(name string, av []eword, ci *cmdInfo, env *eval
 	case runsCode || launchers[name]:
 		text := joinText(args)
 		stdin := ""
-		if in := ci.stdin(); in.has && in.kind == stStatic && runsCode {
+		// python3 parse.py, python3 -m mod: the program is the file; what
+		// it reads on stdin is data unless the script makes it code. Only
+		// the stdin the command is given itself is scanned with it (as in
+		// v0.11.3), not one it inherits or one read before it may change.
+		fileProg := false
+		if isInterpreter(name) {
+			_, isMod := pythonModule(name, args)
+			if i := interpScriptArg(name, args); i >= 0 {
+				t := args[i].text
+				fileProg = !args[i].dynamic && !stdinPaths[t] && !strings.HasPrefix(t, "/dev/") && !strings.HasPrefix(t, "/proc/")
+			}
+			fileProg = fileProg || isMod
+		}
+		in := ci.stdin()
+		if in.has && in.kind == stStatic && runsCode && !(fileProg && in.inherited) {
 			text += "\n" + in.text
 			stdin = in.text
+		} else if in.has && in.partial != "" && runsCode && ci.local && !fileProg {
+			text += "\n" + in.partial // python3 < x.py after make: x.py as it is now
+			stdin = in.partial
+		}
+		if in.has && in.kind != stStatic && runsCode && !fileProg && g.runTimeRead {
+			g.rawFallback() // python3 < lk/../x.py: chosen when it runs
 		}
 		if runsCode {
 			text = programText(name, args, text)
@@ -289,7 +337,8 @@ func (g *guardRun) withInherit(in stdinInfo, f func()) {
 }
 
 // localPath makes a local file name absolute ("" when it is relative and
-// the working directory is unknown, e.g. after a cd).
+// the working directory is unknown, e.g. after a cd): cleaned, unless it
+// has a ".." (joinFile: the lookups resolve it as the kernel does).
 func (g *guardRun) localPath(p string) string {
 	switch {
 	case p == "":
@@ -299,12 +348,22 @@ func (g *guardRun) localPath(p string) string {
 		if err != nil || home == "" {
 			return ""
 		}
-		p = filepath.Join(home, p[2:])
+		return joinFile(home, p[2:])
 	case !filepath.IsAbs(p):
 		if g.cwd == "" || !filepath.IsAbs(g.cwd) {
 			return ""
 		}
-		p = filepath.Join(g.cwd, p)
+		return joinFile(g.cwd, p)
+	}
+	if rest, own := g.fs.ownCwd(p); own {
+		// /proc/self/cwd/x: x in the command's working directory.
+		if g.cwd == "" || !filepath.IsAbs(g.cwd) {
+			return ""
+		}
+		return joinFile(g.cwd, rest)
+	}
+	if hasDotDot(p) {
+		return p
 	}
 	return filepath.Clean(p)
 }
@@ -341,24 +400,138 @@ func (g *guardRun) readLocalWhy(p string) (string, bool, string) {
 		return "", true, ""
 	}
 	abs := g.localPath(p)
-	if abs == "" {
-		return "", false, whyUnknownDir
+	if abs != "" {
+		return g.readLocalAt(abs)
 	}
-	if ft, ok := g.written[abs]; ok {
-		if ft.gen != g.fsGen {
-			return "", false, whyChanged
+	// After a cd the guard cannot pin down (it may fail, or run in a
+	// subshell): the file in every directory the line may be in, as a
+	// script it runs is (execCandidates), read as one.
+	// When only some of them can be read, the content is unknown, and what
+	// was read is kept for a local shell to check (partialReads).
+	cands, known := g.execCandidates(p)
+	// The directory each candidate is in: a shell reading it runs there
+	// (shellStdin), or the redirection fails and it does not run.
+	dirOf := map[string]string{}
+	if !filepath.IsAbs(p) && !strings.HasPrefix(p, "~") {
+		for _, d := range g.candidateDirs() {
+			dirOf[joinFile(d, p)] = d
 		}
-		if !ft.known {
+	}
+	var b strings.Builder
+	var parts []dirText
+	read, all, why := false, known && len(cands) > 0, whyUnknownDir
+	for _, c := range cands {
+		mark := len(g.partialReads)
+		text, ok, w := g.readLocalAt(c)
+		for i := mark; i < len(g.partialReads); i++ {
+			if g.partialReads[i].dir == "" {
+				g.partialReads[i].dir = dirOf[c] // as it is now (staleRead), where it was found
+			}
+		}
+		if !ok {
+			all = false
+			// The cwd is the cause; whether a file there changed or
+			// is missing says less (cd "$(git rev-parse ...)").
+			if w != whyMissing && w != whyChanged {
+				why = w
+			}
+			continue
+		}
+		if read && b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString(text)
+		parts = append(parts, dirText{dirOf[c], text})
+		read = true
+	}
+	switch {
+	case read && all:
+		if len(parts) > 1 {
+			g.lastByDir = parts // a local shell runs each where it was found
+		}
+		return b.String(), true, ""
+	case read:
+		g.partialReads = append(g.partialReads, parts...)
+	}
+	return "", false, why
+}
+
+// staleRead keeps the file abs as it is now for a local shell or
+// interpreter reading it on stdin (partialReads), as readExec does for a
+// script it runs: an earlier command may change it, but asking about the
+// current content only adds prompts.
+func (g *guardRun) staleRead(abs string) {
+	if m, unknown := g.mapDotDot(abs); !unknown {
+		if lr, ok := g.localCache[m]; ok && lr.ok {
+			// Read earlier in this check: the same bytes, not counted again.
+			g.partialReads = append(g.partialReads, dirText{text: lr.text})
+			return
+		}
+	}
+	if r := g.readExec(abs); r.kind == readText {
+		g.partialReads = append(g.partialReads, dirText{text: r.text})
+	}
+}
+
+// readLocalAt is readLocalWhy for the absolute path abs.
+func (g *guardRun) readLocalAt(abs string) (string, bool, string) {
+	if n, own := g.fs.ownFD(abs); own {
+		text, ok, why, _ := g.fdText(n) // cat /dev/fd/9, bash < /dev/fd/9
+		return text, ok, why
+	}
+	spelled := abs
+	m, unknown := g.mapDotDot(abs)
+	if unknown {
+		// lk/../x after the line may make lk a symlink: the file is chosen
+		// when the command runs. The one reached if lk is a directory is
+		// still checked by a local shell (partialReads).
+		if c, ok := g.fs.madeAt(abs); ok && c != abs {
+			if r := g.readExec(c); r.kind == readText {
+				g.partialReads = append(g.partialReads, dirText{text: r.text})
+			}
+		}
+		return "", false, whyUnreadable
+	}
+	abs = m // mkdir -p out && cd out && bash < ../x.sh: the kernel's file
+	if ft, ok := g.written[filepath.Clean(spelled)]; ok {
+		same := g.spellingOf(ft.path, spelled)
+		switch {
+		case same == spellOther || ft.gen != g.fsGen:
+			g.staleRead(spelled)
+			return "", false, whyChanged
+		case !ft.known:
+			if ft.text != "" {
+				g.partialReads = append(g.partialReads, dirText{text: ft.text}) // what it may have copied
+			}
 			return "", false, "written by an earlier command whose output the guard cannot compute"
 		}
 		if ft.tainted {
 			g.noteLocal(abs)
 		}
-		return ft.text, true, ""
+		if same == spellSame && !ft.maybe {
+			return ft.text, true, ""
+		}
+		// Written there, or the name is another file (a write in another
+		// directory, or one that failed): the record and the disk file.
+		text, ok, why := g.readLocalDisk(abs)
+		switch {
+		case ok:
+			return ft.text + "\n" + text, true, ""
+		case why == whyMissing:
+			return ft.text, true, ""
+		}
+		g.partialReads = append(g.partialReads, dirText{text: ft.text})
+		return "", false, why
 	}
 	if g.fsGen != 0 {
+		g.staleRead(spelled)
 		return "", false, whyChanged
 	}
+	return g.readLocalDisk(abs)
+}
+
+// readLocalDisk is readLocalAt's read of the file abs on disk (cached).
+func (g *guardRun) readLocalDisk(abs string) (string, bool, string) {
 	r, ok := g.localCache[abs]
 	if !ok {
 		r = g.readDisk(abs)
@@ -388,7 +561,7 @@ func (g *guardRun) noteLocal(abs string) {
 // never a symlink swapped in meanwhile (O_NOFOLLOW, same file). At most
 // the stat size is read, so a pseudo-file reads as empty.
 func (g *guardRun) readDisk(abs string) localRead {
-	st, err := os.Stat(abs)
+	st, err := g.fs.stat(abs)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return localRead{why: whyMissing}
@@ -399,7 +572,7 @@ func (g *guardRun) readDisk(abs string) localRead {
 	case st.Size() > maxLocalScript:
 		return localRead{why: whyTooBig}
 	}
-	real, err := filepath.EvalSymlinks(abs)
+	real, err := g.fs.evalSymlinks(abs)
 	if err != nil {
 		return localRead{why: whyUnreadable}
 	}
@@ -411,21 +584,18 @@ func (g *guardRun) readDisk(abs string) localRead {
 	if g.localBytes+int(st.Size()) > maxLocalBytes {
 		return localRead{why: whyBudget}
 	}
-	f, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_NOCTTY, 0)
-	if err != nil {
+	left := int64(maxLocalBytes - g.localBytes)
+	fr, err := g.fs.readFile(real, st, nil, func(size int64) bool { return size <= maxLocalScript && size <= left })
+	switch {
+	case err != nil: // unreadable, or the deadline came first (budgetFinding asks then)
 		return localRead{why: whyUnreadable}
-	}
-	defer f.Close()
-	fst, err := f.Stat()
-	if err != nil || !fst.Mode().IsRegular() || !os.SameFile(st, fst) || fst.Size() > maxLocalScript {
+	case fr.fi.Size() > maxLocalScript:
 		return localRead{why: whyUnreadable}
+	case fr.stopped:
+		return localRead{why: whyBudget}
 	}
-	b, err := io.ReadAll(io.LimitReader(f, fst.Size()))
-	if err != nil {
-		return localRead{why: whyUnreadable}
-	}
-	g.localBytes += len(b)
-	return localRead{text: string(b), ok: true}
+	g.localBytes += len(fr.data)
+	return localRead{text: string(fr.data), ok: true}
 }
 
 // fsPureCmds are local commands that do not change files themselves (a
@@ -465,7 +635,9 @@ func (g *guardRun) localEffects(words []shWord, redirs []*shRedir, last bool) {
 	if i < len(words) {
 		name, ok := words[i].lit()
 		name = cmdName(name)
-		pure = ok && fsPureCmds[name]
+		// exec with only redirections (exec 9<file) opens files, no
+		// more (its writes are the redirections below).
+		pure = ok && (fsPureCmds[name] || name == "exec" && i == len(words)-1)
 		if pure && name == "tee" {
 			for _, w := range words[i+1:] {
 				if _, lit := w.lit(); !lit {
@@ -551,29 +723,63 @@ func (g *guardRun) recordWrites(pl shPipeline, env *evalEnv, depth int) {
 		return
 	}
 	before := g.localReads
+	mark := len(g.partialReads)
 	text, kind := g.staticElems(pl.elems, env, depth+1, true)
+	if kind != stStatic {
+		// Not known; what it may be, as read in some of the directories
+		// the file may be in (readLocalWhy), is still checked by readers.
+		text = joinTexts(g.partialReads[mark:])
+	}
 	tainted := g.localReads != before
 	for _, w := range writes {
-		abs := g.localPath(w.path)
-		if abs == "" || harmlessTargets[w.path] {
+		if harmlessTargets[w.path] {
 			continue
 		}
-		if g.written == nil {
-			g.written = map[string]*fileText{}
-		}
-		ft := &fileText{text: text, known: kind == stStatic, gen: g.fsGen, tainted: tainted}
-		if w.append {
-			prev, ok := g.written[abs]
-			switch {
-			case !ok || !prev.known || prev.gen != g.fsGen:
-				ft = &fileText{gen: g.fsGen}
-			case ft.known:
-				ft.text = prev.text + text
-				ft.tainted = ft.tainted || prev.tainted
+		places, maybe := []string{g.localPath(w.path)}, false
+		if places[0] == "" {
+			// After a cd the guard cannot pin down (cd build && cat >
+			// run.sh <<EOF ... bash run.sh): in each directory the line
+			// may be in, as a maybe (readers check the disk file too).
+			dirs := g.candidateDirs()
+			if filepath.IsAbs(w.path) || strings.HasPrefix(w.path, "~") || len(dirs) == 0 || g.dirsUnknown {
+				g.fsGen++ // written where the guard cannot name
+			}
+			if filepath.IsAbs(w.path) || strings.HasPrefix(w.path, "~") || len(dirs) == 0 {
+				continue
+			}
+			// cd "$(git rev-parse --show-toplevel)" && cat x > y.sh: the
+			// directories the guard reads y.sh in later are these too.
+			places, maybe = nil, true
+			for _, d := range dirs {
+				places = append(places, joinFile(d, w.path))
 			}
 		}
-		g.written[abs] = ft
+		for _, abs := range places {
+			g.recordWrite(abs, text, kind == stStatic, tainted, w.append, maybe)
+		}
 	}
+}
+
+// recordWrite records that the line writes text (known: computed) to
+// abs; maybe: abs is one of the places it may go.
+func (g *guardRun) recordWrite(abs, text string, known, tainted, appended, maybe bool) {
+	if g.written == nil {
+		g.written = map[string]*fileText{}
+	}
+	key := filepath.Clean(abs) // one entry per file (sameSpelling tells lk/../x from x)
+	ft := &fileText{text: text, known: known, gen: g.fsGen, tainted: tainted, path: abs, maybe: maybe}
+	if appended {
+		prev, ok := g.written[key]
+		switch {
+		case !ok || !prev.known || prev.gen != g.fsGen || !g.sameSpelling(prev.path, abs) || prev.maybe != maybe:
+			ft = &fileText{gen: g.fsGen, maybe: maybe}
+		case ft.known:
+			ft.text = prev.text + text
+			ft.tainted = ft.tainted || prev.tainted
+		}
+		ft.path = abs
+	}
+	g.written[key] = ft
 }
 
 // catLocal is the output of a local `cat FILE...`: every operand must be

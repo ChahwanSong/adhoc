@@ -263,12 +263,12 @@ func (p *ProtectedFiles) entries() []protEntry {
 
 // sameInode reports a protected file that the existing file abs is (a
 // hard link to it, or a symlink resolving to it).
-func (p *ProtectedFiles) sameInode(abs string) (string, bool) {
+func (p *ProtectedFiles) sameInode(v *fsView, abs string) (string, bool) {
 	p.entries()
 	if len(p.infos) == 0 {
 		return "", false
 	}
-	fi, err := os.Stat(abs)
+	fi, err := v.stat(abs)
 	if err != nil || !fi.Mode().IsRegular() {
 		return "", false
 	}
@@ -301,28 +301,20 @@ func (p *ProtectedFiles) MentionedPath(text string) (string, bool) {
 // resolvePath is p with symlinks resolved: of p itself when it exists,
 // else of its parent directory ("" when neither resolves or nothing
 // changes).
-func resolvePath(p string) string {
-	r, err := filepath.EvalSymlinks(p)
-	if err != nil {
-		dir, err2 := filepath.EvalSymlinks(filepath.Dir(p))
-		if err2 != nil {
-			return ""
-		}
-		r = filepath.Join(dir, filepath.Base(p))
-	}
-	if r == p {
-		return ""
-	}
-	return r
-}
+func resolvePath(p string) string { return (*fsView)(nil).resolve(p) }
 
 // spellings are the forms of an absolute path a match compares: cleaned,
 // and with symlinks resolved.
-func spellings(abs string) []string {
-	abs = filepath.Clean(abs)
-	out := []string{abs}
-	if r := resolvePath(abs); r != "" {
-		out = append(out, r)
+func spellings(v *fsView, abs string) []string {
+	clean := filepath.Clean(abs)
+	out := []string{clean}
+	for _, p := range []string{clean, abs} {
+		if r := v.resolve(p); r != "" && !contains(out, r) {
+			out = append(out, r)
+		}
+		if p == abs || !hasDotDot(abs) {
+			break
+		}
 	}
 	return out
 }
@@ -342,12 +334,15 @@ func (e protEntry) covers(p string) bool {
 
 // Match reports whether writing the absolute path abs changes a protected
 // file, and names that file.
-func (p *ProtectedFiles) Match(abs string) (shown string, ok bool) {
+func (p *ProtectedFiles) Match(abs string) (shown string, ok bool) { return p.matchIn(nil, abs) }
+
+// matchIn is Match with v's lookups.
+func (p *ProtectedFiles) matchIn(v *fsView, abs string) (shown string, ok bool) {
 	if p == nil || !filepath.IsAbs(abs) {
 		return "", false
 	}
 	ents := p.entries()
-	for _, s := range spellings(abs) {
+	for _, s := range spellings(v, abs) {
 		for _, e := range ents {
 			if e.covers(s) {
 				if e.kind == protTail {
@@ -357,17 +352,22 @@ func (p *ProtectedFiles) Match(abs string) (shown string, ok bool) {
 			}
 		}
 	}
-	return p.sameInode(abs)
+	return p.sameInode(v, abs)
 }
 
 // MatchTree is Match for an operation on a whole tree (rm -r, mv, chmod
 // -R of a directory): it also reports a protected entry under abs.
 func (p *ProtectedFiles) MatchTree(abs string) (shown string, ok bool) {
-	if shown, ok := p.Match(abs); ok || p == nil || !filepath.IsAbs(abs) {
+	return p.matchTreeIn(nil, abs)
+}
+
+// matchTreeIn is MatchTree with v's lookups.
+func (p *ProtectedFiles) matchTreeIn(v *fsView, abs string) (shown string, ok bool) {
+	if shown, ok := p.matchIn(v, abs); ok || p == nil || !filepath.IsAbs(abs) {
 		return shown, ok
 	}
 	ents := p.entries()
-	for _, s := range spellings(abs) {
+	for _, s := range spellings(v, abs) {
 		for _, e := range ents {
 			path := e.path
 			if e.kind == protTail {
@@ -457,6 +457,25 @@ func (p *ProtectedFiles) MatchSuffix(tail string) (shown string, ok bool) {
 					return e.shown, true
 				}
 			}
+		}
+	}
+	return "", false
+}
+
+// MatchTreeSuffix is MatchSuffix for a directory tree: a protected entry
+// whose path has tail as a whole run of names (tail "adhoc" or ".ssh"
+// holds ~/.config/adhoc/hosts.toml or ~/.ssh/config).
+func (p *ProtectedFiles) MatchTreeSuffix(tail string) (shown string, ok bool) {
+	if p == nil {
+		return "", false
+	}
+	tail = strings.TrimPrefix(path.Clean("/"+tail), "/")
+	if tail == "" || tail == "." {
+		return "", false
+	}
+	for _, e := range p.entries() {
+		if strings.Contains(e.path+"/", "/"+tail+"/") {
+			return e.shown, true
 		}
 	}
 	return "", false
@@ -668,15 +687,56 @@ func (g *guardRun) protectedTarget(w eword, tree bool) (string, bool) {
 	}
 	glob := strings.ContainsAny(t, "*?[")
 	for _, c := range cands {
+		rest, made, unknown := g.dotDotTarget(c)
+		if unknown && rest != "" {
+			// ln -s /mnt lk && echo x > lk/../home/u/.config/adhoc/x: the
+			// directory ".." leaves is not known, so the literal path
+			// after it is matched as for a dynamic target.
+			if shown, ok := p.MatchSuffix(rest); ok {
+				return shown, true
+			}
+		}
+		if unknown && tree {
+			// rm -rf lk/../adhoc, chmod -R 000 lk/..: a tree that may
+			// hold guard inputs.
+			if rest == "" {
+				return sanitizeText(t), true
+			}
+			if shown, ok := p.MatchTreeSuffix(rest); ok {
+				return shown, true
+			}
+		}
+		if made != "" {
+			// mkdir -p lk/../nd && echo x > lk/../nd/../x: x is in lk's
+			// parent once nd is made.
+			var shown string
+			var ok bool
+			switch {
+			case glob:
+				shown, ok = p.MatchPattern(made, tree)
+			case tree:
+				shown, ok = p.matchTreeIn(g.fs, made)
+			default:
+				shown, ok = p.matchIn(g.fs, made)
+			}
+			if ok {
+				return p.describe(made, shown), true
+			}
+			if rest != "" && g.dotDotLinkRisk() {
+				if shown, ok := p.MatchSuffix(rest); ok {
+					return shown, true
+				}
+			}
+		}
 		var shown string
 		var ok bool
 		switch {
 		case glob:
 			shown, ok = p.MatchPattern(c, tree)
 		case tree:
-			shown, ok = p.MatchTree(c)
+			shown, ok = p.matchTreeIn(g.fs, c)
 		default:
-			shown, ok = p.Match(c)
+			shown, ok = p.matchIn(g.fs, c)
 		}
 		if ok {
 			return p.describe(c, shown), true
@@ -1401,7 +1461,7 @@ func (g *guardRun) writeTargets(name string, args []eword, env *evalEnv) []write
 		}
 		add(g.copyDests(name, args, ops), true)
 		srcs := ops
-		if targetDirOpt(args) == nil && len(ops) > 1 {
+		if targetDirOpt(name, args) == nil && len(ops) > 1 {
 			srcs = ops[:len(ops)-1]
 		}
 		switch {
@@ -1410,7 +1470,7 @@ func (g *guardRun) writeTargets(name string, args []eword, env *evalEnv) []write
 		case name == "ln" && (hasOpt(args, "-s", "--symbolic") || shortFlag(args, 's')):
 			// A symlink to a protected file or a directory holding one:
 			// a later write through it on the same line is not resolved.
-			if len(ops) > 1 || targetDirOpt(args) != nil {
+			if len(ops) > 1 || targetDirOpt(name, args) != nil {
 				add(srcs, true)
 			}
 		case name == "ln" && len(ops) > 0:
@@ -1825,12 +1885,63 @@ func operandsWith(args []eword, valueShort string, valueLong []string) []eword {
 	return out
 }
 
-// targetDirOpt returns the value of -t DIR / --target-directory[=]DIR.
-func targetDirOpt(args []eword) *eword {
-	if v := optArgs(args, []string{"-t"}, []string{"--target-directory"}); len(v) > 0 {
-		return &v[len(v)-1]
+// targetDirOpt returns the value of -t DIR / --target-directory[=]DIR;
+// for cp, mv, ln and install also -t bundled with other short options
+// (cp -ft DIR, mv -ftDIR, ln -st DIR, install -Dt DIR).
+func targetDirOpt(name string, args []eword) *eword {
+	valueShort, valueLong := "", []string(nil)
+	switch name {
+	case "cp", "mv", "ln":
+		valueShort, valueLong = "St", []string{"--suffix"}
+	case "install":
+		valueShort, valueLong = "gmoSt", []string{"--group", "--mode", "--owner", "--suffix", "--strip-program"}
+	default:
+		if v := optArgs(args, []string{"-t"}, []string{"--target-directory"}); len(v) > 0 {
+			return &v[len(v)-1]
+		}
+		return nil
 	}
-	return nil
+	var out *eword
+	for i := 0; i < len(args); i++ {
+		a := args[i].text
+		switch {
+		case a == "--":
+			return out
+		case a == "-" || !strings.HasPrefix(a, "-"):
+		case strings.HasPrefix(a, "--"):
+			n, v, eq := strings.Cut(a, "=")
+			switch {
+			case len(n) > 2 && longAbbrev(n, "--target-directory"):
+				if eq {
+					out = &eword{text: v, dynamic: args[i].dynamic}
+				} else if i+1 < len(args) {
+					i++
+					w := args[i]
+					out = &w
+				}
+			case !eq && slices.Contains(valueLong, n):
+				i++
+			}
+		default:
+			for j := 1; j < len(a); j++ {
+				if strings.IndexByte(valueShort, a[j]) < 0 {
+					continue
+				}
+				switch {
+				case j < len(a)-1 && a[j] == 't':
+					out = &eword{text: a[j+1:], dynamic: args[i].dynamic}
+				case j == len(a)-1 && i+1 < len(args):
+					i++
+					if a[j] == 't' {
+						w := args[i]
+						out = &w
+					}
+				}
+				break
+			}
+		}
+	}
+	return out
 }
 
 // copyDests are the paths cp, mv, install, ln and rsync write: DIR/<base
@@ -1838,7 +1949,7 @@ func targetDirOpt(args []eword) *eword {
 // directory (or ends in /), else the last operand itself. rsync's remote
 // destinations (host:path) are not local.
 func (g *guardRun) copyDests(name string, args []eword, ops []eword) []eword {
-	if dir := targetDirOpt(args); dir != nil {
+	if dir := targetDirOpt(name, args); dir != nil {
 		return joinBases(*dir, ops)
 	}
 	if len(ops) == 0 {
@@ -1912,8 +2023,8 @@ func (g *guardRun) remoteNamed(dir eword, recursive bool) []eword {
 	cands, _ := g.execCandidates(dir.text)
 	var out []eword
 	for _, c := range cands {
+		r := g.fs.resolve(c)
 		c = filepath.Clean(c)
-		r := resolvePath(c)
 		for _, e := range g.protected.entries() {
 			if e.kind == protDir {
 				continue
@@ -1940,7 +2051,7 @@ func joinBases(dir eword, srcs []eword) []eword {
 func (g *guardRun) isLocalDir(p string) bool {
 	cands, _ := g.execCandidates(p)
 	for _, c := range cands {
-		if st, err := os.Stat(c); err == nil && st.IsDir() {
+		if st, err := g.fs.stat(c); err == nil && st.IsDir() {
 			return true
 		}
 	}
@@ -2131,10 +2242,17 @@ func (g *guardRun) protectedFallback(raw string) {
 	}
 	for _, f := range g.protected.files {
 		b := filepath.Base(f)
-		if genericBases[b] {
-			b = filepath.Base(filepath.Dir(f)) + "/" + b
+		if genericBases[b] || b == "adhoc" {
+			// A common name, or adhoc's executable (also a word, a
+			// directory such as ~/workspace/adhoc and part of names such
+			// as adhoc-test.log): with its directory (bin/adhoc).
+			if strings.Contains(raw, filepath.Base(filepath.Dir(f))+"/"+b) {
+				g.protect(g.protected.Shown(f), raw)
+				return
+			}
+			continue
 		}
-		if strings.Contains(raw, b) {
+		if containsName(raw, b) {
 			g.protect(g.protected.Shown(f), raw)
 			return
 		}
@@ -2145,6 +2263,26 @@ func (g *guardRun) protectedFallback(raw string) {
 			return
 		}
 	}
+}
+
+// containsName reports whether text has the name b not glued to a longer
+// name (hosts.toml, not hosts.toml.example or my-hosts.toml).
+func containsName(text, b string) bool {
+	glued := func(c byte) bool {
+		return c == '-' || c == '_' || c == '.' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+	}
+	for i := 0; i <= len(text)-len(b); {
+		j := strings.Index(text[i:], b)
+		if j < 0 {
+			return false
+		}
+		j += i
+		if (j == 0 || !glued(text[j-1])) && (j+len(b) == len(text) || !glued(text[j+len(b)])) {
+			return true
+		}
+		i = j + 1
+	}
+	return false
 }
 
 var protectedWriteRE = regexp.MustCompile(`>|(?:^|[^\w.-])(?:tee|sed|perl|cp|mv|install|ln|rsync|rm|unlink|truncate|shred|chmod|chown|chgrp|dd|vi|vim|nvim|nano|emacs|ed)(?:$|[^\w-])`)

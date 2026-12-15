@@ -494,6 +494,11 @@ func guardDenies(rule, dir string) error {
 			return nil
 		}
 	}
+	if d.Pattern == remote.PatternSlowFS {
+		return fmt.Errorf("the adhoc guard could not finish checking `%s` (%s: the worker's file system answered too slowly), "+
+			"so flow workers are denied it while that lasts; approving it cannot help: "+
+			"leave that step to an interactive session, or resume after doing it yourself", cmd, d.Pattern)
+	}
 	return fmt.Errorf("the adhoc guard denies `%s` in flow workers whatever the rules say (%s); approving it cannot help: "+
 		"leave that step to an interactive session, or resume after doing it yourself", cmd, d.Pattern)
 }

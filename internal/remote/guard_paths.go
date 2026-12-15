@@ -41,9 +41,37 @@ func (g *guardRun) localVar(name string) (string, bool) {
 func (g *guardRun) localSpecial(raw string) (string, bool) {
 	switch raw {
 	case "$0", "${0}", "${BASH_SOURCE[0]}":
+		if a := g.argv0; a.name != "" && a.depth == len(g.scripts) {
+			// A script read on stdin (cd scripts && bash < build.sh): no
+			// file, so $0 is the shell's name and BASH_SOURCE is empty.
+			if raw == "${BASH_SOURCE[0]}" {
+				return "", true
+			}
+			return a.name, true
+		}
 		return g.scriptPath()
 	}
 	return "", false
+}
+
+// argv0Ctx is the $0 of a script a local shell reads on stdin, for the
+// script frame depth it was read at (a script it runs has its own).
+type argv0Ctx struct {
+	name  string
+	depth int
+}
+
+// withArgv0 runs fn for a script a shell named name reads on stdin ("":
+// not known, $0 stays whatever it was).
+func (g *guardRun) withArgv0(name string, fn func()) {
+	old := g.argv0
+	if name != "" {
+		g.argv0 = argv0Ctx{name: name, depth: len(g.scripts)}
+	} else {
+		g.argv0 = argv0Ctx{}
+	}
+	defer func() { g.argv0 = old }()
+	fn()
 }
 
 // scriptPath is the path of the innermost followed script file.

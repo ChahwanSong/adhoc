@@ -71,7 +71,10 @@ func (g *guardRun) staticElems(elems []shElem, env *evalEnv, depth int, local bo
 	defer func() { g.quiet-- }()
 	in, hasIn := "", false
 	result := stStatic
-	for _, el := range elems {
+	scopes := len(g.fdScopes)
+	defer func() { g.fdScopes = g.fdScopes[:scopes] }()
+	for k, el := range elems {
+		g.fdScopes = g.fdScopes[:scopes]
 		if result != stStatic {
 			if el.cmd != nil && len(el.cmd.words) > 0 {
 				if ws := g.expandWord(el.cmd.words[0], env, nil, depth, true); len(ws) > 0 && decoders[cmdName(ws[0].text)] {
@@ -81,6 +84,9 @@ func (g *guardRun) staticElems(elems []shElem, env *evalEnv, depth int, local bo
 			continue
 		}
 		if el.sub != nil {
+			if local && k > 0 {
+				g.fdScopes = append(g.fdScopes, fdScope{pipe: true, pipeText: in}) // echo x | { cat /dev/stdin; }
+			}
 			out, kind := g.staticScript(el.sub, env, depth+1, local)
 			if kind != stStatic {
 				result = kind
@@ -89,11 +95,20 @@ func (g *guardRun) staticElems(elems []shElem, env *evalEnv, depth int, local bo
 			in, hasIn = out, true
 			continue
 		}
+		if local && k > 0 {
+			// The words and redirection targets are expanded in the
+			// element's process, whose stdin is already the pipe.
+			g.fdScopes = append(g.fdScopes, fdScope{pipe: true, pipeText: in})
+		}
 		var av []eword
 		for _, w := range el.cmd.words {
 			av = append(av, g.expandWord(w, env, nil, depth, true)...)
 		}
 		redirs := g.expandRedirs(el.cmd.redirs, env, nil, depth)
+		if local {
+			g.fdScopes = g.fdScopes[:scopes]
+			g.fdScopes = append(g.fdScopes, fdScope{redirs: redirs, pipe: k > 0, pipeText: in}) // cat /dev/fd/9 9<x
+		}
 		for _, r := range redirs {
 			switch r.op {
 			case "<<", "<<-":
@@ -104,8 +119,11 @@ func (g *guardRun) staticElems(elems []shElem, env *evalEnv, depth int, local bo
 					result = stUnknown
 				}
 			case "<":
+				if r.fd != "" && r.fd != "0" {
+					continue // not standard input (cat /dev/fd/9 9<x reads it through fdText)
+				}
 				text, ok := "", false
-				if local && !r.dynamic && (r.fd == "" || r.fd == "0") {
+				if local && !r.dynamic {
 					text, ok = g.readLocal(r.target)
 				}
 				if !ok {

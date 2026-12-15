@@ -84,7 +84,15 @@ claude ──hook──▶ adhoc hook <Event> ──unix socket, hook.ingest─�
   `Edit|Write|MultiEdit|NotebookEdit` PreToolUse(가드 입력 파일). 둘 다 같은 `adhoc hook PreToolUse guard`를 실행하며
   daemon에 묻지 않고 hook 프로세스 안에서 판단하며(설정, `hosts-cache.json`(캐시가 오래됐을 때만 ssh 설정과 그 Include; v0.11.3부터 캐시는 daemon만 씀),
   그리고 제한된 리더로 명령이 실행하는 로컬 스크립트를 읽음), 세션의 모든 파일 편집마다 짧은 동기 프로세스 하나(몇 ms)가
-  더 돕니다.
+  더 돕니다. v0.11.4부터 검사 하나의 경로 조회(lstat·stat·readlink, 심볼릭 링크 풀이)는 `fsView`(`internal/remote/guard_fsview.go`)를
+  거칩니다: 같은 경로는 한 번만 묻고, 스크립트가 적은 경로는 미리 16개씩 병렬로 물으며(sshfs·NFS 왕복을 겹침; 검사에
+  지금 필요한 조회는 줄을 서지 않음), 모든 조회와 스크립트 읽기(open·fstat·read를 한 호출로)는 자기 고루틴에서 돌아
+  마감까지만 기다립니다(멈춘 마운트도 2초에 답). 미리 묻기의 16자리는 검사마다 따로이고, 앞 검사의 마감이 지나도록
+  끝나지 않은 조회가 있는 폴더 아래는 미리 묻지 않아 멈춘 마운트에서도 조회가 검사마다 쌓이지 않습니다. 2초 마감에
+  답을 하나라도 못 받으면 확인합니다: 시간 대부분을 파일 시스템을 기다렸으면 `file system too slow to check`, 아니면
+  `command too complex to check`. 경로 풀이는 커널 순서를 따릅니다: 링크 뒤의 `..`, 줄에서 만들 폴더 뒤의 `..`
+  (`madeAt`; 줄이 링크를 만들 수 있으면 알 수 없음으로 봄), 끊어진 링크로 만드는 파일(`createdAt`), 명령 자신의
+  `/proc/self/cwd`·`/dev/fd/N`(줄의 리디렉션에서 내용을 찾음, `internal/remote/guard_fd.go`).
 - 상태 출처의 우선순위: 최신 순으로 ① hook, ② `~/.claude/sessions/<pid>.json`, ③ 화면 패턴(앞의 둘이 없을 때만;
   신뢰 대화상자 등). 세션 안에서 실행된 다른 claude의 hook은 pid로 걸러냅니다.
 - 스냅샷 합치기(v0.9): 조용하던 뒤의 첫 변경은 바로, 이후 50 ms 안의 변경은 최신 스냅샷 하나로 보냅니다. 마지막
@@ -382,7 +390,7 @@ Claude의 파일은 읽기만 하며, 읽을 때 NUL·쓰다 만 줄·잘린 파
 | self-update | https만, 크기 제한, 하나의 마감 시간; `checksums.txt`의 sha256 검증 뒤에만 압축 해제; `adhoc` 일반 파일만(ELF 확인); 같은 디렉터리의 임시 파일 → rename(원자적); 실패하면 임시 파일 삭제, 대상은 그대로; 사용자가 쓸 수 없는 대상은 받기 전에 거절 |
 | doctor | 아무것도 고치지 않음(가드 입력용 `permissions.deny`도 출력만). 비밀 값(토큰·키)은 출력하지 않음(gateway.env는 변수 이름만). 모델 id는 비밀이 아니어서 probe가 `glm-5.3 ($ANTHROPIC_MODEL)`처럼 그 값과 같은 변수와 함께 보여 줌. probe 오류의 토큰은 `***` |
 | 제어 소켓 | 사용자 런타임 디렉터리의 unix socket(다른 사용자는 접근 불가). v0.11부터 서버가 연결마다 `SO_PEERCRED`(pid, uid, gid)를 한 번 읽어 핸들러 context에 넣음(`rpc.PeerFrom`); 읽지 못하면 peer를 검사하는 메서드는 거부 |
-| 가드 자기보호 (v0.11) | adhoc pane 안의 `tmux`(물려받은 `$TMUX`, `-L adhoc`과 `/`·`.`·`..`이 든 `-L` 이름, 소켓 폴더에서 adhoc 소켓으로 풀리는 `-L` 이름, `-S`·`TMUX=` 경로는 `~`를 풀고 `canonPath`로 심볼릭 링크와 `..`을 커널처럼 풀어 adhoc 소켓과 구별되지 않으면 adhoc, 비거나 `,`로 시작하는 `TMUX`는 `default` 이름으로 같은 검사, 명령 줄에 링크를 만들 수 있는 프로그램·코드 실행기·이름 모를 프로그램이 있으면(`fsRisk`, 줄 전체를 미리 훑음) 다른 서버로 볼 수 없음; 링크 만드는 명령이 adhoc 소켓·그 폴더를 가리키거나 그 폴더에 항목을 만들면 그 자체로 확인)로 adhoc 서버를 제어하는 명령, 상태를 바꾸는 `adhoc` 동사, 제어 소켓·tmux 소켓 접속, `adhoc.db`·spool·런타임 폴더, Claude 설정 파일 쓰기는 `findSelf`/보호 파일로 확인(무인은 거부). 점검 창으로 풀리지 않음 (`internal/remote/guard_self.go`, `guard_protect.go`) |
+| 가드 자기보호 (v0.11) | adhoc pane 안의 `tmux`(물려받은 `$TMUX`, `-L adhoc`과 `/`·`.`·`..`이 든 `-L` 이름, 소켓 폴더에서 adhoc 소켓으로 풀리는 `-L` 이름, `-S`·`TMUX=` 경로는 `~`를 풀고 `canonPath`로 심볼릭 링크와 `..`을 커널처럼 풀어 adhoc 소켓과 구별되지 않으면 adhoc, 비거나 `,`로 시작하는 `TMUX`는 `default` 이름으로 같은 검사, 명령 줄에 링크를 만들 수 있는 프로그램·코드 실행기·이름 모를 프로그램이 있으면(`fsRisk`, 줄 전체를 미리 훑음) 다른 서버로 볼 수 없음; 링크 만드는 명령이 adhoc 소켓·그 폴더를 가리키거나 그 폴더에 항목을 만들면 그 자체로 확인)로 adhoc 서버를 제어하는 명령, 상태를 바꾸는 `adhoc` 동사, 제어 소켓·tmux 소켓 접속(v0.11.4부터 경로 풀이는 검사마다 `fsView`가 기억하고 미리 병렬로 조회; 답은 커널의 조회이거나 커널이 없다·디렉터리가 아니라고 답한 상위 경로에서 나온 것), `adhoc.db`·spool·런타임 폴더, Claude 설정 파일 쓰기는 `findSelf`/보호 파일로 확인(무인은 거부). 점검 창으로 풀리지 않음 (`internal/remote/guard_self.go`, `guard_protect.go`) |
 | 점검 창 (v0.11) | 아래 3.7. 상태는 daemon 메모리에만. 덮임은 hook과 daemon의 `guardwin.Covers` AND 엄격한 신원(같은 claude pid·시작 시각·LaunchCount, hook의 부모가 그 claude). 여는 RPC는 peer 검사 + 1회용 nonce, 코드는 팝업에만. 가드는 `allow`를 출력하지 않음 |
 
 **믿는 것**: 같은 사용자 계정(그 계정의 프로세스는 adhoc 소켓·DB에 접근 가능), 사용자가 설치한 claude·tmux·ssh·git,

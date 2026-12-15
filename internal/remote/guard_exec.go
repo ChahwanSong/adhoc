@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -144,6 +144,9 @@ type execRead struct {
 	why   string
 	real  string // symlink-resolved path
 	stale bool   // an earlier command on the line may have changed the file
+	// opaque: what is read is chosen when the command runs (a descriptor
+	// the guard cannot resolve, a path through a link the line makes).
+	opaque bool
 }
 
 // readExec reads the local file abs that the command line runs: what the
@@ -152,22 +155,102 @@ type execRead struct {
 // have changed the file (stale): asking about the current content can
 // only add prompts, and the caller also applies the unknown-script policy.
 func (g *guardRun) readExec(abs string) execRead {
+	if n, own := g.fs.ownFD(abs); own {
+		// /dev/fd/9: what the command's descriptor is open on; after a
+		// cd the guard cannot pin down, the file in each directory it
+		// may be in (partialReads), as for a script named directly.
+		mark := len(g.partialReads)
+		text, ok, why, key := g.fdText(n)
+		if !ok && len(g.partialReads) > mark {
+			text, ok, key = joinTexts(g.partialReads[mark:]), true, "partial"
+		}
+		g.partialReads = g.partialReads[:mark]
+		switch {
+		case ok:
+			return execRead{kind: readText, text: text, real: "/dev/fd/" + n + "\x00" + key}
+		case why == whyMissing:
+			return execRead{kind: readMissing}
+		}
+		// A descriptor the guard cannot resolve asks; one open on a known
+		// source whose text is unknown (a program's output, a dynamic
+		// here-string or file name) is like that source read on stdin.
+		return execRead{kind: readUnknown, why: why, opaque: why == whyFDUnknown}
+	}
+	spelled := abs
+	m, unknown := g.mapDotDot(abs)
+	if unknown {
+		return execRead{kind: readUnknown, why: whyUnreadable, opaque: true}
+	}
+	abs = m // where the kernel opens it (made on the line: mkdir -p out && bash out/../x)
 	stale := g.fsGen != 0
-	if ft, ok := g.written[abs]; ok {
-		if ft.gen == g.fsGen && ft.known {
+	// alts: what the line may have put at the name instead of what is on
+	// disk; both are read when the guard cannot tell which one runs.
+	var alts []execRead
+	if ft, ok := g.written[filepath.Clean(spelled)]; ok {
+		same := g.spellingOf(ft.path, spelled)
+		switch {
+		case same != spellOther && ft.gen == g.fsGen && !ft.known && ft.text != "":
+			// cat x > y.sh after a cd the guard cannot name: x as read in
+			// the directories it knows, and the disk file.
+			alts = append(alts, execRead{text: ft.text, kind: readText, real: abs})
+			stale = true
+		case same == spellOther || ft.gen != g.fsGen || !ft.known:
+			stale = true // another file of the same cleaned name, or changed since
+		default:
 			if ft.tainted {
 				g.noteLocal(abs)
 			}
-			return execRead{text: ft.text, kind: readText, real: abs}
+			r := execRead{text: ft.text, kind: readText, real: abs}
+			if same == spellSame && !ft.maybe {
+				return r
+			}
+			alts = append(alts, r) // written there, or the name is another file: both
 		}
-		stale = true
 	}
-	for hops := 0; hops < 4; hops++ {
-		src, ok := g.copies[abs]
-		if !ok {
+	visited := map[string]bool{}
+	for hops := 0; len(alts) == 0; hops++ {
+		key := filepath.Clean(spelled)
+		src, ok := g.copies[key]
+		if !ok || visited[key] {
+			break // no copy, or a cycle (cp x x.bak && cp x.bak x): the file on disk
+		}
+		visited[key] = true
+		if hops >= 64 {
+			return execRead{kind: readBudget, why: whyBudget, stale: true}
+		}
+		same := g.spellingOf(g.copySpell[key], spelled)
+		if same == spellOther {
+			stale = true
+			break
+		}
+		if alt := g.copyAlt[key]; len(alt) > 1 || same == spellMaybe {
+			// One of several sources (a cd the guard cannot pin down),
+			// or the name may be another file: each source, and the file
+			// on disk.
+			if len(alt) <= 1 {
+				alt = []string{src}
+			}
+			alts = append(alts, g.readExecAlt(alt))
+			stale = true
 			break
 		}
 		abs, stale = src, true // copied earlier on the line: its source is what runs
+		spelled = src
+		m, unknown := g.mapDotDot(src)
+		if unknown {
+			// ln -s X lk && cp lk/../x.sh y.sh: chosen when cp runs.
+			return execRead{kind: readUnknown, why: whyUnreadable, opaque: true, stale: true}
+		}
+		abs = m
+	}
+	if len(alts) == 0 {
+		// ln -sfn releases/v2 current && ./current/run.sh, cp -r src dst
+		// && bash dst/x.sh: the file in what the line puts above the
+		// path, and the one there now (the copy may fail).
+		if srcs := g.underMade(spelled, abs); len(srcs) > 0 {
+			alts = append(alts, g.readExecAlt(srcs))
+			stale = true
+		}
 	}
 	r, ok := g.execCache[abs]
 	if !ok {
@@ -181,7 +264,139 @@ func (g *guardRun) readExec(abs string) execRead {
 		g.noteLocal(abs)
 	}
 	r.stale = stale
+	if len(alts) > 0 {
+		return joinReads(append(alts, r))
+	}
 	return r
+}
+
+// joinReads is one read of the texts of rs, any of which may be what
+// runs: missing and binary files add nothing; one that cannot be read
+// makes the result stale (the caller applies the unknown-script policy
+// too), or is the result when nothing can be read.
+func joinReads(rs []execRead) execRead {
+	var texts, reals []string
+	out := execRead{kind: readMissing}
+	var other *execRead
+	seen := map[string]bool{} // a chain of copies reaches the same file many times
+	for i := range rs {
+		r := rs[i]
+		out.stale = out.stale || r.stale
+		switch r.kind {
+		case readText, readScan:
+			if out.kind != readScan {
+				out.kind = r.kind
+			}
+			if k := r.real + "\x00" + r.text; seen[k] {
+				continue
+			} else {
+				seen[k] = true
+			}
+			texts = append(texts, r.text)
+			reals = append(reals, r.real)
+		case readMissing, readBinary:
+		default:
+			// One that was not checked, or is chosen at run time, wins.
+			if other == nil || r.strong() && !other.strong() {
+				other = &rs[i]
+			}
+		}
+	}
+	if other != nil && other.strong() {
+		o := *other
+		o.stale = true
+		return o
+	}
+	if len(texts) == 0 {
+		if other != nil {
+			o := *other
+			o.stale = o.stale || out.stale
+			return o
+		}
+		return out
+	}
+	if other != nil {
+		out.stale = true
+	}
+	out.text = strings.Join(texts, "\n")
+	out.real = strings.Join(reals, "\x00")
+	return out
+}
+
+// strong reports whether r stands for the whole of a joined read: a
+// file not checked (budget) or one chosen when the command runs.
+func (r execRead) strong() bool { return r.kind == readBudget || r.opaque }
+
+// spelling tells whether a name the line recorded (a written or copies
+// entry, keyed by the cleaned path) is the file another spelling names.
+type spelling int
+
+const (
+	spellSame  spelling = iota
+	spellOther          // both resolve, to different files
+	spellMaybe          // cannot tell (a part before a ".." does not exist yet)
+)
+
+// spellingOf compares the recorded spelling sp with abs: without a ".."
+// the cleaned names are the files; with one, both must lead to the same
+// path (canon), which the kernel resolves symlink first (lk/../x is not
+// x). When a part before a ".." does not exist (out/../x before mkdir
+// out), the guard cannot tell: the write may have failed, so the record
+// is not used in place of the file on disk.
+func (g *guardRun) spellingOf(sp, abs string) spelling {
+	if sp == abs || !hasDotDot(sp) && !hasDotDot(abs) {
+		return spellSame
+	}
+	ca, okA := g.fs.canon(sp)
+	cb, okB := g.fs.canon(abs)
+	switch {
+	case okA && okB && ca == cb:
+		return spellSame
+	case okA && okB:
+		return spellOther
+	}
+	return spellMaybe
+}
+
+// sameSpelling reports whether sp and abs are known to name one file.
+func (g *guardRun) sameSpelling(sp, abs string) bool { return g.spellingOf(sp, abs) == spellSame }
+
+// mapDotDot is the path a reader opens for abs: made when the part
+// before the last ".." is made on the line as a directory; unknown when
+// the line may make it a symlink.
+func (g *guardRun) mapDotDot(abs string) (string, bool) {
+	if !hasDotDot(abs) {
+		return abs, false
+	}
+	_, made, unknown := g.dotDotTarget(abs)
+	if unknown {
+		g.runTimeRead = true // read when the command runs, through what the line makes
+		return abs, true
+	}
+	if made != "" {
+		return made, false
+	}
+	return abs, false
+}
+
+// readExecAlt reads a file the line copied from one of several sources
+// (cp x.sh /tmp/y.sh after a cd the guard cannot pin down): the text of
+// every one that can be read, as one.
+func (g *guardRun) readExecAlt(srcs []string) execRead {
+	if g.altDepth > 4 {
+		// Copies of copies after cds the guard cannot pin down: too many
+		// files the script may be to check.
+		return execRead{kind: readBudget, why: whyBudget, stale: true}
+	}
+	g.altDepth++
+	defer func() { g.altDepth-- }()
+	rs := make([]execRead, 0, len(srcs))
+	for _, s := range srcs {
+		rs = append(rs, g.readExec(s))
+	}
+	out := joinReads(rs)
+	out.stale = true
+	return out
 }
 
 // readExecDisk reads a local file with readDisk's safety rules (stat and
@@ -191,7 +406,11 @@ func (g *guardRun) readExec(abs string) execRead {
 // maxLocalScript bytes counts against maxLocalBytes, a larger one (up to
 // maxScanFile) against maxScanFileBytes.
 func (g *guardRun) readExecDisk(abs string) execRead {
-	st, err := os.Stat(abs)
+	if _, own := g.fs.ownCwd(abs); own || g.fs.ownDescriptor(abs) {
+		// bash /dev/fd/9 9<<EOF: the command's descriptor, not the hook's.
+		return execRead{kind: readUnknown, why: whySystem}
+	}
+	st, err := g.fs.stat(abs)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return execRead{kind: readMissing, why: whyMissing}
@@ -202,7 +421,7 @@ func (g *guardRun) readExecDisk(abs string) execRead {
 	case st.Size() > maxScanFile:
 		return execRead{kind: readUnknown, why: "larger than 1 MB"}
 	}
-	real, err := filepath.EvalSymlinks(abs)
+	real, err := g.fs.evalSymlinks(abs)
 	if err != nil {
 		return execRead{kind: readUnknown, why: whyUnreadable}
 	}
@@ -211,46 +430,39 @@ func (g *guardRun) readExecDisk(abs string) execRead {
 			return execRead{kind: readUnknown, why: whySystem, real: real}
 		}
 	}
-	f, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_NOCTTY, 0)
+	scanLeft, localLeft := int64(maxScanFileBytes-g.scanFileBytes), int64(maxLocalBytes-g.localBytes)
+	fits := func(size int64) bool { // the byte budget for a file of its size
+		if size > maxLocalScript {
+			return size <= maxScanFile && size <= scanLeft
+		}
+		return size <= localLeft
+	}
+	fr, err := g.fs.readFile(real, st, isBinary, fits)
 	if err != nil {
+		// Unreadable, or the deadline came first (the view is expired
+		// then, so the check asks: budgetFinding).
 		return execRead{kind: readUnknown, why: whyUnreadable, real: real}
 	}
-	defer f.Close()
-	fst, err := f.Stat()
-	if err != nil || !fst.Mode().IsRegular() || !os.SameFile(st, fst) || fst.Size() > maxScanFile {
+	size := fr.fi.Size()
+	switch {
+	case size > maxScanFile:
 		return execRead{kind: readUnknown, why: whyUnreadable, real: real}
-	}
-	size := fst.Size()
-	head := make([]byte, min(size, sniffBytes))
-	if _, err := io.ReadFull(f, head); err != nil {
-		return execRead{kind: readUnknown, why: whyUnreadable, real: real}
-	}
-	if isBinary(head) {
+	case isBinary(fr.data):
 		return execRead{kind: readBinary, real: real}
+	case fr.stopped:
+		return execRead{kind: readBudget, why: whyBudget, real: real}
 	}
 	kind := readText
 	if size > maxLocalScript {
 		kind = readScan
-		if g.scanFileBytes+int(size) > maxScanFileBytes {
-			return execRead{kind: readBudget, why: whyBudget, real: real}
-		}
-	} else if g.localBytes+int(size) > maxLocalBytes {
-		return execRead{kind: readBudget, why: whyBudget, real: real}
-	}
-	rest, err := io.ReadAll(io.LimitReader(f, size-int64(len(head))))
-	if err != nil {
-		return execRead{kind: readUnknown, why: whyUnreadable, real: real}
-	}
-	n := len(head) + len(rest)
-	if kind == readScan {
-		g.scanFileBytes += n
+		g.scanFileBytes += len(fr.data)
 	} else {
-		g.localBytes += n
+		g.localBytes += len(fr.data)
 	}
 	// Shells skip NUL bytes (dash) or refuse only a NUL on the first line
 	// (bash): a NUL anywhere must not hide the rest of the script, so the
 	// text is evaluated without them.
-	text := strings.ReplaceAll(string(head)+string(rest), "\x00", "")
+	text := strings.ReplaceAll(string(fr.data), "\x00", "")
 	return execRead{text: text, kind: kind, real: real}
 }
 
@@ -319,6 +531,34 @@ func classifyScript(text string) scriptKind {
 // the directory may be one the guard does not know: the caller then
 // applies the unknown-script policy as well as following the candidates.
 func (g *guardRun) execCandidates(p string) (cands []string, known bool) {
+	cands, known = g.spelledCandidates(p)
+	if g.fs == nil || strings.ContainsAny(p, "*?[") {
+		// No view (CheckFlowFileWrite, which only classifies names): no
+		// lookups without a deadline. A pattern: not looked up.
+		return cands, known
+	}
+	var out []string
+	for _, c := range cands {
+		if rest, own := g.fs.ownCwd(c); own {
+			// /proc/self/cwd/x: x in the command's working directory.
+			dirs := g.candidateDirs()
+			known = known && !g.dirsUnknown && len(dirs) > 0
+			for _, d := range dirs {
+				if oc := joinFile(d, rest); !contains(out, oc) {
+					out = append(out, oc)
+				}
+			}
+			continue
+		}
+		if !contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out, known
+}
+
+// spelledCandidates are execCandidates as spelled.
+func (g *guardRun) spelledCandidates(p string) (cands []string, known bool) {
 	switch {
 	case p == "":
 		return nil, true
@@ -327,8 +567,11 @@ func (g *guardRun) execCandidates(p string) (cands []string, known bool) {
 		if err != nil || home == "" {
 			return nil, false
 		}
-		return []string{filepath.Join(home, strings.TrimPrefix(p[1:], "/"))}, true
+		return []string{joinFile(home, strings.TrimPrefix(p[1:], "/"))}, true
 	case filepath.IsAbs(p):
+		if hasDotDot(p) {
+			return []string{p}, true // see joinFile
+		}
 		return []string{filepath.Clean(p)}, true
 	case p == "~-" || strings.HasPrefix(p, "~-/"):
 		return nil, false // $OLDPWD
@@ -336,11 +579,44 @@ func (g *guardRun) execCandidates(p string) (cands []string, known bool) {
 		p = "." + p[2:] // $PWD
 	}
 	for _, d := range g.candidateDirs() {
-		if c := filepath.Join(d, p); !contains(cands, c) {
+		if c := joinFile(d, p); !contains(cands, c) {
 			cands = append(cands, c)
 		}
 	}
 	return cands, !g.dirsUnknown
+}
+
+// joinFile joins the relative path p to directory d for a file the
+// command opens: cleaned, unless d or p has a ".." (the kernel goes up
+// from where the part before it resolves: lk/../x is not x when lk is a
+// symlink), which is then left to the lookups.
+func joinFile(d, p string) string {
+	if hasDotDot(d) || hasDotDot(p) {
+		return joinRaw(d, p)
+	}
+	return filepath.Join(d, p)
+}
+
+// cdJoin is the directory a cd to dir (relative to base, or absolute)
+// changes to: see chdir.
+func (g *guardRun) cdJoin(base, dir string, physical bool) string {
+	if !physical || !hasDotDot(dir) {
+		return filepath.Join(base, dir)
+	}
+	return g.physicalDir(joinFile(base, dir))
+}
+
+// physicalDir is the directory d as the kernel resolves it when d has a
+// "..", d cleaned when it has none or does not resolve (a chdir there
+// fails).
+func (g *guardRun) physicalDir(d string) string {
+	if !hasDotDot(d) {
+		return filepath.Clean(d)
+	}
+	if r, err := g.fs.evalSymlinks(d); err == nil {
+		return r
+	}
+	return filepath.Clean(d)
 }
 
 // candidateDirs are the directories a relative local path may be resolved
@@ -401,10 +677,19 @@ func (g *guardRun) noteCd(name string, args []eword) {
 		return
 	}
 	rest := args
+	physical := false // cd -P: the directory as the kernel resolves it (cd -L, the default: as spelled)
 	for len(rest) > 0 && !rest[0].dynamic && len(rest[0].text) > 1 && rest[0].text[0] == '-' {
 		if rest[0].text == "--" {
 			rest = rest[1:]
 			break
+		}
+		for _, c := range rest[0].text[1:] {
+			switch c {
+			case 'P':
+				physical = true
+			case 'L':
+				physical = false
+			}
 		}
 		rest = rest[1:]
 	}
@@ -413,7 +698,7 @@ func (g *guardRun) noteCd(name string, args []eword) {
 			g.dirsUnknown = true // swaps the top two directories
 			return
 		}
-		g.chdir(eword{text: "~"})
+		g.chdir(eword{text: "~"}, physical)
 		return
 	}
 	dir := rest[0].text
@@ -421,14 +706,18 @@ func (g *guardRun) noteCd(name string, args []eword) {
 		g.dirsUnknown = true
 		return
 	}
-	g.chdir(rest[0])
+	g.chdir(rest[0], physical)
 }
 
 // chdir adds the directory w (as cd, env -C or sudo -D names it) to the
 // candidate working directories. A directory the guard cannot resolve
 // marks the directory as possibly unknown and keeps its literal tail
 // ("adhoc" of "$XDG_CONFIG_HOME/adhoc") for protected-file matching.
-func (g *guardRun) chdir(w eword) {
+// physical: the process changes to the directory the kernel resolves
+// (chdir(2): env -C, sudo -D, make -C, cd -P), so a ".." goes up from
+// where the part before it leads; else (cd, cd -L) the shell cleans the
+// spelling first.
+func (g *guardRun) chdir(w eword, physical bool) {
 	if w.dynamic {
 		g.dirsUnknown = true
 		if tail := literalTail(w.text); tail != "" && !contains(g.dirTails, tail) && len(g.dirTails) < maxExecDirs {
@@ -445,12 +734,12 @@ func (g *guardRun) chdir(w eword) {
 			g.dirsUnknown = true
 			return
 		}
-		add = []string{filepath.Join(home, strings.TrimPrefix(dir[1:], "/"))}
+		add = []string{g.cdJoin(home, strings.TrimPrefix(dir[1:], "/"), physical)}
 	case filepath.IsAbs(dir):
-		add = []string{filepath.Clean(dir)}
+		add = []string{g.cdJoin("/", dir, physical)}
 	default:
 		for _, d := range g.candidateDirs() {
-			add = append(add, filepath.Join(d, dir))
+			add = append(add, g.cdJoin(d, dir, physical))
 		}
 		if len(add) == 0 {
 			g.dirsUnknown = true
@@ -468,6 +757,42 @@ func (g *guardRun) chdir(w eword) {
 		g.execDirs = g.execDirs[:maxExecDirs]
 		g.dirsUnknown = true
 	}
+}
+
+// dotDotTarget is, for the absolute path p with a "..", the file the
+// kernel opens when the part before the last ".." does not resolve now:
+//   - unknown when the line may make that part a symlink (ln -s /mnt lk &&
+//     x lk/../y: fsRisk) or it cannot be looked up (no permission, too
+//     slow); rest is then the literal path after the last "..";
+//   - else made, the path with the missing directories taken as real ones
+//     (mkdir -p lk/../nd && x lk/../nd/../y is y in lk's parent).
+//
+// All are empty when the part before the last ".." resolves (the walk
+// then follows p as the kernel does) or p has no "..".
+func (g *guardRun) dotDotTarget(p string) (rest, made string, unknown bool) {
+	if !filepath.IsAbs(p) {
+		return "", "", false
+	}
+	before, rest, ok := beforeLastDotDot(p)
+	if !ok {
+		return "", "", false
+	}
+	if g.mayBeLink(before) {
+		// ln -sfn /mnt lk && x lk/../y, mv d d.old && ln -s /mnt d: the
+		// entry the line puts there decides, whatever is there now.
+		return rest, "", true
+	}
+	_, err := g.fs.evalSymlinks(before)
+	switch {
+	case err == nil:
+		return "", "", false
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		if c, ok := g.fs.madeAt(p); ok {
+			return rest, c, false
+		}
+		return "", "", false
+	}
+	return rest, "", true
 }
 
 // unknownScript applies the policy for a local program the guard cannot
@@ -494,7 +819,7 @@ func (g *guardRun) execFile(w eword, via execVia, env *evalEnv, depth int) bool 
 		// find -exec bash {} or xargs -I{} bash {}: the file is chosen at
 		// run time, so the guard cannot tell what runs.
 		if len(g.hosts) > 0 {
-			g.add(finding{kind: findOpaque, host: "?", pattern: PatternTooComplex, cmd: g.raw})
+			g.add(finding{kind: findOpaque, host: "?", pattern: PatternTooComplex, note: noteRunTime, cmd: g.raw})
 		}
 		g.unknownScript()
 		return via != viaPath
@@ -544,11 +869,49 @@ func (g *guardRun) followCandidates(cands []string, w eword, via execVia, env *e
 	if via != viaInterp {
 		lang, safe = "", false
 	}
-	for _, abs := range cands {
+	// The candidates are alternatives (the directories a cd may have led
+	// to): each file is what is there when the command opens it, before
+	// any of them runs, so all are read first. Following one (its ssh, a
+	// file it writes) does not change what another would read.
+	type candRead struct {
+		unknown bool
+		r       execRead
+	}
+	reads := make([]candRead, len(cands))
+	for i, abs := range cands {
 		if g.exhausted {
 			break
 		}
+		_, made, unknown := g.dotDotTarget(abs)
+		if unknown {
+			reads[i].unknown = true
+			continue
+		}
+		// readExec reads the file the kernel opens: made on the line
+		// (mkdir -p out && cd out && ../configure) when made != "".
+		// A program on the line may have made a part of it something
+		// else than a directory (tar x, python3 -c): as for any file it
+		// may have changed, the line is scanned too.
+		madeRisk := made != "" && g.dotDotLinkRisk()
 		r := g.readExec(abs)
+		r.stale = r.stale || madeRisk
+		reads[i].r = r
+	}
+	for i, abs := range cands {
+		if g.exhausted {
+			break
+		}
+		if reads[i].unknown {
+			// The file is chosen when the command runs (lk/../x after the
+			// line makes lk), as for find -exec bash {}.
+			if len(g.hosts) > 0 {
+				g.add(finding{kind: findOpaque, host: "?", pattern: PatternTooComplex, note: noteRunTime, cmd: g.raw})
+			}
+			g.unknownScript()
+			handled = true
+			continue
+		}
+		r := reads[i].r
 		switch r.kind {
 		case readMissing:
 			if r.stale {
@@ -565,6 +928,15 @@ func (g *guardRun) followCandidates(cands []string, w eword, via execVia, env *e
 			handled = true
 			continue
 		case readUnknown:
+			if r.opaque {
+				// What the descriptor is open on is not known.
+				if len(g.hosts) > 0 {
+					g.add(finding{kind: findOpaque, host: "?", pattern: PatternTooComplex, note: noteRunTime, cmd: g.raw})
+				}
+				g.unknownScript()
+				handled = true
+				continue
+			}
 			if via != viaPath {
 				g.unknownScript()
 			}
@@ -615,7 +987,12 @@ func (g *guardRun) execProcSubst(inner string, via execVia, env *evalEnv, depth 
 		g.unknownScript()
 		return
 	}
+	saved := g.fdScopes
+	if b := g.cmdScopeBase; b <= len(saved) {
+		g.fdScopes = saved[:b:b] // expanded before the command's redirections
+	}
 	out, kind := g.staticScript(s, env, depth+1, true)
+	g.fdScopes = saved
 	if kind != stStatic {
 		g.unknownScript()
 		return
@@ -646,6 +1023,25 @@ func (g *guardRun) noteCopy(name string, args []eword) {
 	case "rsync":
 		g.noteRemoteCopy(operands(args, "eBTfM", rsyncArgLong, true))
 		return
+	case "mkdir":
+		g.noteMkdir(args)
+		return
+	case "rm", "unlink", "rmdir":
+		// rm -f cur && ln -s rel cur: cur is gone when ln runs.
+		if g.movedAway == nil {
+			g.madeEntries, g.movedAway = map[string]madeEntry{}, map[string]bool{}
+		}
+		for _, op := range operandsWith(args, "", nil) {
+			if op.dynamic {
+				continue
+			}
+			if cands, ok := g.execCandidates(op.text); ok {
+				for _, c := range cands {
+					g.movedAway[filepath.Clean(c)] = true
+				}
+			}
+		}
+		return
 	case "cp", "mv", "ln":
 		ops = operandsWith(args, "St", []string{"--suffix", "--target-directory"})
 	case "install":
@@ -653,30 +1049,336 @@ func (g *guardRun) noteCopy(name string, args []eword) {
 	default:
 		return
 	}
-	if targetDirOpt(args) != nil || len(ops) != 2 || ops[0].dynamic || ops[1].dynamic {
-		return
-	}
-	dsts, ok := g.execCandidates(ops[1].text)
-	if !ok {
-		return
-	}
-	symlink := name == "ln" && hasOpt(args, "-s", "--symbolic") || name == "ln" && shortFlag(args, 's')
-	for _, d := range dsts {
-		if st, err := os.Stat(d); err == nil && st.IsDir() {
-			d = filepath.Join(d, filepath.Base(ops[0].text))
+	if targetDirOpt(name, args) != nil || len(ops) != 2 || ops[0].dynamic || ops[1].dynamic {
+		if name == "ln" {
+			g.noteUnpairedLinks(args, ops)
 		}
-		src := ops[0].text
-		var srcs []string
-		if symlink && !filepath.IsAbs(src) && !strings.HasPrefix(src, "~") {
-			srcs = []string{filepath.Join(filepath.Dir(d), src)} // relative to the link
-		} else if srcs, ok = g.execCandidates(src); !ok || len(srcs) == 0 {
+		return
+	}
+	src, dst := ops[0].text, ops[1].text
+	// ln -n/-T, cp/mv -T: a destination that is a directory (or a link to
+	// one) now is replaced, not entered.
+	noDeref := hasOpt(args, "--no-dereference", "--no-target-directory") || shortFlag(args, 'T') || name == "ln" && shortFlag(args, 'n')
+	symlink := name == "ln" && hasOpt(args, "-s", "--symbolic") || name == "ln" && shortFlag(args, 's')
+	relative := name == "ln" && (hasOpt(args, "-r", "--relative") || shortFlag(args, 'r'))
+	isRel := func(p string) bool { return !filepath.IsAbs(p) && !strings.HasPrefix(p, "~") }
+	// Each destination with the sources it may be: a relative source and
+	// destination are in the same directory, whichever of the candidate
+	// directories the command runs in; otherwise every source candidate.
+	type pair struct {
+		d    string
+		srcs []string
+	}
+	var pairs []pair
+	if g.madeEntries == nil {
+		g.madeEntries, g.movedAway = map[string]madeEntry{}, map[string]bool{}
+	}
+	if isRel(src) && isRel(dst) && !strings.ContainsAny(src+dst, "*?[") {
+		// After a cd to a directory the guard cannot name, in each one it
+		// reads a later script in (candidateDirs): the source is in the
+		// same directory as the copy, whichever that is.
+		for _, d := range g.candidateDirs() {
+			pairs = append(pairs, pair{joinFile(d, dst), []string{joinFile(d, src)}})
+		}
+	} else {
+		dsts, ok := g.execCandidates(dst)
+		if !ok {
+			return
+		}
+		srcs, sok := g.execCandidates(src)
+		for _, d := range dsts {
+			pairs = append(pairs, pair{d, srcs})
+		}
+		if !sok && !(symlink && !relative && isRel(src)) {
+			pairs = nil
+		}
+	}
+	// out/, . and ..: a directory, entered, never replaced; when it is
+	// not there now the line makes it first (mkdir), or the copy fails.
+	// So is a missing name mkdir on the line makes.
+	db := filepath.Base(dst)
+	dirSpelled := strings.HasSuffix(dst, "/") || db == "." || db == ".."
+	for _, pr := range pairs {
+		d, srcs := pr.d, pr.srcs
+		st, err := g.fs.stat(d)
+		dirSpelled := dirSpelled || err != nil && g.madeDirs[filepath.Clean(d)]
+		switch {
+		case err == nil && st.IsDir() && !noDeref:
+			if symlink && g.movedAway[filepath.Clean(d)] {
+				// mv d d.old && ln -s /mnt d, rm -f cur && ln -s rel cur:
+				// d is no longer there when ln runs, so the link may be d
+				// itself, to the source.
+				ls := srcs
+				if !relative && isRel(src) {
+					ls = []string{joinFile(filepath.Dir(d), src)}
+				}
+				g.madeEntries[filepath.Clean(d)] = madeEntry{symlink: true, srcs: ls}
+			}
+			d = joinFile(d, filepath.Base(src))
+		case err != nil && dirSpelled:
+			if !symlink && db != "." && db != ".." && !g.madeDirs[filepath.Clean(d)] && g.mayBeRealDir(srcs) {
+				// cp -r d out/, mv d out/ with no out: out is the copy.
+				g.madeEntries[filepath.Clean(d)] = madeEntry{srcs: srcs}
+			}
+			d = joinFile(d, filepath.Base(src))
+		}
+		if symlink && !relative && isRel(src) {
+			// Relative to the link's directory, a ".." resolved by the
+			// lookups as the kernel does (lk/x -> ../y is lk's target's
+			// parent's y).
+			srcs = []string{joinFile(filepath.Dir(d), src)}
+		}
+		if len(srcs) == 0 {
 			continue
 		}
 		if g.copies == nil {
-			g.copies = map[string]string{}
+			g.copies, g.copySpell, g.copyAlt = map[string]string{}, map[string]string{}, map[string][]string{}
 		}
-		g.copies[d] = srcs[0]
+		key := filepath.Clean(d) // one entry per file, as recordWrites: the last copy wins
+		if len(srcs) == 1 && g.copiedFrom(srcs[0], key) {
+			// cp t u && cp u t: t is what it was (its first source).
+		} else {
+			g.copies[key], g.copySpell[key] = srcs[0], d
+			if len(srcs) > 1 {
+				g.copyAlt[key] = srcs
+			} else {
+				delete(g.copyAlt, key)
+			}
+		}
+		g.madeEntries[key] = madeEntry{symlink: symlink, srcs: srcs}
+		if name == "mv" {
+			for _, sc := range srcs {
+				g.movedAway[filepath.Clean(sc)] = true
+			}
+		}
 	}
+}
+
+// noteUnpairedLinks records where an ln the guard cannot pair with its
+// sources puts its links (copyDests: one operand -> here, -t DIR or
+// several sources -> DIR/<base>), for mayBeLink. Only a destination the
+// guard cannot name may be any path (linkDestDyn); one in a directory it
+// cannot name but with a literal last name ("$ROOT/config.local.yaml") is
+// a link of that name anywhere (linkDestTails).
+func (g *guardRun) noteUnpairedLinks(args, ops []eword) {
+	if shortFlag(args, 't') && targetDirOpt("ln", args) == nil {
+		g.linkDestDyn = true // ln -st DIR: a -t the option parser does not see
+		return
+	}
+	if g.madeEntries == nil {
+		g.madeEntries, g.movedAway = map[string]madeEntry{}, map[string]bool{}
+	}
+	dests := g.copyDests("ln", args, ops)
+	if len(ops) == 1 && targetDirOpt("ln", args) == nil {
+		// ln -s "$ROOT/config.yaml": a link named config.yaml, here.
+		base := path.Base(ops[0].text)
+		if ops[0].dynamic {
+			base = path.Base(literalTail(ops[0].text))
+		}
+		dests = []eword{{text: base}}
+	}
+	if len(dests) == 0 {
+		g.linkDestDyn = true
+		return
+	}
+	for _, d := range dests {
+		if d.dynamic {
+			t := path.Base(literalTail(d.text))
+			if t == "" || t == "." || t == ".." || t == "/" || strings.HasSuffix(d.text, "/") || strings.ContainsAny(t, "*?[") {
+				g.linkDestDyn = true
+				continue
+			}
+			g.linkDestTails = append(g.linkDestTails, t)
+			continue
+		}
+		b := path.Base(d.text)
+		if d.text == "" || b == "." || b == ".." || b == "/" || strings.ContainsAny(d.text, "*?[") {
+			g.linkDestDyn = true // a glob source names no one link
+			continue
+		}
+		cands, ok := g.execCandidates(d.text)
+		if !ok || len(cands) == 0 {
+			g.linkDestDyn = true
+			continue
+		}
+		for _, c := range cands {
+			g.madeEntries[filepath.Clean(c)] = madeEntry{symlink: true}
+		}
+	}
+}
+
+// copiedFrom reports whether src is, through the line's copies, a copy of
+// key itself.
+func (g *guardRun) copiedFrom(src, key string) bool {
+	seen := map[string]bool{}
+	for c := filepath.Clean(src); !seen[c]; {
+		if c == key {
+			return true
+		}
+		seen[c] = true
+		next, ok := g.copies[c]
+		if !ok {
+			return false
+		}
+		c = filepath.Clean(next)
+	}
+	return false
+}
+
+// noteMkdir records the directories mkdir on the line may make (mkdir -p
+// a/b: a and a/b), for a cp, mv or ln into one later (noteCopy).
+func (g *guardRun) noteMkdir(args []eword) {
+	if g.dirsUnknown {
+		return
+	}
+	for _, op := range operandsWith(args, "mZ", []string{"--mode", "--context"}) {
+		if op.dynamic || strings.ContainsAny(op.text, "*?[") {
+			continue
+		}
+		cands, ok := g.execCandidates(op.text)
+		if !ok {
+			continue
+		}
+		if g.madeDirs == nil {
+			g.madeDirs = map[string]bool{}
+		}
+		for _, c := range cands {
+			for d := filepath.Clean(c); d != "/" && d != "."; d = filepath.Dir(d) {
+				g.madeDirs[d] = true
+			}
+		}
+	}
+}
+
+// underMade returns, for a path under an entry the line copies, moves or
+// links (cp -r src dst, mv a b, ln -sfn releases/v2 current), the same
+// path in each source.
+func (g *guardRun) underMade(paths ...string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range paths {
+		b := filepath.Clean(p)
+		for k, e := range g.madeEntries {
+			if !strings.HasPrefix(b, k+"/") {
+				continue
+			}
+			for _, s := range e.srcs {
+				if c := joinFile(s, b[len(k)+1:]); !seen[c] {
+					seen[c] = true
+					out = append(out, c)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// mayBeRealDir reports whether one of the sources may be a directory (not
+// a symlink to one): a copy or move of it to a missing DIR/ makes DIR.
+func (g *guardRun) mayBeRealDir(srcs []string) bool {
+	for _, s := range srcs {
+		fi, err := g.fs.lstat(s)
+		if err != nil && hasDotDot(s) {
+			if m, ok := g.fs.madeAt(filepath.Dir(s)); ok {
+				fi, err = g.fs.lstat(joinRaw(m, filepath.Base(s)))
+			}
+		}
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		case err != nil || fi.IsDir():
+			return true
+		}
+	}
+	return false
+}
+
+// madeEntry is what a cp, mv, ln or install on the line puts at its
+// destination: a symlink (ln -s), or what its sources are.
+type madeEntry struct {
+	symlink bool
+	srcs    []string
+}
+
+// mayBeLink reports whether the line may have made the path p, or a
+// directory above it, a symlink by the time a later command opens it:
+// an ln -s destination, a copy, move or hard link of an entry that is a
+// symlink or cannot be looked up, or any ln the guard cannot place.
+func (g *guardRun) mayBeLink(p string) bool { return g.mayBeLinkDepth(p, 0) }
+
+func (g *guardRun) mayBeLinkDepth(p string, depth int) bool {
+	if g.linkDestDyn || depth > 4 {
+		return g.linkDestDyn || len(g.madeEntries) > 0 || len(g.linkDestTails) > 0
+	}
+	b := filepath.Clean(p)
+	for a := b; len(g.linkDestTails) > 0; a = filepath.Dir(a) {
+		// ln -sf X "$ROOT/lk": any lk may be that link.
+		if slices.Contains(g.linkDestTails, filepath.Base(a)) {
+			return true
+		}
+		if a == "/" || a == "." {
+			break
+		}
+	}
+	for k, e := range g.madeEntries {
+		if kb := filepath.Base(k); strings.ContainsAny(kb, "*?[") {
+			// ln -s OTHER/* . : a link for every name the glob matches.
+			if dir := filepath.Dir(k); strings.HasPrefix(b, dir+"/") {
+				first, _, _ := strings.Cut(b[len(dir)+1:], "/")
+				if ok, err := filepath.Match(kb, first); ok || err != nil {
+					return true
+				}
+			}
+			continue
+		}
+		if b != k && !strings.HasPrefix(b, k+"/") {
+			continue
+		}
+		if e.symlink {
+			return true
+		}
+		sub := strings.TrimPrefix(b, k)
+		for _, s := range e.srcs {
+			// s itself, and each entry under it down to the one at p
+			// (spelled as given: the kernel resolves a ".." in it).
+			cur := s
+			parts := strings.Split(strings.Trim(sub, "/"), "/")
+		walk:
+			for i := -1; i < len(parts); i++ {
+				if i >= 0 {
+					if parts[i] == "" {
+						continue
+					}
+					cur = joinFile(cur, parts[i])
+				}
+				if g.mayBeLinkDepth(cur, depth+1) {
+					return true
+				}
+				fi, err := g.fs.lstat(cur)
+				if err != nil && hasDotDot(cur) {
+					// cd newd && cp ../x . after mkdir newd: the source is
+					// where the kernel finds it once newd is made. The
+					// entry itself is not followed (it may be the link).
+					dir, base := filepath.Dir(cur), filepath.Base(cur)
+					if base == ".." || base == "." {
+						dir, base = cur, ""
+					}
+					if m, ok := g.fs.madeAt(dir); ok {
+						fi, err = g.fs.lstat(joinRaw(m, base))
+					}
+				}
+				switch {
+				case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+					// No such source (and nothing on the line makes it):
+					// the copy fails there, nothing is made.
+					break walk
+				case err != nil || fi.Mode()&os.ModeSymlink != 0:
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // noteRemoteCopy remembers the local files scp or rsync puts on a host
@@ -1204,4 +1906,50 @@ func interpScriptArg(name string, args []eword) int {
 		}
 	}
 	return -1
+}
+
+// dotDotLinkRisk reports whether a program may have made a part of a
+// path a symlink by the time the command being evaluated opens it (a
+// ".." after a directory madeAt assumes is made by mkdir): one evaluated
+// before it, or one that runs alongside it, a & job or a pipe on the line
+// or in a script being followed (fsRisk then counts the whole text). A
+// link maker later on an && / || / ; line runs after the command has
+// resolved its paths, and the command itself (cp, python3) resolves its
+// own paths before it runs.
+func (g *guardRun) dotDotLinkRisk() bool {
+	if g.linkRiskPrior {
+		return true
+	}
+	if !g.fsRisk() {
+		return false
+	}
+	if !onlyAndOr(g.raw) {
+		return true
+	}
+	for _, f := range g.scripts {
+		if !onlyAndOr(f.text) {
+			return true
+		}
+	}
+	return false
+}
+
+// onlyAndOr reports whether every & and | in raw is part of &&, ||, >&,
+// <& or &> (no job runs alongside another).
+func onlyAndOr(raw string) bool {
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c != '&' && c != '|' {
+			continue
+		}
+		if i+1 < len(raw) && raw[i+1] == c {
+			i++
+			continue
+		}
+		if c == '&' && (i > 0 && (raw[i-1] == '>' || raw[i-1] == '<') || i+1 < len(raw) && raw[i+1] == '>') {
+			continue
+		}
+		return false
+	}
+	return true
 }

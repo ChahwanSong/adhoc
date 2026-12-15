@@ -1141,6 +1141,21 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   바쁘면 읽기 전용 명령도 `did not finish in time`으로 물었습니다. 이 사유는 이제 어디서 느렸는지 적습니다(`reading
   adhoc's config and host list; the disk or the machine is slow` 또는 `reading the command and the scripts it runs`).
   명령이 위험하다는 뜻이 아니라 검사를 못 했다는 뜻이라, `[guard] allow`·`disable`이나 점검 창으로는 없어지지 않습니다.
+  v0.11.4부터 경로 확인(인자가 심볼릭 링크·하드 링크로 adhoc의 소켓이나 가드 입력 파일에 닿는지)은 검사 한 번 안에서
+  같은 경로를 한 번만 묻고, 스크립트가 적은 경로는 미리 16개씩 함께 물어 왕복 시간을 겹칩니다(검사에 지금 필요한
+  조회는 줄을 서지 않고 바로). 답은 커널의 조회이거나, 커널이 없다·디렉터리가 아니라고 답한 상위 경로에서 나온
+  것입니다(폴더 목록으로 추측하지 않음). 그래서 작업 폴더가 sshfs·NFS여도 `bash run-tests.sh` 같은 스크립트가
+  `did not finish in time`으로 묻지 않습니다. 그래도 경로 확인이나 스크립트 읽기가 2초 안에 끝나지 않으면(마운트가
+  멈춰도, `open`만 멈춰도 2초에 답함) `file system too slow to check`로 확인합니다(무인 실행은 거부). 시간이 파일
+  시스템이 아니라 검사 자체에 들었으면 `command too complex to check`입니다. 경로는 커널처럼 풉니다: 심볼릭 링크 뒤의
+  `..`는 링크 대상의 부모로 가고, `/proc/self/cwd`·`/dev/fd/N`은 hook이 아니라 명령 자신의 작업 폴더·디스크립터입니다
+  (`bash /dev/fd/9 9<x.sh`는 `x.sh`를, `cd sub && bash /proc/self/cwd/x.sh`는 `sub/x.sh`를 읽음). 끊어진 심볼릭 링크에
+  쓰면 링크 대상에 쓰는 것으로 봅니다. 줄이 `cd` 뒤에 쓴 스크립트도 기록해 검사하고(`cd build && cat > run.sh <<EOF …
+  EOF; bash run.sh`), 기록이 어느 파일인지 확실하지 않으면 디스크의 파일도 함께 검사합니다. 파일을 바꿀 수 있는 명령
+  뒤에 stdin으로 읽는 스크립트(`make && bash < x.sh`)는 지금 내용과 줄의 글자를 검사합니다. 줄이 링크를 바꾸거나 폴더를
+  복사·이동한 뒤 그 아래 스크립트(`ln -sfn releases/v2 current && ./current/run.sh`)는 새 대상의 파일도 검사합니다. 무엇을
+  가리키는지 풀 수 없는 디스크립터(`bash /dev/fd/3`인데 줄이 3을 열지 않음)나, 줄이 그 자리에 링크를 만들 수 있는 `..`
+  경로로 돌거나 읽는 스크립트(`bash < lk/../x.sh`)는 `command too complex to check`(돌 때 정해지는 스크립트)로 확인합니다.
 - **가드 설정 보호 (v0.10)**: 가드가 읽는 파일 — adhoc의 `config.toml`과 `hosts.toml`(`ADHOC_HOME`·`ADHOC_CONFIG`·
   `ADHOC_HOSTS` 반영), adhoc이 읽는 ssh 설정과 그것이 `Include`하는 모든 파일(패턴 그대로, 새로 맞는 파일도 포함),
   `hosts-cache.json`, 설치된 adhoc 플러그인 폴더(가드를 구현하는 `hooks.json`과 `bin/adhoc`) — 를 claude가 바꾸려 하면
@@ -1305,7 +1320,7 @@ adhoc 세션의 claude가 Bash 도구로 원격 호스트에 위험한 명령을
   `hdparm --security-erase`, `cryptsetup luksErase|erase`, `zpool labelclear`, `rbd rm|remove`, `rados purge`,
   `xfs_repair -L`, 스위치 `erase`·`write erase`(`wr er`, `wr e`)·`copy /erase`·`delete`·`format flash:`·`boot system`·Junos
   `request system zeroize` 등; 설정으로도 덮을 수 없음, 설정의 `never`로 더할 수만 있음), base64 등으로 만든 명령, 로컬 스크립트·tmux `send-keys`를 거친 명령, 읽을 수 없거나
-  가드가 끝까지 검사하지 못한(너무 복잡한) 명령, critical 호스트의 쓰기 규칙, 보호 파일, 가드 자기보호 규칙, **도구가
+  가드가 끝까지 검사하지 못한(너무 복잡하거나 경로 확인이 제때 끝나지 않은) 명령, critical 호스트의 쓰기 규칙, 보호 파일, 가드 자기보호 규칙, **도구가
   자기 설정으로 호스트를 정하는 명령**(`ssh -F`/`-o Include`, `ansible`·`ansible-playbook`의 모든 대상, `pdsh -g`·
   `clush -g`·`@그룹`; 그 설정이 다른 호스트나 더 많은 호스트를 가리킬 수 있음 — 호스트 이름을 직접 쓰면 덮임), 그리고
   체크박스를 켜지 않았다면 **subagent의 명령**(메인 에이전트만 덮음; subagent가 하나라도 돌고 있으면 메인 에이전트의
@@ -2117,6 +2132,25 @@ sessions (n)" clears every session whose claude has ended, keeping worktrees. Th
 - **No disk writes before the decision (v0.11.3):** the guard hook no longer rewrites a stale hosts cache (only the
   daemon writes it); on a busy disk that fsync made harmless commands ask "did not finish in time". The reason of a real
   timeout now says what was slow: adhoc's config and host list (disk or machine), or the command and its scripts.
+- **Guard on slow file systems (v0.11.4):** the path checks of the self-protection and guard-input rules (does an
+  argument reach adhoc's sockets or a guard input through a symlink or hard link) ask the file system once per path per
+  check, and the paths a script names are looked up together, 16 at a time, before the check reaches them, so the
+  round trips of a network file system overlap; a lookup the check needs now skips the queue. Every answer is the
+  kernel's, or follows from a parent the kernel reported missing or not a directory (nothing is inferred from directory
+  listings). A 40-case test script in an sshfs work directory that timed out after 3 s now passes well inside the
+  deadline (see [docs/verification/v0.11.md](docs/verification/v0.11.md#6-v0114-느린-파일-시스템에서-가드-시간-초과)).
+  If the lookups or the reading of a script still do not finish within the check's 2 s (a hung mount, or one where
+  only `open` hangs, included), the guard asks `file system too slow to check` (denies when unattended); when the time
+  went to the analysis itself, `command too complex to check`. Paths are resolved as the kernel does: a `..` after a
+  symlink goes to the target's parent, `/proc/self/cwd` and `/dev/fd/N` are the command's own working directory and
+  descriptors rather than the hook's (`bash /dev/fd/9 9<x.sh` reads `x.sh`), and a write through a dangling symlink
+  counts as a write to its target. A script the line writes after a `cd` is recorded and checked too (`cd build && cat
+  > run.sh <<EOF … EOF; bash run.sh`); when the guard cannot tell which file a record is, the file on disk is checked as
+  well. A script read on stdin after a command that may change files (`make && bash < x.sh`) is checked as it is now,
+  plus the line's text. A script under a link the line switches or a directory it copies or moves (`ln -sfn
+  releases/v2 current && ./current/run.sh`) is checked in the new target too. A descriptor the guard cannot resolve
+  (`bash /dev/fd/3` with no fd 3 opened on the line) or a script run or read through a `..` after a name the line may
+  make a symlink (`bash < lk/../x.sh`) asks `command too complex to check` (a script chosen at run time).
 - **Performance:** with 20 sessions under 100 hook events/s the daemon stays near 30 MiB RSS, hook-to-sidebar p95 is
   about 74 ms and a sidebar frame renders in under 1 ms ([docs/verification/v0.9.md](docs/verification/v0.9.md)).
 
@@ -2136,8 +2170,9 @@ guard stays silent on asks whose every finding is a dangerous pattern (node main
 coverable` can narrow the patterns. It never prints "allow", so Claude Code's own mode still decides; in
 bypassPermissions/auto/dontAsk (or an unknown mode) nothing else asks, so the popup and chip turn red (the same 24h cap
 applies unless `no_prompt_max` is lower). Critical, unticked and unknown hosts, the hard-coded irreversible patterns
-(rm -rf, mkfs, dd, zpool destroy, switch erase…), unreadable or decoded commands, self-protection, protected files and
-flows are never covered. After six popups without an open in ten minutes the daemon refuses new codes for ten minutes.
+(rm -rf, mkfs, dd, zpool destroy, switch erase…), unreadable or decoded commands, commands the guard could not finish
+checking (too long, too complex, or paths too slow to check), self-protection, protected files and flows are never
+covered. After six popups without an open in ten minutes the daemon refuses new codes for ten minutes.
 The window lives only in daemon memory and ends on expiry, close (`adhoc guard window close`), a new claude, `/clear`,
 relaunch, suspend, kill, quit or a daemon restart (idle close is off unless `idle_close` is set). Session panes get an allowlisted environment (`CLAUDECODE`, `CLAUDE_CODE_*`
 and `TMUX` are stripped). adhoc never writes Claude's settings (`~/.claude`, `~/.claude.json`), never types slash

@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -133,6 +132,9 @@ func (g *guardRun) makeLaunch(name string, args []eword, env *evalEnv, depth int
 	defer g.restoreDirs(saved)
 	if base != "" {
 		cands, known := g.execCandidates(base)
+		for i, c := range cands {
+			cands[i] = g.physicalDir(c) // make -C chdirs: lk/.. is where lk leads, up one
+		}
 		if len(cands) > 0 {
 			g.execDirs = cands
 		}
@@ -174,7 +176,7 @@ func (g *guardRun) justSearch(base string, mc makeCmd, env *evalEnv, depth int) 
 		if g.exhausted {
 			return
 		}
-		jf := justfileFind(d)
+		jf := g.justfileFind(d)
 		if jf == "" {
 			continue
 		}
@@ -189,9 +191,9 @@ func (g *guardRun) justSearch(base string, mc makeCmd, env *evalEnv, depth int) 
 // justfileFind returns the justfile just reads for a run in dir: the
 // first file named justfile or .justfile, in any case, in dir or one of
 // its parents ("" when there is none).
-func justfileFind(dir string) string {
+func (g *guardRun) justfileFind(dir string) string {
 	for i := 0; i < 64; i++ {
-		if ents, err := os.ReadDir(dir); err == nil {
+		if ents, err := g.fs.readDir(dir); err == nil {
 			for _, e := range ents {
 				if n := strings.ToLower(e.Name()); (n == "justfile" || n == ".justfile") && !e.IsDir() {
 					return filepath.Join(dir, e.Name())
@@ -380,6 +382,9 @@ func (g *guardRun) makeFile(abs, typed string, just bool, mc makeCmd, env *evalE
 			// Variable expansion ran over its bound: what the recipes run
 			// is not fully known (they were checked as far as expanded).
 			g.exhausted = true
+			if !g.deadline.IsZero() && time.Now().After(g.deadline) {
+				g.timedOut = true
+			}
 			if len(g.hosts) > 0 {
 				g.add(finding{kind: findOpaque, host: "?", pattern: PatternTooComplex, cmd: g.raw, loc: f.shown})
 			}

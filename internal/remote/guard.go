@@ -64,6 +64,10 @@ const (
 	// files the guard itself reads (config.toml, hosts.toml, the ssh config
 	// and its Includes, the hosts cache, the adhoc plugin).
 	PatternGuardInput = "change to a guard input file"
+	// PatternSlowFS: the path lookups the check needs did not finish
+	// before its deadline (a slow network mount: sshfs, NFS; or very many
+	// paths), so what the command's paths reach is not known.
+	PatternSlowFS = "file system too slow to check"
 	// PatternPaneKeys: keys whose effect depends on the pane (history,
 	// completion, yank, Escape) are typed into what may be an SSH window.
 	PatternPaneKeys = "pane-dependent keys typed into an SSH window"
@@ -83,7 +87,6 @@ const (
 const (
 	maxScanBytes    = 16 << 20
 	maxLocalBytes   = 128 << 10
-	guardDeadline   = 2 * time.Second
 	maxGuardInput   = 64 << 10
 	maxGuardSteps   = 4000
 	maxScriptSteps  = 16000 // once a local script is followed (guard_exec.go)
@@ -92,6 +95,9 @@ const (
 	maxShownHosts   = 5
 	maxShownCommand = 160
 )
+
+// guardDeadline is a variable for the tests (the file system deadline).
+var guardDeadline = 2 * time.Second
 
 // guardExtraLinux are dangerous patterns the guard adds to LinuxDangerous:
 // storage, GPU and BMC operations relevant to the user's nodes.
@@ -277,6 +283,7 @@ func (g *guardRun) critical(t *target) bool {
 
 // guardRun is the state of one Check call.
 type guardRun struct {
+	curScripts  []*shScript // the scripts being evaluated, innermost last (prefetchAfterCd)
 	cfg         config.Guard
 	hosts       []Host
 	byName      map[string]int
@@ -295,7 +302,10 @@ type guardRun struct {
 	matchMemo   map[matchKey][]int
 	sawRemote   bool
 
+	start      time.Time // when the check started
 	deadline   time.Time // the check gives up after this (zero = never)
+	timedOut   bool      // the deadline (not the byte budget) stopped the analysis
+	fs         *fsView   // the check's file system lookups (nil: ask every time)
 	scanBytes  int       // text bytes run through regexps so far
 	overBudget bool      // the work budget ran out: stop scanning, ask
 
@@ -317,6 +327,10 @@ type guardRun struct {
 	// linkRisk: a program evaluated so far may make or replace a file
 	// system entry (fsRisk); linkRiskRaw: the line as typed names one.
 	linkRisk, linkRiskRaw, linkRiskScanned bool
+	// linkRiskPrior: linkRisk once the local command being evaluated has
+	// expanded its words and redirections, before it runs (it resolves
+	// its own paths before it can make a link).
+	linkRiskPrior bool
 
 	flowMode bool // CheckOptions.Flow: check destructive local commands too
 	cdSeen   bool // the command line changes directory: relative paths are unknown
@@ -335,15 +349,31 @@ type guardRun struct {
 	scripts       []*scriptFrame
 	execCache     map[string]execRead
 	scanFileBytes int
-	followed      int               // local script files evaluated or scanned
-	copies        map[string]string // cp/mv/ln/install destination -> source, for scripts run after
-	funcs         map[string]shElem // functions defined in followed local scripts, evaluated when called
-	inFunc        map[string]bool   // functions being evaluated (recursion)
-	funcMemo      map[string]bool   // function calls already evaluated (name, definition, variables, directory)
-	funcDefs      int               // function definitions with a new body so far (part of the memo key)
-	makeStack     []string          // make runs being evaluated (makefile, targets, variables)
-	makeDry       bool              // recipes of make -n are being evaluated (MAKEFLAGS: nested makes are dry too)
-	remoteCopies  map[string]string // host:path a local file was copied to (scp, rsync) -> the local source
+	followed      int                  // local script files evaluated or scanned
+	copies        map[string]string    // cp/mv/ln/install destination (cleaned) -> source, for scripts run after
+	copyAlt       map[string][]string  // copies key -> every source it may be, when the guard cannot pair them (a cd it cannot pin down)
+	madeEntries   map[string]madeEntry // cp/mv/ln/install destination (cleaned) -> what may be there afterwards (mayBeLink)
+	linkDestDyn   bool                 // an ln whose destination the guard cannot name ran on the line
+	linkDestTails []string             // the literal last names of ln destinations in a directory the guard cannot name
+	madeDirs      map[string]bool      // directories mkdir on the line may make (cleaned), parents included
+	runTimeRead   bool                 // a file was read through a link the line makes (lk/../x)
+	altDepth      int                  // nesting of readExecAlt
+	movedAway     map[string]bool      // mv sources on the line (cleaned)
+	copySpell     map[string]string    // copies key -> the destination as spelled (sameSpelling)
+	partialReads  []dirText            // texts of a file read in only some of the directories it may be in (readLocalWhy), or as it is now (staleRead)
+	argv0         argv0Ctx             // $0 of a script a local shell reads on stdin (localSpecial)
+	lastByDir     []dirText            // readLocalWhy's last fully read result, file by file with its directory (stdin)
+	fdScopes      []fdScope            // redirections in effect for the local command being evaluated, outermost first (fdText)
+	execRedirs    []eredir             // redirections exec made on the line (exec 9<file), all of which may be in effect
+	fdDepth       int                  // nesting of fdText (a descriptor redirected to another, or to itself)
+	cmdScopeBase  int                  // scopeBase of the command being run (its words were expanded outside its redirections)
+	funcs         map[string]shElem    // functions defined in followed local scripts, evaluated when called
+	inFunc        map[string]bool      // functions being evaluated (recursion)
+	funcMemo      map[string]bool      // function calls already evaluated (name, definition, variables, directory)
+	funcDefs      int                  // function definitions with a new body so far (part of the memo key)
+	makeStack     []string             // make runs being evaluated (makefile, targets, variables)
+	makeDry       bool                 // recipes of make -n are being evaluated (MAKEFLAGS: nested makes are dry too)
+	remoteCopies  map[string]string    // host:path a local file was copied to (scp, rsync) -> the local source
 
 	protected  *ProtectedFiles // CheckOptions.Protected (nil = none)
 	scriptArgs string          // the arguments of the interpreter script about to be followed (scriptFrame.args)
@@ -604,7 +634,9 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 	} else {
 		g.dirsUnknown = true
 	}
-	g.deadline = time.Now().Add(guardDeadline)
+	g.start = time.Now()
+	g.deadline = g.start.Add(guardDeadline)
+	g.fs = newFSView(g.deadline)
 	defer func() {
 		// A bug in the analysis must not take the hook down or wave the
 		// command through: fall back to the conservative text scan.
@@ -614,7 +646,9 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 			}
 			g = newGuardRun(hosts, cfg)
 			g.raw, g.flowMode, g.protected, g.self = command, o.Flow, o.Protected, o.Self
-			g.deadline = time.Now().Add(guardDeadline)
+			g.start = time.Now()
+			g.deadline = g.start.Add(guardDeadline)
+			g.fs = newFSView(g.deadline)
 			g.fallback(command)
 			g.protectedFallback(command)
 			g.flowFallback(command)
@@ -644,7 +678,14 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 		if g.exhausted && !g.overBudget {
 			g.fallback(command)
 			g.flowFallback(command)
-			g.selfFallback(command)
+		}
+		if g.exhausted {
+			// The analysis stopped (step limit, work budget, deadline):
+			// what it did not reach is matched as text, as for a command
+			// it could not parse. (v0.11.3 ran the tmux scan on a step-limit
+			// cut only; a tmux -L of another server is not adhoc's.)
+			g.protectedFallback(command)
+			g.selfFallbackWith(command, !g.overBudget || !g.otherTmuxOnly(command))
 		}
 	}
 	if g.flowMode && g.overBudget {
@@ -657,10 +698,44 @@ func CheckWith(command string, hosts []Host, o CheckOptions) (d Decision) {
 // budgetFinding asks when the work budget ran out on a command line that
 // uses a remote tool, or that runs local scripts while the inventory is
 // not empty: the guard did not finish checking it.
+//
+// Whatever the command, it asks when the deadline withheld a path lookup
+// (the file system view expired): the self-protection and guard input
+// rules could not see what the command's paths reach. And when the
+// deadline stopped the analysis after it spent most of its time waiting
+// for the file system, the reason says so (PatternSlowFS) and it asks
+// whatever the command; when the time went to the analysis itself, it is
+// PatternTooComplex. One such finding at most, so the reason still names
+// a concrete finding (decide).
 func (g *guardRun) budgetFinding(command string) {
-	if g.overBudget && (g.sawRemote || remoteToolRE.MatchString(command) || (g.followed > 0 && len(g.hosts) > 0)) {
+	cut := g.fs.stopped()
+	switch {
+	case g.slowFS():
+		g.add(finding{kind: findOpaque, host: "?", pattern: PatternSlowFS, cmd: command})
+	case cut:
+		g.add(finding{kind: findOpaque, host: "?", pattern: PatternTooComplex, note: notePathsCut, cmd: command})
+	case g.overBudget && (g.sawRemote || remoteToolRE.MatchString(command) || (g.followed > 0 && len(g.hosts) > 0)):
 		g.add(finding{kind: findOpaque, host: "?", pattern: PatternTooComplex, cmd: command})
 	}
+}
+
+// notePathsCut marks a PatternTooComplex finding for path checks the
+// deadline cut short on a file system that answered quickly.
+const notePathsCut = "paths cut"
+
+// noteRunTime marks a PatternTooComplex finding for a script file that is
+// only chosen when the command runs (find -exec bash {}, a descriptor the
+// guard cannot resolve, a ".." through a link the line makes).
+const noteRunTime = "chosen at run time"
+
+// slowFS reports whether the deadline stopped the check (a path lookup
+// withheld, or the analysis) after it spent at least half its time
+// waiting for the file system.
+func (g *guardRun) slowFS() bool {
+	if g.fs == nil || !g.fs.expired && !g.timedOut {
+		return false
+	}
+	return g.fs.waited*2 >= time.Since(g.start)
 }
 
 // spend accounts for n bytes of regexp scanning and reports whether the
@@ -670,8 +745,10 @@ func (g *guardRun) spend(n int) bool {
 		return false
 	}
 	g.scanBytes += n
-	if g.scanBytes > maxScanBytes || (!g.deadline.IsZero() && time.Now().After(g.deadline)) {
+	late := !g.deadline.IsZero() && time.Now().After(g.deadline)
+	if g.scanBytes > maxScanBytes || late {
 		g.overBudget, g.exhausted = true, true
+		g.timedOut = g.timedOut || late
 		return false
 	}
 	return true
@@ -777,6 +854,9 @@ func (g *guardRun) dynamicNote(f finding) string {
 	if f.pattern == PatternPaneKeys && g.localReads > 0 {
 		return "" // the pane may be named by a local file's content
 	}
+	if f.note == noteRunTime {
+		return "" // the reason says it
+	}
 	if f.kind != findWrite && f.kind != findOpaque || !strings.HasPrefix(f.note, "unresolved") {
 		return f.note
 	}
@@ -837,14 +917,17 @@ func (g *guardRun) decide(unattended bool) Decision {
 		}
 	}
 	if others := len(g.findings) - len(hosts); others > 0 {
-		// Name the most severe other finding, count the rest.
+		// Name the most severe other finding, count the rest: a finding
+		// that says what the command does before one that says the guard
+		// could not finish (a self-protection finding is not hidden
+		// behind a slow file system).
 		var next *finding
 		for i := range g.findings {
 			f := &g.findings[i]
 			if f.kind == best.kind && f.pattern == best.pattern {
 				continue
 			}
-			if next == nil || f.kind < next.kind {
+			if next == nil || unfinished(*next) && !unfinished(*f) || unfinished(*next) == unfinished(*f) && f.kind < next.kind {
 				next = f
 			}
 		}
@@ -1036,13 +1119,28 @@ func (g *guardRun) findingText(f finding, hostList string) string {
 		return fmt.Sprintf("the command is too long (over %d KB) for the guard to check and it uses a remote tool: %s",
 			maxGuardInput>>10, cmd)
 	}
+	if f.pattern == PatternTooComplex && f.note == notePathsCut {
+		return fmt.Sprintf("the command is too complex for the guard to finish checking in time: it ran out of time checking what the paths it names reach: %s", cmd)
+	}
+	if f.pattern == PatternTooComplex && f.note == noteRunTime {
+		return fmt.Sprintf("the command runs a local script the guard cannot know before it runs (a file find or xargs picks, a descriptor it cannot resolve, or a path through a link the line makes): %s", cmd)
+	}
 	if f.pattern == PatternTooComplex {
 		return fmt.Sprintf("the command is too complex for the guard to finish checking in time, and it uses a remote tool or runs local scripts that may: %s", cmd)
+	}
+	if f.pattern == PatternSlowFS {
+		return fmt.Sprintf("the guard ran out of time resolving the paths this command names (the file system under them is slow, such as sshfs or NFS, or there are very many), so it could not check what they reach: %s", cmd)
 	}
 	if unresolvedHost(f) {
 		return fmt.Sprintf("%s: may be a critical host and the guard cannot read what runs there: %s", hostList, cmd)
 	}
 	return fmt.Sprintf("%s: critical host and the guard cannot read what runs there: %s", hostList, cmd)
+}
+
+// unfinished reports whether f says only that the guard could not finish
+// checking (too long, too complex, a file system too slow).
+func unfinished(f finding) bool {
+	return f.kind == findOpaque && (f.pattern == PatternTooLong || f.pattern == PatternTooComplex || f.pattern == PatternSlowFS)
 }
 
 // shortFinding is a few words about a secondary finding.
@@ -1069,7 +1167,7 @@ func (g *guardRun) shortFinding(f finding) string {
 		return f.pattern
 	}
 	switch f.pattern {
-	case PatternTooLong, PatternTooComplex, PatternPaneKeys:
+	case PatternTooLong, PatternTooComplex, PatternSlowFS, PatternPaneKeys:
 		return f.pattern
 	}
 	if unresolved {

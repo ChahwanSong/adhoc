@@ -208,7 +208,7 @@ func TestWindowFormRows(t *testing.T) {
 		"custom…", "Subagents [ ] include subagent commands", "(off: main agent only)",
 		"Covered on the ticked hosts: every dangerous-pattern ask", "switch configure/write/reload",
 		"except the never list", "Still asks: critical, unticked and unknown hosts", "never: rm -rf · mkfs",
-		"unreadable, decoded or too complex commands · subagents", "Did not open this yourself? Press Esc."} {
+		"unreadable, decoded or too complex commands, paths too slow to check · subagents", "Did not open this yourself? Press Esc."} {
 		if !strings.Contains(v, want) {
 			t.Errorf("view lacks %q:\n%s", want, v)
 		}

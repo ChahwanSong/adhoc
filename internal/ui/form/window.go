@@ -606,7 +606,7 @@ func (m *windowModel) coveredText() string {
 // stillText is what a window never covers.
 func (m *windowModel) stillText() string {
 	t := "Still asks: critical, unticked and unknown hosts · never: " + strings.Join(m.prep.NeverShort, " · ") +
-		"… · adhoc's own controls and protected files · unreadable, decoded or too complex commands"
+		"… · adhoc's own controls and protected files · unreadable, decoded or too complex commands, paths too slow to check"
 	if !m.subagents {
 		t += " · subagents"
 	}

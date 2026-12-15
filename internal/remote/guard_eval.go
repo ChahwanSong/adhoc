@@ -91,6 +91,11 @@ func (g *guardRun) script(s *shScript, at *target, env *evalEnv, depth int) {
 		g.exhausted = true
 		return
 	}
+	if at == nil {
+		g.prefetchScript(s) // only local scripts name local paths
+	}
+	g.curScripts = append(g.curScripts, s)
+	defer func() { g.curScripts = g.curScripts[:len(g.curScripts)-1] }()
 	frame := g.frameFor(s)
 	for _, pl := range s.pipes {
 		if frame != nil {
@@ -110,13 +115,34 @@ func (g *guardRun) script(s *shScript, at *target, env *evalEnv, depth int) {
 			}
 			last := i == len(pl.elems)-1
 			if el.sub != nil {
+				var rs []eredir
+				pipeScope := false
+				if at == nil && i > 0 {
+					// cat x | { bash /dev/fd/0; }: the body's stdin is the pipe.
+					pin := &cmdInfo{g: g, upstream: pl.elems[:i], env: env, depth: depth, local: true, scopeBase: len(g.fdScopes), startGen: g.fsGen}
+					g.fdScopes = append(g.fdScopes, fdScope{ci: pin})
+					pipeScope = true
+				}
+				if at == nil && len(el.redirs) > 0 {
+					// { bash /dev/fd/9; } 9<x: the body reads the compound's
+					// descriptors (fdText).
+					rs = g.expandRedirs(el.redirs, env, at, depth)
+					g.fdScopes = append(g.fdScopes, fdScope{redirs: rs})
+				}
 				g.script(el.sub, at, env, depth+1)
+				if rs != nil {
+					g.fdScopes = g.fdScopes[:len(g.fdScopes)-1]
+				}
+				if pipeScope {
+					g.fdScopes = g.fdScopes[:len(g.fdScopes)-1]
+				}
 				if at != nil && g.critical(at) && writeRedirect(g.expandRedirs(el.redirs, env, at, depth)) {
 					g.add(finding{kind: findWrite, host: at.label, pattern: PatternCriticalWrite,
 						cmd: "( ... ) > file", note: unresolvedNote(at)})
 				}
 				if at == nil {
-					g.protectedRedirs(g.expandRedirs(el.redirs, env, at, depth), "( ... )")
+					g.linkRiskPrior = g.linkRisk // checked after the body: conservative
+					g.protectedRedirs(rs, "( ... )")
 					g.localEffects(nil, el.redirs, last)
 				}
 				continue
@@ -312,9 +338,19 @@ func (g *guardRun) command1(cmd *shCmd, upstream []shElem, at *target, env, stor
 		}
 		rs := g.expandRedirs(cmd.redirs, env, at, depth)
 		if at == nil {
+			g.linkRiskPrior = g.linkRisk // after its own $(...)
 			g.protectedRedirs(rs, "")
 		}
 		return
+	}
+	// The words (and redirection targets) are expanded in the pipeline
+	// element's process, whose standard input is already the pipe, but
+	// before its own redirections: $(cat /dev/stdin) reads the pipe.
+	base := len(g.fdScopes)
+	if at == nil && len(upstream) > 0 {
+		pin := &cmdInfo{g: g, upstream: upstream, env: env, depth: depth, local: true, scopeBase: base, startGen: g.fsGen}
+		g.fdScopes = append(g.fdScopes, fdScope{ci: pin})
+		defer func() { g.fdScopes = g.fdScopes[:base] }()
 	}
 	adhocEnv := false
 	var prefix map[string]eword
@@ -339,13 +375,22 @@ func (g *guardRun) command1(cmd *shCmd, upstream []shElem, at *target, env, stor
 	for _, w := range words[i:] {
 		av = append(av, g.expandWord(w, env, at, depth, true)...)
 	}
-	ci := &cmdInfo{g: g, redirs: g.expandRedirs(cmd.redirs, env, at, depth), src: cmd, upstream: upstream, env: env,
+	ci := &cmdInfo{g: g, redirs: g.expandRedirs(cmd.redirs, env, at, depth), src: cmd, upstream: upstream, env: env, startGen: g.fsGen,
 		depth: depth, local: at == nil, adhocEnv: adhocEnv, prefix: prefix}
 	if len(upstream) == 0 {
 		ci.inherit = g.inherit
 	}
 	if at == nil {
+		g.linkRiskPrior = g.linkRisk // after its own $(...), before it runs
 		g.protectedRedirs(ci.redirs, joinText(av))
+		// The command and what it runs (a followed script inherits them)
+		// read its descriptors as redirected here (fdText).
+		ci.scopeBase = base // below the pipe scope: pipeIn's elements run outside both
+		oldBase := g.cmdScopeBase
+		g.cmdScopeBase = len(g.fdScopes) // keeps the pipe scope: <(...) is expanded after the pipe, before the redirections
+		defer func() { g.cmdScopeBase = oldBase }()
+		g.fdScopes = append(g.fdScopes, fdScope{redirs: ci.redirs, ci: ci})
+		defer func(n int) { g.fdScopes = g.fdScopes[:n] }(len(g.fdScopes) - 1)
 	}
 	g.run(av, ci, at, env, depth)
 }
@@ -509,16 +554,34 @@ type cmdInfo struct {
 	prefix   map[string]eword // NAME=value words before the command
 
 	in *stdinInfo
+	// startGen: g.fsGen when the command (its pipeline) started: the
+	// earlier elements' output is computed as of then (pipeIn).
+	startGen int
+	// pipeMemo: pipeIn's result, and the partial reads computing it made
+	// (fdFind asks it for every command reading a pin's stdin).
+	pipeMemo  *stdinInfo
+	pipeParts []dirText
+	// scopeBase: len(g.fdScopes) before the command's own scope: what is
+	// in effect outside its redirections (its pipeline's other elements).
+	scopeBase int
 }
 
 type stdinInfo struct {
-	has   bool
-	text  string
-	kind  staticKind
-	file  bool
-	local bool   // comes from this machine (a local file or program)
-	path  string // the "<" file as written ("" for a pipeline)
-	why   string // why its content is unknown (readLocalWhy)
+	has  bool
+	text string
+	kind staticKind
+	file bool
+	// partial: the text of the files it may be read from that the guard
+	// could read, when it does not know which one (readLocalWhy).
+	partial string
+	parts   []dirText // partial, file by file, with the directory each was found in
+	byDir   []dirText // text (all read), file by file, with the directory each was found in
+	local   bool      // comes from this machine (a local file or program)
+	path    string    // the "<" file as written ("" for a pipeline)
+	why     string    // why its content is unknown (readLocalWhy)
+	// inherited: not the command's own redirection or pipe, but the stdin
+	// of an enclosing compound, shell or exec.
+	inherited bool
 }
 
 // stdin returns what the command reads on standard input: its own
@@ -531,6 +594,7 @@ func (c *cmdInfo) stdin() stdinInfo {
 	if c.in != nil {
 		return *c.in
 	}
+	mark := len(c.g.partialReads)
 	in := stdinInfo{}
 	for _, r := range c.redirs {
 		if r.fd != "" && r.fd != "0" {
@@ -549,25 +613,92 @@ func (c *cmdInfo) stdin() stdinInfo {
 			if r.dynamic {
 				in.why = "its name is not known before it runs"
 			} else if c.local {
+				c.g.lastByDir = nil
 				text, ok, why := c.g.readLocalWhy(r.target)
 				if ok {
-					in.text, in.kind = text, stStatic
+					in.text, in.kind, in.byDir = text, stStatic, c.g.lastByDir
 				}
+				c.g.lastByDir = nil
 				in.why = why
 			}
 		}
 	}
-	if !in.has && len(c.upstream) > 0 {
-		text, kind := c.g.staticElems(c.upstream, c.env, c.depth+1, c.local)
-		in = stdinInfo{has: true, text: text, kind: kind, local: c.local}
+	if !in.has {
+		in = c.pipeIn()
 	}
-	if !in.has && c.inherit != nil {
-		// The first command of a remote script reads what ssh was given
-		// on stdin (ssh host sudo -i < script).
-		in = *c.inherit
+	if !in.has && c.local && len(c.upstream) == 0 {
+		// No redirection or pipe of its own: the stdin it inherits from
+		// an enclosing compound, shell or exec.
+		text, ok, why, _ := c.g.fdFind("0", c.scopeBase-1, -1, len(c.g.execRedirs))
+		switch {
+		case ok:
+			in = stdinInfo{has: true, text: text, kind: stStatic, local: true, inherited: true}
+		case why != whyFDUnknown:
+			in = stdinInfo{has: true, kind: stUnknown, local: true, why: why, inherited: true}
+		}
 	}
+	in.parts = append([]dirText(nil), c.g.partialReads[mark:]...)
+	in.partial = joinTexts(in.parts)
+	c.g.partialReads = c.g.partialReads[:mark]
 	c.in = &in
 	return in
+}
+
+// pipeIn is the standard input the command gets from outside its own
+// redirections: the earlier pipeline elements' output, or the stdin of
+// the enclosing remote script.
+func (c *cmdInfo) pipeIn() stdinInfo {
+	if len(c.upstream) > 0 {
+		if c.pipeMemo != nil {
+			c.g.partialReads = append(c.g.partialReads, c.pipeParts...)
+			return *c.pipeMemo
+		}
+		// The earlier elements run outside this command's redirections,
+		// when the pipeline starts: files changed later on the line (in a
+		// script this command runs) do not change what they wrote.
+		saved, mark, gen := c.g.fdScopes, len(c.g.partialReads), c.g.fsGen
+		if c.scopeBase <= len(saved) {
+			c.g.fdScopes = saved[:c.scopeBase:c.scopeBase]
+		}
+		c.g.fsGen = min(c.startGen, gen)
+		c.g.lastByDir = nil
+		text, kind := c.g.staticElems(c.upstream, c.env, c.depth+1, c.local)
+		byDir := c.g.lastByDir
+		c.g.lastByDir = nil
+		c.g.fsGen = gen + (c.g.fsGen - min(c.startGen, gen))
+		c.g.fdScopes = saved
+		in := stdinInfo{has: true, text: text, kind: kind, local: c.local}
+		if kind == stStatic && len(byDir) > 1 && catOneFile(c.upstream) {
+			in.byDir = byDir // cat x.sh | bash after cd: as bash < x.sh
+		}
+		if !c.g.exhausted {
+			c.pipeMemo = &in
+			c.pipeParts = append([]dirText(nil), c.g.partialReads[mark:]...)
+		}
+		return in
+	}
+	if c.inherit != nil {
+		// The first command of a remote script reads what ssh was given
+		// on stdin (ssh host sudo -i < script).
+		return *c.inherit
+	}
+	return stdinInfo{}
+}
+
+// catOneFile reports a pipeline of one plain cat of one file (cat x.sh),
+// whose output is that file as found in one of the directories it may be
+// in (readLocalWhy's lastByDir).
+func catOneFile(elems []shElem) bool {
+	if len(elems) != 1 || elems[0].cmd == nil || elems[0].sub != nil {
+		return false
+	}
+	c := elems[0].cmd
+	if len(c.redirs) != 0 || len(c.words) != 2 {
+		return false
+	}
+	w0, ok0 := c.words[0].lit()
+	w1, ok1 := c.words[1].lit()
+	return ok0 && ok1 && w0 == "cat" && w1 != "" && !strings.HasPrefix(w1, "-")
 }
 
 var shells = map[string]bool{
@@ -645,6 +776,7 @@ func (g *guardRun) run(av []eword, ci *cmdInfo, at *target, env *evalEnv, depth 
 			if d, ok := g.singleDir(); ok {
 				g.cwd = d // a cd the guard resolves exactly
 			}
+			g.prefetchAfterCd()
 		}
 		if at == nil && g.flowMode {
 			// Every stage of an unwrap (sudo, env, timeout, xargs ...)
@@ -979,11 +1111,39 @@ func (g *guardRun) shellStdin(av []eword, ci *cmdInfo, at *target, env *evalEnv,
 		}
 		return
 	}
+	// A script a local shell reads on stdin has no file: $0 is the
+	// shell's name as typed, BASH_SOURCE is empty.
+	argv0 := ""
+	if at == nil && len(av) > 0 && !av[0].dynamic {
+		argv0 = av[0].text
+	}
+	// One of these files is what the shell reads (after a cd the guard
+	// cannot pin down), or the file as it is now (after a command that may
+	// change it): each is checked, in the directory it was found in when
+	// that is known.
+	eachDir := func(parts []dirText) {
+		for _, p := range parts {
+			if p.dir == "" {
+				g.withArgv0(argv0, func() { g.scriptText(p.text, at, env, depth+1) })
+				continue
+			}
+			saved := g.saveDirs()
+			g.cwd, g.execDirs, g.dirsUnknown = p.dir, []string{p.dir}, false
+			g.withArgv0(argv0, func() { g.scriptText(p.text, at, env, depth+1) })
+			g.restoreDirs(saved)
+		}
+	}
+	if in.kind == stStatic && at == nil && len(in.byDir) > 1 {
+		eachDir(in.byDir)
+		return
+	}
 	if in.kind == stStatic {
-		g.scriptText(in.text, at, env, depth+1)
+		g.withArgv0(argv0, func() { g.scriptText(in.text, at, env, depth+1) })
 		return
 	}
 	if at == nil {
+		eachDir(in.parts)
+		g.unknownScript() // the raw text, and a flow worker's rules
 		return
 	}
 	g.unreadableScript(at, in, joinText(av))
@@ -1086,7 +1246,7 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 		if at == nil && (strings.Contains(mode, "D") || hasFlagPrefix(texts(args[:len(args)-len(rest)]), "--chdir")) {
 			g.cwd, g.cdSeen = "", true // sudo -D: relative paths are no longer known
 			if dirs := optArgs(args[:len(args)-len(rest)], []string{"-D"}, []string{"--chdir"}); len(dirs) > 0 {
-				g.chdir(dirs[len(dirs)-1]) // scripts are looked up there too
+				g.chdir(dirs[len(dirs)-1], true) // scripts are looked up there too
 			} else {
 				g.dirsUnknown = true
 			}
@@ -1118,11 +1278,11 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 				g.cwd, g.cdSeen = "", true // env -C: relative paths are no longer known
 				switch {
 				case (a == "-C" || a == "--chdir") && i+1 < len(args):
-					g.chdir(args[i+1]) // scripts are looked up there too
+					g.chdir(args[i+1], true) // scripts are looked up there too
 				case strings.HasPrefix(a, "--chdir="):
-					g.chdir(eword{text: strings.TrimPrefix(a, "--chdir="), dynamic: args[i].dynamic})
+					g.chdir(eword{text: strings.TrimPrefix(a, "--chdir="), dynamic: args[i].dynamic}, true)
 				case strings.HasPrefix(a, "-C") && len(a) > 2:
-					g.chdir(eword{text: a[2:], dynamic: args[i].dynamic})
+					g.chdir(eword{text: a[2:], dynamic: args[i].dynamic}, true)
 				default:
 					g.dirsUnknown = true
 				}
@@ -1248,6 +1408,11 @@ func (g *guardRun) unwrap(name string, args []eword, ci *cmdInfo, at *target, en
 		return rest, true
 	case "exec":
 		rest, _ := skipOpts(args, "a", nil)
+		if len(rest) == 0 && at == nil && ci != nil {
+			// exec 9<file: the descriptors stay open for the rest of the
+			// line (fdText).
+			g.execRedirs = append(g.execRedirs, ci.redirs...)
+		}
 		return rest, true
 	case "sshpass":
 		rest, _ := skipOpts(args, "pfdPe", nil)
